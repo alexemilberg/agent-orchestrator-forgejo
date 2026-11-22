@@ -394,6 +394,9 @@ func providerFromPRURL(raw string) string {
 	if strings.Contains(raw, "/-/merge_requests/") {
 		return "gitlab"
 	}
+	if strings.Contains(raw, "/pulls/") { // forgejo: Forgejo/Gitea PR URLs
+		return domain.ForgejoProvider
+	}
 	if strings.Contains(raw, "/pull/") {
 		return "github"
 	}

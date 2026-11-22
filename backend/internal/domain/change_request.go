@@ -60,6 +60,8 @@ func ParseChangeRequestURL(raw string) (ChangeRequestReference, error) {
 		repoParts, numberText = parts[:2], parts[3]
 	case provider == "gitlab" && len(parts) >= 5 && parts[len(parts)-3] == "-" && parts[len(parts)-2] == "merge_requests":
 		repoParts, numberText = parts[:len(parts)-3], parts[len(parts)-1]
+	case provider == ForgejoProvider && len(parts) == 4 && parts[2] == "pulls": // forgejo: /owner/repo/pulls/N
+		repoParts, numberText = parts[:2], parts[3]
 	default:
 		return ChangeRequestReference{}, ErrInvalidChangeRequestURL
 	}
@@ -83,6 +85,9 @@ func ParseChangeRequestURL(raw string) (ChangeRequestReference, error) {
 	path := "/" + name + "/pull/" + strconv.Itoa(number)
 	if provider == "gitlab" {
 		path = "/" + name + "/-/merge_requests/" + strconv.Itoa(number)
+	}
+	if provider == ForgejoProvider { // forgejo: canonical Forgejo PR path
+		path = "/" + name + "/pulls/" + strconv.Itoa(number)
 	}
 	return ChangeRequestReference{URL: u.Scheme + "://" + host + path, Provider: provider, Host: host, Repository: name, Number: number}, nil
 }

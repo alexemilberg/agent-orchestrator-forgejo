@@ -38,6 +38,7 @@ func startSCMObserver(ctx context.Context, store *sqlite.Store, lcm *lifecycle.M
 	} else {
 		named = append(named, scmmulti.NamedProvider{Key: "gitlab", Provider: glProvider})
 	}
+	named = withForgejoSCMProvider(named, logger) // forgejo: env-configured Forgejo/Gitea hosts
 
 	if len(named) == 0 {
 		logger.Warn("scm observer disabled: no usable SCM provider")
@@ -107,6 +108,7 @@ func newMultiSCMProvider(gitlabCfg config.GitLabConfig, logger *slog.Logger) *sc
 	if gl, err := newGitLabSCMProvider(gitlabCfg, logger); err == nil {
 		named = append(named, scmmulti.NamedProvider{Key: "gitlab", Provider: gl})
 	}
+	named = withForgejoSCMProvider(named, logger) // forgejo: env-configured Forgejo/Gitea hosts
 	if len(named) == 0 {
 		return nil
 	}
