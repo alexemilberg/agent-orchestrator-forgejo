@@ -58,9 +58,12 @@ Verify field names against the instance's `/api/swagger` when testing.
 | Reviews | `GET .../pulls/{n}/reviews` | `APPROVED`, `REQUEST_CHANGES`, `COMMENT`, `PENDING`, `REQUEST_REVIEW`. Skip `dismissed`. |
 | Review threads | `GET .../pulls/{n}/reviews/{id}/comments` | One call per review. Group by path + original position; root = lowest comment id. Resolved when any comment has a non-null `resolver`. |
 | Identity | `GET /user` | `login`. |
-| Merge (phase 2) | `POST .../pulls/{n}/merge` | `{"Do":"merge"\|"squash"\|"rebase","head_commit_id":"<sha>"}` |
-| Comment (phase 2) | `POST /repos/{o}/{r}/issues/{n}/comments` | |
-| Request review (phase 2) | `POST .../pulls/{n}/requested_reviewers` | |
+| Merge (phase 2) | `POST .../pulls/{n}/merge` | `{"Do":"merge"\|"squash"\|"rebase","head_commit_id":"<sha>"}`. `200` with an empty body: the merge commit is read back from the PR's `merge_commit_sha`. `409 "head out of date"` → head changed; other `409` (conflicts) → head changed if the live head moved, else not mergeable; `405` (WIP, not mergeable, style not allowed) → not mergeable; `404` → not found. |
+| Comment (phase 2) | `POST /repos/{o}/{r}/issues/{n}/comments` | `{"body"}`; `201` with the comment. |
+| Thread reply (phase 2) | `POST .../pulls/{n}/reviews/{review_id}/comments` | `{"body","path","new_position","old_position"}` copied from the thread's root comment (found by walking the PR's reviews). Adds the reply to the root's review, which is what Forgejo's own "Reply" does; it renders inside the conversation. A new review with one comment at the same line (`POST .../reviews`) shows as a separate "reviewed" block instead. |
+| Request review (phase 2) | `POST .../pulls/{n}/requested_reviewers` | `{"reviewers":["<login>"]}`; `201`. Unknown user `404`, the PR's author `422`; re-requesting is a no-op `201 []`. |
+| Close / reopen (phase 2) | `PATCH .../pulls/{n}` | `{"state":"closed"\|"open"}`; `201` with the PR even when Forgejo ignores the change, so the returned `state` is checked. No draft field: ready/draft are unsupported. |
+| Resolve thread | none | Not in the 14.0.3 or 17.0.2 API (only `resolver` is readable): unsupported with a message. |
 | Issues (phase 3) | `GET /repos/{o}/{r}/issues?type=issues&state=open&assigned_by=<user>` | |
 
 PR URL: `https://<host>/<owner>/<repo>/pulls/<n>`. Head ref:
@@ -96,9 +99,15 @@ New files:
 
 - `backend/internal/domain/forgejo_hosts.go`: `IsForgejoHost`, `ForgejoHostsFromEnv`.
 - `backend/internal/adapters/scm/forgejo/`: `doc.go`, `auth.go`, `client.go`,
-  `provider.go`, `observer_provider.go`, tests with `httptest`.
-- `backend/internal/daemon/forgejo_wiring.go`: builds the provider; returns nil
-  when no Forgejo token is configured, so Forgejo repos are simply not observed.
+  `provider.go`, `observer_provider.go`, `actions.go` (phase 2: merge, comment,
+  review request, state, resolve), tests with `httptest`.
+- `backend/internal/daemon/forgejo_wiring.go`: builds the provider (observer,
+  reader and merger each get one); returns nil when no Forgejo token is
+  configured, so Forgejo repos are simply not observed.
+- `backend/internal/ports/scm_unsupported_forgejo.go`: `SCMUnsupportedError`,
+  an `ErrSCMUnsupported` that carries a reason a person can act on.
+- `backend/internal/httpd/controllers/prs_forgejo.go`: `unsupportedMessage`
+  picks that reason for the `SCM_UNSUPPORTED` envelope.
 
 Upstream touch points (each marked `// forgejo:`):
 
@@ -109,11 +118,15 @@ Upstream touch points (each marked `// forgejo:`):
 | `service/session/claim_pr.go` | `parsePRURL`: Forgejo `/pulls/<n>` branch; plain http for loopback Forgejo hosts. |
 | `cli/pr_ref.go` | Parse `/pulls/<n>` URLs by path shape; numeric refs use `domain.IsForgejoHost`. |
 | `service/review/review.go` | `providerFromPRURL`: `/pulls/` → forgejo. |
-| `daemon/scm_wiring.go` | Register Forgejo in `startSCMObserver` and `newMultiSCMProvider` (merger in phase 2). |
+| `daemon/scm_wiring.go` | Register Forgejo in `startSCMObserver`, `newMultiSCMProvider` and (phase 2) `newMultiSCMMerger`. |
 | `observe/scm/observer.go` | `selectRefreshCandidates`: tracked Forgejo PRs keep the `DefaultPRMaxAge` refresh even when absent from an incremental listing (see "Conflict detection"). |
+| `service/pr/action_service.go` | Phase 2: `mapResolveError` maps `ErrSCMUnsupported` to `ErrUnsupported` (was a generic 500 `PR_OPERATION_FAILED`). |
+| `httpd/controllers/prs.go` | Phase 2: the `SCM_UNSUPPORTED` envelope uses the provider's reason when it gives one, else upstream's generic message. |
 
 Not changed: the rest of `observe/scm` (terminal reconciliation is
-GitHub-only and not needed with `state=all`), `adapters/scm/multi`,
+GitHub-only and not needed with `state=all`), `adapters/scm/multi` (it
+routes comments, review requests, state changes and resolves to any provider
+that implements the port),
 `pr_files.go`, and the telemetry classifiers (`service/project/service.go`,
 `daemon/usage_telemetry.go`), which report Forgejo as "other" or omit it.
 
@@ -126,25 +139,35 @@ fetch an unrelated github.com issue with the same `owner/repo#N`. Phase 3
 must also teach `normalizeTrackerHost` to keep Forgejo hosts (it keeps only
 GitLab's).
 
-PR actions on Forgejo PRs (merge, request review, resolve thread) return
-"unknown provider" / unsupported errors until phase 2: Forgejo is registered
-in the reader (`newMultiSCMProvider`) but not yet in `newMultiSCMMerger`.
+PR actions (phase 2): merge, comment (top-level and thread reply), request
+review, close and reopen work on Forgejo PRs. These return `SCM_UNSUPPORTED`
+(HTTP 501) with a plain reason, which `ao pr resolve-comments` prints:
+
+- resolve thread: "Forgejo has no API to resolve review conversations;
+  resolve them in the Forgejo web UI";
+- ready / draft: Forgejo drafts are only a `WIP:` title prefix.
+
+Not in phase 2: auto-merge (AO's merge flow refuses until CI passes, so it
+would need upstream service/API/CLI changes), merge queues (Forgejo has none),
+comment attachments.
 
 ## Phases
 
 1. **Observe** (`forgejo/phase-1`): host detection, URL parsing, the adapter's
    observer methods, wiring. Unit tests with `httptest`, then a manual test.
-2. **Act:** merge, comment, request review (multi merger + PR actions).
-   Resolving review threads has no Forgejo API: return `ports.ErrSCMUnsupported`.
+2. **Act** (`forgejo/phase-2`): merge, comment, request review, close/reopen
+   (multi merger + PR actions). Resolving review threads and ready/draft have
+   no Forgejo API: `ports.ErrSCMUnsupported` with a reason.
 3. **Issue intake:** `adapters/tracker/forgejo`, `--tracker-provider forgejo`.
 4. **UI polish:** the desktop app must not label Forgejo PRs as GitLab.
 
 ## Testing
 
-- Unit: `cd backend && go test ./internal/adapters/scm/forgejo/... ./internal/domain/... ./internal/daemon/... ./internal/service/session/... ./internal/cli/...`
+- Unit: `cd backend && go test ./internal/adapters/scm/forgejo/... ./internal/domain/... ./internal/daemon/... ./internal/service/session/... ./internal/service/pr/... ./internal/httpd/controllers/... ./internal/ports/... ./internal/cli/...`
 - Then `go test ./...` and `npm run lint` (golangci-lint v2.14.0). On Windows,
   compare against the baseline in `FORK.md`.
-- Manual: a throwaway Forgejo in Docker (`codeberg.org/forgejo/forgejo`), a
+- Manual: a throwaway Forgejo in Docker (`codeberg.org/forgejo/forgejo`, or
+  `data.forgejo.org/forgejo/forgejo` when codeberg.org's registry fails), a
   repository with an Actions workflow and a runner, an AO project pointing at
   it, and a PR opened by a worker.
 
@@ -185,15 +208,48 @@ reconciliation, which is GitHub-only. Upstream GitLab has the same gap
 In practice the list guard often notices first: it hashes the most recently
 updated PR, whose `mergeable` flag is part of the body.
 
+### Manual test, phase 2, 2026-11-22 (Forgejo 14.0.3, runner 13.2.2)
+
+Same setup as phase 1, on the user's Forgejo version. Five PRs pushed under
+the worker's branch namespace, each with passing Actions CI; actions driven
+through the daemon HTTP API and `ao pr resolve-comments`.
+
+| Scenario | AO result |
+|---|---|
+| Merge, squash / merge / rebase | `merged`; `main` got one squash commit, a merge commit, and the two rebased commits on a linear history; `merge_commit_sha` read back for each. |
+| Merge right after another merge moved `main` | `422 PR_PRECONDITIONS_UNMET` for a few seconds while Forgejo re-checks mergeability (`mergeable=false` reads as unknown), then merges. Retry. |
+| Merge with a stale head (pushed after the SHA was read) | `409 PR_HEAD_CHANGED`, PR left open. The service's fresh re-read caught it first; the adapter's own `head_commit_id` guard was checked directly against the instance: Forgejo's `409 "head out of date"` → `ErrSCMHeadChanged`. |
+| Top-level comment | Posted; id and link returned. |
+| Thread reply | Posted into the reviewer's conversation (rendered inside it in the UI). Unknown thread: `422 REVIEW_THREAD_NOT_FOUND`. |
+| Request review (`reviews/rerequest`) | Reviewer requested on Forgejo; decision `changes_requested` → `review_required`. |
+| Close, reopen | Both applied. |
+| Ready (WIP PR), draft | `501 SCM_UNSUPPORTED` with the WIP-prefix message. |
+| `ao pr resolve-comments` | Exit 1 with "Forgejo has no API to resolve review conversations; resolve them in the Forgejo web UI (SCM_UNSUPPORTED)". |
+| Conversation resolved in the Forgejo UI | `resolver` is set on the thread's root comment only, which the observer reads as resolved, but see the follow-up below for when AO notices. |
+
 ### Follow-ups
 
 - CI logs: Forgejo 17 has `GET /repos/{o}/{r}/actions/jobs/{job_id}/logs`.
   The status `target_url` carries the job's index in its run, so map it via
   `/actions/runs/{run_id}/jobs` and fetch a real log tail instead of the
   status description.
-- Resolving threads: the agent tries to resolve threads after fixing them and
-  gets a generic `PR_OPERATION_FAILED`. Phase 2 should return
-  `ports.ErrSCMUnsupported` with a clear message (Forgejo has no API for it).
+- Resolved conversations are noticed late. Resolving a conversation in the
+  Forgejo UI does not change the PR's `updated_at`, and the observer only
+  re-fetches review threads when the decision is `changes_requested` (every
+  2 minutes), when the decision changes, or when `updated_at` moves. So with
+  any other decision (for example `review_required` after a re-review
+  request) AO keeps showing the thread as unresolved until the PR changes:
+  in the test, it showed resolved within 15s of an unrelated PR edit. The
+  merge guard is not affected: it re-reads threads live. A fix would need
+  the adapter to surface a cheap review-activity signal, or an observer change.
+- Unresolved human threads block AO's merge (`readyToMerge`), and AO cannot
+  resolve them on Forgejo: a person resolves them in the UI first.
+- Merging a PR with no checks (`allowNoChecks`) needs the head-checks port
+  (`HeadChecks`), which the Forgejo adapter does not implement, so such a PR
+  cannot be merged through AO. Implement it from the commit status API.
+- Phase 1's open question "unresolved count dropped to 0 after a rebase": not
+  reproduced. The resolve path is now confirmed (above); an outdated thread is
+  still the likely cause.
 
 ## Decisions
 

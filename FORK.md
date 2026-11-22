@@ -9,7 +9,9 @@ that adds native Forgejo/Gitea support (including Codeberg). The plan lives in
 
 - `upstream` is OrchestratorInc/agent-orchestrator; `origin` is this fork.
 - `main` mirrors `upstream/main` and never carries fork commits.
-- Work happens on `forgejo/*` branches (`forgejo/phase-1`, ...).
+- Work happens on `forgejo/*` branches (`forgejo/phase-1`, ...). Each phase
+  branches from the previous one (`forgejo/phase-2` from `forgejo/phase-1`),
+  so rebase them in order.
 
 Sync with upstream:
 
@@ -17,6 +19,7 @@ Sync with upstream:
 git fetch upstream
 git switch main && git merge --ff-only upstream/main && git push origin main
 git switch forgejo/phase-1 && git rebase main
+git switch forgejo/phase-2 && git rebase forgejo/phase-1
 git grep -n "forgejo:"   # every upstream touch point, check each after a rebase
 ```
 
@@ -62,3 +65,9 @@ Two things make the Windows baseline noisy:
 `golangci-lint` on Windows also flags every CRLF-checked-out upstream file
 for `goimports`; check a changed file with its CRs stripped instead
 (`tr -d '\r' < file.go | gofmt -l`).
+
+During the phase 2 full run (2026-11-22, 387 failing tests again, all
+baseline), Docker Desktop exited without a crash record while the tests ran;
+its backend log just stops. Some tests `taskkill /T /F` process trees, so a
+full run may take Docker down with it. Run the full suite before starting a
+Docker test instance, or check Docker afterwards.
