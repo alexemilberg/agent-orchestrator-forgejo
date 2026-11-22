@@ -127,10 +127,10 @@ const prFixture = `{
 const statusFixture = `{
   "state": "failure", "sha": "headsha", "total_count": 2,
   "statuses": [
-    {"id": 11, "status": "success", "target_url": "BASE/new/app/actions/runs/1/jobs/0",
+    {"id": 11, "status": "success", "target_url": "/new/app/actions/runs/1/jobs/0",
      "description": "Successful in 12s", "url": "", "context": "ci / lint (pull_request)",
      "creator": {"login": "alice"}, "created_at": "2026-11-22T11:58:00Z", "updated_at": "2026-11-22T11:58:12Z"},
-    {"id": 12, "status": "failure", "target_url": "BASE/new/app/actions/runs/1/jobs/1",
+    {"id": 12, "status": "failure", "target_url": "/new/app/actions/runs/1/jobs/1",
      "description": "Failing after 30s", "url": "", "context": "ci / test (pull_request)",
      "creator": {"login": "alice"}, "created_at": "2026-11-22T11:58:00Z", "updated_at": "2026-11-22T11:58:30Z"}
   ],
@@ -174,7 +174,7 @@ func TestFetchPullRequestsBuildsObservation(t *testing.T) {
 		t.Fatalf("CI = %+v", o.CI)
 	}
 	failed := o.CI.FailedChecks[0]
-	if failed.Name != "ci / test (pull_request)" || failed.Status != string(domain.PRCheckFailed) || failed.ProviderID != "12" ||
+	if failed.Name != "ci / test (pull_request)" || failed.Status != string(domain.PRCheckFailed) || failed.ProviderID != "12" || failed.URL != base+"/new/app/actions/runs/1/jobs/1" ||
 		!strings.Contains(failed.LogTail, "Failing after 30s") || !strings.Contains(failed.LogTail, base+"/new/app/actions/runs/1/jobs/1") {
 		t.Fatalf("failed check = %+v", failed)
 	}
@@ -631,5 +631,52 @@ func TestFetchReviewThreadsCapsCommentFetches(t *testing.T) {
 	}
 	if n := fake.count(fmt.Sprintf("/repos/old/app/pulls/7/reviews/%d/comments", maxReviewCommentFetches+1)); n != 0 {
 		t.Fatalf("comment fetch past the cap ran %d times", n)
+	}
+}
+
+func TestClientWebURLResolvesRelativeLinks(t *testing.T) {
+	c, err := NewClient(ClientOptions{BaseURL: "http://localhost:3300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{
+		"/o/r/actions/runs/1/jobs/0":   "http://localhost:3300/o/r/actions/runs/1/jobs/0",
+		"https://ci.example.com/run/1": "https://ci.example.com/run/1",
+		"//evil.example/x":             "//evil.example/x",
+		"":                             "",
+	} {
+		if got := c.webURL(in); got != want {
+			t.Errorf("webURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCommitChecksGuardChangesOnceTheConflictDelayElapses(t *testing.T) {
+	p, fake, clock, repo := newObserverFixture(t)
+	fake.json("/repos/old/app/commits/headsha/status", statusFixture)
+	fake.json("/repos/old/app/commits/othersha/status", statusFixture)
+	ctx := context.Background()
+	pr := &apiPullRequest{ID: 4242, Number: 7, State: "open", Mergeable: false, Head: apiBranch{SHA: "headsha"}}
+	p.mergeability(repo, pr, string(domain.CIPassing), domain.ReviewNone, clock.now()) // first sight of mergeable=false
+	before, err := p.CommitChecksGuard(ctx, repo, "headsha", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(conflictDelay - time.Second)
+	if g, _ := p.CommitChecksGuard(ctx, repo, "headsha", before.ETag); !g.NotModified {
+		t.Fatal("guard changed before the conflict delay elapsed")
+	}
+	clock.advance(time.Second)
+	due, _ := p.CommitChecksGuard(ctx, repo, "headsha", before.ETag)
+	if due.NotModified {
+		t.Fatal("guard must change once the conflict delay elapses, so the observer confirms the conflict")
+	}
+	clock.advance(time.Minute)
+	if g, _ := p.CommitChecksGuard(ctx, repo, "headsha", due.ETag); !g.NotModified {
+		t.Fatal("guard must stay stable after the one confirmation change")
+	}
+	// Same statuses, other head: it hashes like headsha did before the delay.
+	if g, err := p.CommitChecksGuard(ctx, repo, "othersha", before.ETag); err != nil || !g.NotModified {
+		t.Fatalf("another head must not inherit the conflict marker: %+v, %v", g, err)
 	}
 }

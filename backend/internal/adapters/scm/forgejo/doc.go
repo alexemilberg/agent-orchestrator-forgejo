@@ -41,7 +41,9 @@
 //   - Mergeability: not open → unknown; draft → blocked (draft). Forgejo's
 //     mergeable flag is also false while its merge check runs, so false is
 //     reported as unknown until it has held for 60s on the same head SHA,
-//     then as conflicting. Otherwise mergeable unless CI failing, changes
+//     then as conflicting. CommitChecksGuard's hash changes once that delay
+//     has passed, so the observer re-fetches the PR on its next poll to
+//     confirm the conflict. Otherwise mergeable unless CI failing, changes
 //     requested or review required (blocked).
 //
 // # Discovery
@@ -49,9 +51,13 @@
 // ListPRsByRepo lists every state sorted by last update and stops paging at
 // the first PR older than the observer's cursor (Forgejo has no
 // updated-after filter). Closed and merged PRs stay in the listing, so the
-// observer's GitHub-only terminal reconciliation is not needed. The list and
-// commit-status guards hash the response, because Forgejo sends no ETags on
-// API JSON.
+// observer's GitHub-only terminal reconciliation is not needed. A push to the
+// base branch can make a PR conflict without changing its updated_at; the
+// observer keeps its max-age refresh for Forgejo PRs absent from the
+// listing (a marked fork change in observe/scm) so such conflicts are seen.
+// The list and commit-status guards hash the response, because Forgejo sends
+// no ETags on API JSON; Forgejo Actions' relative target_url links are made
+// absolute against the instance's web root.
 //
 // # Requests
 //

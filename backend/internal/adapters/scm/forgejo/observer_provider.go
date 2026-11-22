@@ -348,7 +348,10 @@ func canonicalRepoFromPRURL(host, rawURL, fallback string) string {
 
 // CommitChecksGuard hashes the commit's combined status (state and each
 // status), leaving out the repository object Forgejo embeds, which changes on
-// every push to any branch.
+// every push to any branch. The hash also changes once a PR at headSHA has
+// held mergeable=false for conflictDelay, so the observer re-fetches it on
+// the next poll to confirm the conflict instead of at its next scheduled
+// refresh.
 func (p *Provider) CommitChecksGuard(ctx context.Context, repo ports.SCMRepo, headSHA, etag string) (ports.SCMGuardResult, error) {
 	if headSHA == "" {
 		return ports.SCMGuardResult{}, fmt.Errorf("forgejo scm: empty head SHA: %w", ErrNotFound)
@@ -365,7 +368,10 @@ func (p *Provider) CommitChecksGuard(ctx context.Context, repo ports.SCMRepo, he
 	if err := json.Unmarshal(resp.Body, &combined); err != nil {
 		return ports.SCMGuardResult{}, fmt.Errorf("forgejo scm: decode commit status: %w", err)
 	}
-	sum := hashJSON(combined)
+	sum := hashJSON(struct {
+		Status      apiCombinedStatus
+		ConflictDue bool
+	}{combined, p.conflictDue(repo.Host, headSHA, p.now())})
 	return ports.SCMGuardResult{ETag: sum, NotModified: etag != "" && etag == sum}, nil
 }
 
@@ -395,6 +401,8 @@ func (p *Provider) fetchCI(ctx context.Context, c *Client, repo ports.SCMRepo, h
 	}
 	var checks, failed []ports.SCMCheckObservation
 	for _, s := range statuses {
+		// Forgejo Actions reports target_url relative to the web root.
+		s.TargetURL = c.webURL(s.TargetURL)
 		check := ports.SCMCheckObservation{
 			Name:       s.Context,
 			Status:     string(statusToCheck(s.status())),
@@ -631,6 +639,20 @@ func (p *Provider) firstUnmergeable(key string, now time.Time) time.Time {
 	}
 	p.unmergeableSince[key] = now
 	return now
+}
+
+// conflictDue reports whether a PR whose head is headSHA on host has held
+// mergeable=false for at least conflictDelay.
+func (p *Provider) conflictDue(host, headSHA string, now time.Time) bool {
+	prefix, suffix := domain.ForgejoHostname(host)+"|", "|"+headSHA
+	p.unmergeableMu.Lock()
+	defer p.unmergeableMu.Unlock()
+	for key, since := range p.unmergeableSince {
+		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) && now.Sub(since) >= conflictDelay {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Provider) clearUnmergeable(key string) {

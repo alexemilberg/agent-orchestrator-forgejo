@@ -1559,7 +1559,7 @@ func (o *Observer) selectRefreshCandidates(ctx context.Context, subjects map[str
 			// land or leave, which changes neither the PR listing nor its head
 			// checks, so it gets the same bounded refresh here.
 			queued := s.known.MergeQueue != nil && !s.known.Merged && !s.known.Closed
-			if !hasCursor || listedPRs == nil || listedPRs[key] || queued {
+			if !hasCursor || listedPRs == nil || listedPRs[key] || queued || s.repo.Provider == domain.ForgejoProvider { // forgejo: no terminal reconciliation, so unlisted PRs keep the max-age refresh
 				last := o.Cache.LastPRFetchAt[key]
 				if last.IsZero() || now.Sub(last) > DefaultPRMaxAge {
 					candidate = true

@@ -258,6 +258,17 @@ func (c *Client) authorize(ctx context.Context, req *http.Request) error {
 	return nil
 }
 
+// webURL makes a link Forgejo reports relative to its web root (Forgejo
+// Actions statuses carry target_url "/owner/repo/actions/runs/1/jobs/0")
+// absolute. Absolute and empty links are returned unchanged.
+func (c *Client) webURL(link string) string {
+	link = strings.TrimSpace(link)
+	if !strings.HasPrefix(link, "/") || strings.HasPrefix(link, "//") {
+		return link
+	}
+	return c.apiBase.Scheme + "://" + c.apiBase.Host + link
+}
+
 func (c *Client) url(path string, q url.Values) string {
 	u := c.apiBase.String() + path
 	if len(q) > 0 {
