@@ -110,8 +110,9 @@ Upstream touch points (each marked `// forgejo:`):
 | `cli/pr_ref.go` | Parse `/pulls/<n>` URLs by path shape; numeric refs use `domain.IsForgejoHost`. |
 | `service/review/review.go` | `providerFromPRURL`: `/pulls/` → forgejo. |
 | `daemon/scm_wiring.go` | Register Forgejo in `startSCMObserver` and `newMultiSCMProvider` (merger in phase 2). |
+| `observe/scm/observer.go` | `selectRefreshCandidates`: tracked Forgejo PRs keep the `DefaultPRMaxAge` refresh even when absent from an incremental listing (see "Conflict detection"). |
 
-Not changed: `observe/scm` (provider-neutral; terminal reconciliation is
+Not changed: the rest of `observe/scm` (terminal reconciliation is
 GitHub-only and not needed with `state=all`), `adapters/scm/multi`,
 `pr_files.go`, and the telemetry classifiers (`service/project/service.go`,
 `daemon/usage_telemetry.go`), which report Forgejo as "other" or omit it.
@@ -147,11 +148,56 @@ in the reader (`newMultiSCMProvider`) but not yet in `newMultiSCMMerger`.
   repository with an Actions workflow and a runner, an AO project pointing at
   it, and a PR opened by a worker.
 
+### Manual test, 2026-11-22 (Forgejo 17.0.2, runner 13.2.2)
+
+Isolated fork daemon (own `AO_DATA_DIR`, port 3037), one Claude Code worker,
+PRs pushed from the worker's branch as the token's user.
+
+| Scenario | AO result |
+|---|---|
+| PR opened from the worker branch | Discovered and attached automatically within one poll; provider, author, branches, diff stats correct. |
+| CI pass / pending / fail | Passing → pending → failing. The failure (check, description, link) was injected into the worker, which fixed it and pushed; CI back to passing. No log fetch was attempted. |
+| Request changes + inline comment | `changes_requested` within one poll; the thread on the 2-minute review refresh, injected with path, line, author and link. The worker fixed and pushed. |
+| Approval | `approved`. |
+| Conflict after the PR itself changed | Unknown first, conflicting after the delay; injected; the worker rebased and force-pushed its branch; mergeable again. |
+| Conflict caused only by a push to `main` | Unknown about 20s after the push, conflicting about 90s later (after the fixes below); injected and resolved by the worker. |
+| Merge (on Forgejo) | `merged`; session status `merged`. |
+
+Found and fixed during the test: Forgejo Actions posts a **relative**
+`target_url`, now resolved against the instance's web root; and a conflict
+caused only by a base-branch push was **never observed** (next section).
+
+### Conflict detection
+
+Forgejo's `mergeable` flips when the base branch moves, without changing the
+PR's `updated_at`, so the PR does not reappear in the incremental listing.
+The observer only gives unlisted PRs the `DefaultPRMaxAge` refresh when the
+repository has no cursor; with one, it leaves them to terminal
+reconciliation, which is GitHub-only. Upstream GitLab has the same gap
+(candidate upstream issue). The fork closes it in two places:
+
+- `observe/scm/observer.go` (one marked line): unlisted tracked Forgejo PRs
+  keep the max-age refresh, so a base-move conflict is seen within 5 minutes.
+- The adapter's `CommitChecksGuard` hash changes once a PR head has held
+  `mergeable=false` for the 60s delay, so the observer re-fetches it on the
+  next poll to confirm the conflict rather than 5 minutes later.
+
+In practice the list guard often notices first: it hashes the most recently
+updated PR, whose `mergeable` flag is part of the body.
+
+### Follow-ups
+
+- CI logs: Forgejo 17 has `GET /repos/{o}/{r}/actions/jobs/{job_id}/logs`.
+  The status `target_url` carries the job's index in its run, so map it via
+  `/actions/runs/{run_id}/jobs` and fetch a real log tail instead of the
+  status description.
+- Resolving threads: the agent tries to resolve threads after fixing them and
+  gets a generic `PR_OPERATION_FAILED`. Phase 2 should return
+  `ports.ErrSCMUnsupported` with a clear message (Forgejo has no API for it).
+
 ## Decisions
 
 - Configuration is env-only (documented above).
-- Conflicts are reported only after `mergeable=false` holds for 60 seconds.
-  The observer does not re-fetch a PR just because its mergeability is
-  unknown, so the conflict appears on the PR's next refresh after that: a
-  push, a CI change, or at the latest the observer's 5-minute maximum age.
+- Conflicts are reported only after `mergeable=false` holds for 60 seconds
+  on the same head (see "Conflict detection" for when it is observed).
 - Plain HTTP only for loopback hosts, for the local Docker test instance.
