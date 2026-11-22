@@ -66,8 +66,15 @@ Two things make the Windows baseline noisy:
 for `goimports`; check a changed file with its CRs stripped instead
 (`tr -d '\r' < file.go | gofmt -l`).
 
-During the phase 2 full run (2026-11-22, 387 failing tests again, all
-baseline), Docker Desktop exited without a crash record while the tests ran;
-its backend log just stops. Some tests `taskkill /T /F` process trees, so a
-full run may take Docker down with it. Run the full suite before starting a
-Docker test instance, or check Docker afterwards.
+Compare failures by name, not by count: run `go test -json -count=1 ./...`
+on both branches from two temporary worktrees, one after the other, and diff
+the `(package, test)` pairs of `"Action":"fail"` events. On 2026-11-22
+(`main` 8e95e16 vs `forgejo/phase-2` c94bc07) 513 failures were shared; the
+46 only on phase-2 were all `codexappserver` (hidden on `main`'s run by the
+mid-package panic above) plus `TestBridgeStatusConcurrentSecurePairing`, and
+the 3 only on `main` were telemetry/cli flakes. Rerun alone, each behaved the
+same on both branches.
+
+During one phase 2 full run Docker Desktop exited without a crash record
+(its backend log just stops). It did not happen again in two later full
+runs watched for it, so the cause is unknown. Check Docker after a full run.

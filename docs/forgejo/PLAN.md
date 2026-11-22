@@ -64,6 +64,7 @@ Verify field names against the instance's `/api/swagger` when testing.
 | Request review (phase 2) | `POST .../pulls/{n}/requested_reviewers` | `{"reviewers":["<login>"]}`; `201`. Unknown user `404`, the PR's author `422`; re-requesting is a no-op `201 []`. |
 | Close / reopen (phase 2) | `PATCH .../pulls/{n}` | `{"state":"closed"\|"open"}`; `201` with the PR even when Forgejo ignores the change, so the returned `state` is checked. No draft field: ready/draft are unsupported. |
 | Resolve thread | none | Not in the 14.0.3 or 17.0.2 API (only `resolver` is readable): unsupported with a message. |
+| Head checks (no-checks merge) | `GET .../commits/{sha}/status`, `GET .../actions/runs?head_sha=`, `GET .../git/commits/{sha}` | Statuses, Actions runs and commit date for the head; see "Resolved threads and no-checks merges". |
 | Issues (phase 3) | `GET /repos/{o}/{r}/issues?type=issues&state=open&assigned_by=<user>` | |
 
 PR URL: `https://<host>/<owner>/<repo>/pulls/<n>`. Head ref:
@@ -100,7 +101,10 @@ New files:
 - `backend/internal/domain/forgejo_hosts.go`: `IsForgejoHost`, `ForgejoHostsFromEnv`.
 - `backend/internal/adapters/scm/forgejo/`: `doc.go`, `auth.go`, `client.go`,
   `provider.go`, `observer_provider.go`, `actions.go` (phase 2: merge, comment,
-  review request, state, resolve), tests with `httptest`.
+  review request, state, resolve), `head_checks.go` (no-checks merges),
+  `threads_memo.go` (cheap periodic thread polls), tests with `httptest`.
+- `backend/internal/observe/scm/observer_forgejo.go`: which PRs get the
+  periodic review-thread poll.
 - `backend/internal/daemon/forgejo_wiring.go`: builds the provider (observer,
   reader and merger each get one); returns nil when no Forgejo token is
   configured, so Forgejo repos are simply not observed.
@@ -119,7 +123,7 @@ Upstream touch points (each marked `// forgejo:`):
 | `cli/pr_ref.go` | Parse `/pulls/<n>` URLs by path shape; numeric refs use `domain.IsForgejoHost`. |
 | `service/review/review.go` | `providerFromPRURL`: `/pulls/` → forgejo. |
 | `daemon/scm_wiring.go` | Register Forgejo in `startSCMObserver`, `newMultiSCMProvider` and (phase 2) `newMultiSCMMerger`. |
-| `observe/scm/observer.go` | `selectRefreshCandidates`: tracked Forgejo PRs keep the `DefaultPRMaxAge` refresh even when absent from an incremental listing (see "Conflict detection"). |
+| `observe/scm/observer.go` | `selectRefreshCandidates`: tracked Forgejo PRs keep the `DefaultPRMaxAge` refresh even when absent from an incremental listing (see "Conflict detection"). `needsReviewRefresh`: Forgejo PRs get the periodic review-thread poll (see "Resolved threads and no-checks merges"). |
 | `service/pr/action_service.go` | Phase 2: `mapResolveError` maps `ErrSCMUnsupported` to `ErrUnsupported` (was a generic 500 `PR_OPERATION_FAILED`). |
 | `httpd/controllers/prs.go` | Phase 2: the `SCM_UNSUPPORTED` envelope uses the provider's reason when it gives one, else upstream's generic message. |
 
@@ -225,7 +229,65 @@ through the daemon HTTP API and `ao pr resolve-comments`.
 | Close, reopen | Both applied. |
 | Ready (WIP PR), draft | `501 SCM_UNSUPPORTED` with the WIP-prefix message. |
 | `ao pr resolve-comments` | Exit 1 with "Forgejo has no API to resolve review conversations; resolve them in the Forgejo web UI (SCM_UNSUPPORTED)". |
-| Conversation resolved in the Forgejo UI | `resolver` is set on the thread's root comment only, which the observer reads as resolved, but see the follow-up below for when AO notices. |
+| Conversation resolved in the Forgejo UI | `resolver` is set on the thread's root comment only, which the observer reads as resolved. AO noticed it only when the PR changed; fixed below. |
+
+### Resolved threads and no-checks merges (fixed after the phase 2 test)
+
+Two problems the phase 2 test found, both fixed on `forgejo/phase-2`:
+
+**Threads resolved in the Forgejo UI were noticed late.** Resolving a
+conversation changes neither the PR's `updated_at` nor its review decision
+(nor the reviews list), and the observer only re-fetched review threads when
+the decision is `changes_requested` (every 2 minutes), when the decision
+changed, or when `updated_at` moved. So AO kept showing the thread as open
+until something else changed the PR. Fix:
+
+- `observe/scm/observer.go` (one marked condition in `needsReviewRefresh`,
+  helper in `observer_forgejo.go`): every tracked open Forgejo PR gets the
+  same periodic thread poll (`DefaultReviewInterval`, 2 minutes) as a PR with
+  changes requested.
+- The adapter keeps that poll cheap (`threads_memo.go`): it remembers each
+  PR's last thread observation with a fingerprint of the PR's `updated_at`,
+  requested reviewers and reviews list. While the fingerprint is unchanged
+  and no thread is open, a poll costs one reviews-list request and reuses the
+  memo; a resolve cannot have happened. With an open thread every poll reads
+  the review comments, which is where `resolver` shows. The memo expires
+  after 30 minutes and is dropped when AO changes the PR.
+
+**A PR with no checks could not be merged.** AO's merge treats an empty
+status rollup as passing only when asked (`allowNoChecks`, which the desktop
+app sends) and when the provider's head-checks port confirms nothing has
+started checking the head for at least 2 minutes. The Forgejo adapter did not
+implement that port, so such a PR stayed blocked. Fix: `head_checks.go`
+implements `HeadChecks`:
+
+| Field | Source |
+|---|---|
+| `Statuses` | `GET .../commits/{sha}/status` `total_count`. Forgejo Actions posts a pending status per job as soon as a run is created. |
+| `Suites`, `Started` | `GET .../actions/runs?head_sha={sha}&limit=1` `total_count`: a run that has not posted a status yet still blocks. A `404` (no runs API) counts no runs. |
+| `Since` | `GET .../git/commits/{sha}` committer date: Forgejo records no push time. |
+
+The guard itself is upstream's and unchanged: pending or failing checks,
+any status or run on the head, a head younger than 2 minutes, or a merge
+that does not ask (`ao pr merge` from the CLI) are still refused.
+
+Tests: `observe/scm/observer_forgejo_threads_test.go`,
+`adapters/scm/forgejo/threads_memo_test.go` and `head_checks_test.go`,
+`service/pr/action_service_forgejo_test.go` (the real service guard with the
+real adapter over `httptest`), and a routing test in
+`daemon/forgejo_wiring_test.go`.
+
+Live check, 2026-11-22, Forgejo 14.0.3 (CI simulated with commit statuses;
+one repository workflow with no runner online):
+
+| Scenario | AO result |
+|---|---|
+| Inline comment from a `COMMENT` review, resolved in the Forgejo UI, nothing else touched (PR `updated_at` unchanged) | Shown resolved 2m10s after the resolve. |
+| No checks, head 30s old, `allowNoChecks` | `422 PR_PRECONDITIONS_UNMET`. |
+| No checks, head older than 2 minutes, `allowNoChecks` | Merged. |
+| No checks, without `allowNoChecks` (as the CLI) | `422`. |
+| Pending status, then failing status, `allowNoChecks` | `422` both times. |
+| Actions run waiting for a runner | `HeadChecks` = 1 run started, 1 pending status: blocks. |
 
 ### Follow-ups
 
@@ -233,20 +295,13 @@ through the daemon HTTP API and `ao pr resolve-comments`.
   The status `target_url` carries the job's index in its run, so map it via
   `/actions/runs/{run_id}/jobs` and fetch a real log tail instead of the
   status description.
-- Resolved conversations are noticed late. Resolving a conversation in the
-  Forgejo UI does not change the PR's `updated_at`, and the observer only
-  re-fetches review threads when the decision is `changes_requested` (every
-  2 minutes), when the decision changes, or when `updated_at` moves. So with
-  any other decision (for example `review_required` after a re-review
-  request) AO keeps showing the thread as unresolved until the PR changes:
-  in the test, it showed resolved within 15s of an unrelated PR edit. The
-  merge guard is not affected: it re-reads threads live. A fix would need
-  the adapter to surface a cheap review-activity signal, or an observer change.
+- ~~Resolved conversations are noticed late~~: resolved, see "Resolved
+  threads and no-checks merges".
+- ~~A PR with no checks cannot be merged through AO~~: resolved, same
+  section.
 - Unresolved human threads block AO's merge (`readyToMerge`), and AO cannot
-  resolve them on Forgejo: a person resolves them in the UI first.
-- Merging a PR with no checks (`allowNoChecks`) needs the head-checks port
-  (`HeadChecks`), which the Forgejo adapter does not implement, so such a PR
-  cannot be merged through AO. Implement it from the commit status API.
+  resolve them on Forgejo: a person resolves them in the UI first (AO now
+  shows that within about 2 minutes).
 - Phase 1's open question "unresolved count dropped to 0 after a rebase": not
   reproduced. The resolve path is now confirmed (above); an outdated thread is
   still the likely cause.
