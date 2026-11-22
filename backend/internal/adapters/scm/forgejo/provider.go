@@ -54,6 +54,9 @@ type Provider struct {
 	// FetchReviewThreads.
 	prCache     *ttlCache[apiPullRequest]
 	reviewCache *ttlCache[[]apiReview]
+	// threadMemo holds each PR's last review-thread observation, reused
+	// while nothing about the PR's reviews changed and no thread is open.
+	threadMemo *ttlCache[threadMemoEntry]
 
 	// unmergeableSince records when a PR head was first seen with
 	// mergeable=false, for the conflict delay.
@@ -106,6 +109,7 @@ func NewProvider(opts ProviderOptions) *Provider {
 		now:              now,
 		prCache:          newTTLCache[apiPullRequest](cacheTTL, now),
 		reviewCache:      newTTLCache[[]apiReview](cacheTTL, now),
+		threadMemo:       newTTLCache[threadMemoEntry](threadMemoTTL, now),
 		unmergeableSince: map[string]time.Time{},
 		clients:          map[string]*Client{},
 		identities:       map[string]ports.SCMIdentity{},

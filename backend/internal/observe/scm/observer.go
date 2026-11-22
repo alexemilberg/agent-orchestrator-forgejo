@@ -1900,7 +1900,7 @@ func (o *Observer) needsReviewRefresh(key string, local domain.PullRequest, deci
 	if local.ReviewObservedAt.IsZero() {
 		return true
 	}
-	if decision == string(domain.ReviewChangesRequest) {
+	if decision == string(domain.ReviewChangesRequest) || forgejoPollsThreads(local) { // forgejo: a resolve on Forgejo leaves the PR untouched, so poll its threads
 		last := o.Cache.LastReviewPollAt[key]
 		return last.IsZero() || now.Sub(last) >= o.reviewInterval
 	}

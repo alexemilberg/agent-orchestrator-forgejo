@@ -105,6 +105,7 @@ type apiReview struct {
 	Dismissed     bool       `json:"dismissed"`
 	CommentsCount int        `json:"comments_count"`
 	SubmittedAt   *time.Time `json:"submitted_at"`
+	UpdatedAt     *time.Time `json:"updated_at"`
 	HTMLURL       string     `json:"html_url"`
 }
 
@@ -756,6 +757,10 @@ func (p *Provider) FetchReviewThreads(ctx context.Context, ref ports.SCMPRRef) (
 	if err != nil {
 		return ports.SCMReviewObservation{}, err
 	}
+	key, fingerprint := prCacheKey(repo, ref.Number), threadsFingerprint(&pr, reviews)
+	if memo, ok := p.threadMemo.get(key); ok && memo.reusable(fingerprint) {
+		return cloneReviewObservation(memo.obs), nil
+	}
 
 	var summaries []ports.SCMReviewSummaryObservation
 	var comments []apiReviewComment
@@ -794,12 +799,14 @@ func (p *Provider) FetchReviewThreads(ctx context.Context, ref ports.SCMPRRef) (
 		comments = append(comments, page...)
 	}
 
-	return ports.SCMReviewObservation{
+	obs := ports.SCMReviewObservation{
 		Decision: string(reviewDecision(reviews, pr.RequestedReviewers)),
 		Reviews:  summaries,
 		Threads:  reviewThreads(comments),
 		Partial:  partial,
-	}, nil
+	}
+	p.threadMemo.set(key, threadMemoEntry{fingerprint: fingerprint, obs: cloneReviewObservation(obs)})
+	return obs, nil
 }
 
 // reviewThreads groups inline comments into conversations by file and line,

@@ -29,7 +29,7 @@ var headSHAPattern = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
 // User-facing reasons for actions Forgejo cannot express through its API.
 const (
 	reasonResolveThread = "Forgejo has no API to resolve review conversations; resolve them in the Forgejo web UI"
-	reasonDraftState = "Forgejo marks a pull request as a draft only by a \"WIP:\" title prefix; " +
+	reasonDraftState    = "Forgejo marks a pull request as a draft only by a \"WIP:\" title prefix; " +
 		"add or remove the prefix in the pull request title on Forgejo"
 )
 
@@ -62,6 +62,7 @@ func (p *Provider) forgetPR(ref ports.SCMPRRef) {
 	key := prCacheKey(ref.Repo, ref.Number)
 	p.prCache.delete(key)
 	p.reviewCache.delete(key)
+	p.threadMemo.delete(key)
 }
 
 // mutationError maps a failed mutation's status to a ports sentinel: 404 is
