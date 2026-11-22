@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -94,5 +95,21 @@ func TestNewMultiSCMMergerRoutesForgejo(t *testing.T) {
 	}
 	if _, err := m.MergePullRequest(context.Background(), request); err == nil || !strings.Contains(err.Error(), "forgejo scm: invalid pull request reference") {
 		t.Errorf("with a Forgejo token: err = %v, want the Forgejo adapter's validation error", err)
+	}
+}
+
+func TestNewMultiSCMProviderRoutesForgejoHeadChecks(t *testing.T) {
+	clearForgejoEnv(t)
+	t.Setenv("AO_FORGEJO_TOKEN", "t")
+	mp := newMultiSCMProvider(config.GitLabConfig{}, quietLogger())
+	if mp == nil {
+		t.Fatal("newMultiSCMProvider = nil")
+	}
+	repo := ports.SCMRepo{Provider: domain.ForgejoProvider, Host: "codeberg.org", Owner: "alice", Name: "app", Repo: "alice/app"}
+	// An invalid SHA fails inside the Forgejo adapter before any request;
+	// an unrouted provider would report the capability as unsupported.
+	_, err := mp.HeadChecks(context.Background(), repo, "not-a-sha")
+	if err == nil || errors.Is(err, ports.ErrSCMUnsupported) || !strings.Contains(err.Error(), "forgejo scm: invalid head sha") {
+		t.Errorf("HeadChecks err = %v, want the Forgejo adapter's validation error", err)
 	}
 }
