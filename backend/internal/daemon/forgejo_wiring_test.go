@@ -3,12 +3,15 @@ package daemon
 // forgejo: fork-only tests for registering the Forgejo SCM provider.
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 func clearForgejoEnv(t *testing.T) {
@@ -66,5 +69,30 @@ func TestNewMultiSCMProviderRoutesForgejoRemotes(t *testing.T) {
 	}
 	if repo, ok := mp.ParseRepository("https://github.com/alice/app.git"); !ok || repo.Provider != "github" {
 		t.Errorf("GitHub remote = %+v, %v", repo, ok)
+	}
+}
+
+func TestNewMultiSCMMergerRoutesForgejo(t *testing.T) {
+	clearForgejoEnv(t)
+	// An invalid PR number fails inside the Forgejo adapter before any
+	// request, so the error tells whether the merger reached it.
+	request := ports.SCMMergeRequest{
+		PR:              ports.SCMPRRef{Repo: ports.SCMRepo{Provider: domain.ForgejoProvider, Host: "codeberg.org", Owner: "alice", Name: "app", Repo: "alice/app"}},
+		ExpectedHeadSHA: "42c4fa450ebbfec3e978781fc1fe0509d62bca64",
+		Method:          ports.SCMMergeSquash,
+	}
+	if m := newMultiSCMMerger(config.GitLabConfig{}, quietLogger()); m != nil {
+		if _, err := m.MergePullRequest(context.Background(), request); err == nil || !strings.Contains(err.Error(), "unknown provider") {
+			t.Errorf("without a Forgejo token: err = %v, want unknown provider", err)
+		}
+	}
+
+	t.Setenv("AO_FORGEJO_TOKEN", "t")
+	m := newMultiSCMMerger(config.GitLabConfig{}, quietLogger())
+	if m == nil {
+		t.Fatal("newMultiSCMMerger = nil with a Forgejo token")
+	}
+	if _, err := m.MergePullRequest(context.Background(), request); err == nil || !strings.Contains(err.Error(), "forgejo scm: invalid pull request reference") {
+		t.Errorf("with a Forgejo token: err = %v, want the Forgejo adapter's validation error", err)
 	}
 }

@@ -206,7 +206,31 @@ func (c *Client) getPages(ctx context.Context, path string, q url.Values, handle
 }
 
 func (c *Client) do(ctx context.Context, rawURL, etag string) (response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
+	return c.doRequest(ctx, http.MethodGet, rawURL, etag, nil)
+}
+
+// send performs a mutation (POST, PATCH) with payload encoded as a JSON
+// body; a nil payload sends no body. Mutations bypass the ETag cache. On an
+// HTTP error the returned response still carries the status code, so callers
+// can map it to a ports sentinel.
+func (c *Client) send(ctx context.Context, method, path string, payload any) (response, error) {
+	var body []byte
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return response{}, fmt.Errorf("forgejo scm: encode %s %s: %w", method, path, err)
+		}
+		body = b
+	}
+	return c.doRequest(ctx, method, c.url(path, nil), "", body)
+}
+
+func (c *Client) doRequest(ctx context.Context, method, rawURL, etag string, payload []byte) (response, error) {
+	var reqBody io.Reader = http.NoBody
+	if payload != nil {
+		reqBody = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, reqBody)
 	if err != nil {
 		return response{}, err
 	}
@@ -215,6 +239,9 @@ func (c *Client) do(ctx context.Context, rawURL, etag string) (response, error) 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}

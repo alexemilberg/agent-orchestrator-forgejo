@@ -57,3 +57,10 @@ func (c *ttlCache[V]) set(key string, value V) {
 	}
 	c.entries[key] = ttlEntry[V]{value: value, expires: now.Add(c.ttl)}
 }
+
+// delete drops key, so the next get misses.
+func (c *ttlCache[V]) delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
+}

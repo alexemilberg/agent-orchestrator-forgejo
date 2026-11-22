@@ -19,6 +19,26 @@ import (
 // observed; that is the normal case for users without Forgejo, so it logs
 // at debug level only.
 func withForgejoSCMProvider(named []scmmulti.NamedProvider, logger *slog.Logger) []scmmulti.NamedProvider {
+	p := newForgejoSCMProvider(logger)
+	if p == nil {
+		return named
+	}
+	return append(named, scmmulti.NamedProvider{Key: domain.ForgejoProvider, Provider: p})
+}
+
+// withForgejoSCMMerger appends the Forgejo provider to the PR merge
+// providers when a Forgejo token is configured, like withForgejoSCMProvider.
+func withForgejoSCMMerger(named []scmmulti.NamedMerger, logger *slog.Logger) []scmmulti.NamedMerger {
+	p := newForgejoSCMProvider(logger)
+	if p == nil {
+		return named
+	}
+	return append(named, scmmulti.NamedMerger{Key: domain.ForgejoProvider, Merger: p})
+}
+
+// newForgejoSCMProvider builds the provider from the environment, or returns
+// nil when no token is configured or setup fails.
+func newForgejoSCMProvider(logger *slog.Logger) *scmforgejo.Provider {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -26,10 +46,10 @@ func withForgejoSCMProvider(named []scmmulti.NamedProvider, logger *slog.Logger)
 	switch {
 	case errors.Is(err, scmforgejo.ErrNoToken):
 		logger.Debug("scm provider disabled: no Forgejo token", "provider", domain.ForgejoProvider)
-		return named
+		return nil
 	case err != nil:
 		logger.Warn("scm provider disabled: setup failed", "provider", domain.ForgejoProvider, "err", err)
-		return named
+		return nil
 	}
-	return append(named, scmmulti.NamedProvider{Key: domain.ForgejoProvider, Provider: p})
+	return p
 }

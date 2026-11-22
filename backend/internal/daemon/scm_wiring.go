@@ -128,6 +128,7 @@ func newMultiSCMMerger(gitlabCfg config.GitLabConfig, logger *slog.Logger) *scmm
 	if gl, err := newGitLabSCMProvider(gitlabCfg, logger); err == nil {
 		named = append(named, scmmulti.NamedMerger{Key: "gitlab", Merger: gl})
 	}
+	named = withForgejoSCMMerger(named, logger) // forgejo: env-configured Forgejo/Gitea hosts
 	if len(named) == 0 {
 		return nil
 	}
