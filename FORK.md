@@ -1,0 +1,64 @@
+# Fork notes: Forgejo/Gitea support
+
+This is a private fork of
+[OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)
+that adds native Forgejo/Gitea support (including Codeberg). The plan lives in
+[`docs/forgejo/PLAN.md`](docs/forgejo/PLAN.md).
+
+## Branches and remotes
+
+- `upstream` is OrchestratorInc/agent-orchestrator; `origin` is this fork.
+- `main` mirrors `upstream/main` and never carries fork commits.
+- Work happens on `forgejo/*` branches (`forgejo/phase-1`, ...).
+
+Sync with upstream:
+
+```bash
+git fetch upstream
+git switch main && git merge --ff-only upstream/main && git push origin main
+git switch forgejo/phase-1 && git rebase main
+git grep -n "forgejo:"   # every upstream touch point, check each after a rebase
+```
+
+## Hygiene rules
+
+- New code goes in new files (`adapters/scm/forgejo/`, `domain/forgejo_hosts.go`,
+  `daemon/forgejo_wiring.go`, `*_forgejo_test.go`).
+- In upstream files, change only provider-selection lines and mark each change
+  with a `// forgejo:` comment so `git grep "forgejo:"` lists all of them.
+- Forgejo configuration is read from the environment inside Forgejo files, not
+  threaded through upstream structs or daemon function signatures.
+- Tests for upstream files go in new `*_forgejo_test.go` files; upstream test
+  files stay untouched.
+- Upstreaming: AO's `CONTRIBUTING.md` requires core-team approval for feature
+  work. Open a feature request with the plan before any upstream PR.
+
+## GitHub Actions
+
+Actions are disabled on this repository: upstream's workflows (including a
+15-minute cron) would otherwise run on private-repo minutes and mostly fail
+without upstream secrets. Run checks locally (`cd backend && go test ./...`,
+`npm run lint`).
+
+## Windows test baseline
+
+On Windows, upstream `main` (`8e95e16`) already fails 387 tests in 64 packages
+(`go test ./...` with Go 1.27.4), mostly symlink privileges, tmux, and Unix
+file modes. None are in the SCM packages. Compare against that baseline instead
+of expecting a fully green run on Windows; the SCM packages
+(`adapters/scm/...`, `observe/scm`, `service/review`, `config`) pass.
+
+Two things make the Windows baseline noisy:
+
+- Run tests from Git Bash, as the baseline was. Started from `cmd.exe` or
+  PowerShell, about 20 more tests fail (install scripts, shell environment,
+  tmux) because they find a different shell environment.
+- Some failures are hidden or order-dependent. `codexappserver` panics
+  mid-run, so its `TestUserInput*` tests never report in a full run but fail
+  when run alone; `httpd/controllers` `TestBridgeStatusConcurrentSecurePairing`
+  passes in a full run and fails alone. Both fail the same way on upstream
+  `main`. When a test looks newly broken, rerun it on a clean `main` worktree.
+
+`golangci-lint` on Windows also flags every CRLF-checked-out upstream file
+for `goimports`; check a changed file with its CRs stripped instead
+(`tr -d '\r' < file.go | gofmt -l`).
