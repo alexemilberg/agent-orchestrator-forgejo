@@ -146,6 +146,9 @@ func InferTrackerProvider(repoURL string) TrackerProvider {
 	if host == "github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.io") {
 		return TrackerProviderGitHub
 	}
+	if IsForgejoHost(host) { // forgejo: listed Forgejo/Gitea hosts before the GitLab fallback
+		return TrackerProviderForgejo
+	}
 	return TrackerProviderGitLab
 }
 
@@ -155,7 +158,7 @@ func (c TrackerIntakeConfig) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
-	if c.Provider != "" && c.Provider != TrackerProviderGitHub && c.Provider != TrackerProviderGitLab {
+	if c.Provider != "" && c.Provider != TrackerProviderGitHub && c.Provider != TrackerProviderGitLab && c.Provider != TrackerProviderForgejo { // forgejo: Forgejo intake
 		return fmt.Errorf("trackerIntake.provider: unsupported provider %q", c.Provider)
 	}
 	if err := validateNoWhitespaceField("trackerIntake.repo", c.Repo); err != nil {

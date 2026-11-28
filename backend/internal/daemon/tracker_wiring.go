@@ -117,6 +117,7 @@ func newMultiTracker(gitlabCfg config.GitLabConfig, logger *slog.Logger) ports.T
 	} else {
 		named = append(named, trackermulti.NamedTracker{Key: "gitlab", Tracker: t})
 	}
+	named = withForgejoTracker(named, logger) // forgejo: env-configured Forgejo/Gitea hosts
 
 	if len(named) == 0 {
 		return nil

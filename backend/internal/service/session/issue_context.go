@@ -39,6 +39,9 @@ func (s *Service) trackerIDForIssue(cfg ports.SpawnConfig, project domain.Projec
 	if issue == "" {
 		return domain.TrackerID{}, false
 	}
+	if id, ok := forgejoTrackerID(issue, project); ok { // forgejo: Forgejo issue URLs, and owner/repo#N on a Forgejo project
+		return id, true
+	}
 	// 1. Try GitHub URL or owner/repo#N native form.
 	if native, ok := canonicalGitHubIssueNative(issue); ok {
 		return domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: native}, true
@@ -92,6 +95,9 @@ func (s *Service) repoForTracker(project domain.ProjectRecord, fallbackProvider 
 // value meaning gitlab.com) so that callers don't need to special-case the
 // default host. Self-managed hosts pass through unchanged.
 func normalizeTrackerHost(provider, host string) string {
+	if provider == string(domain.TrackerProviderForgejo) { // forgejo: Forgejo IDs carry the instance's authority
+		return forgejoTrackerHost(host)
+	}
 	if provider != string(domain.TrackerProviderGitLab) {
 		return ""
 	}

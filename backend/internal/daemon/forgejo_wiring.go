@@ -1,9 +1,9 @@
 package daemon
 
 // forgejo: this file is fork-only. It registers the Forgejo/Gitea SCM
-// provider. Its configuration (AO_FORGEJO_HOSTS, AO_FORGEJO_TOKEN,
-// AO_FORGEJO_HOST_TOKENS) is read from the environment inside the adapter,
-// so no config struct is threaded through the daemon.
+// provider and issue tracker. Their configuration (AO_FORGEJO_HOSTS,
+// AO_FORGEJO_TOKEN, AO_FORGEJO_HOST_TOKENS) is read from the environment
+// inside the adapter, so no config struct is threaded through the daemon.
 
 import (
 	"errors"
@@ -11,8 +11,20 @@ import (
 
 	scmforgejo "github.com/aoagents/agent-orchestrator/backend/internal/adapters/scm/forgejo"
 	scmmulti "github.com/aoagents/agent-orchestrator/backend/internal/adapters/scm/multi"
+	trackerforgejo "github.com/aoagents/agent-orchestrator/backend/internal/adapters/tracker/forgejo"
+	trackermulti "github.com/aoagents/agent-orchestrator/backend/internal/adapters/tracker/multi"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
+
+// withForgejoTracker appends the Forgejo issue tracker to named when a
+// Forgejo token is configured, like withForgejoSCMProvider.
+func withForgejoTracker(named []trackermulti.NamedTracker, logger *slog.Logger) []trackermulti.NamedTracker {
+	p := newForgejoSCMProvider(logger)
+	if p == nil {
+		return named
+	}
+	return append(named, trackermulti.NamedTracker{Key: string(domain.TrackerProviderForgejo), Tracker: trackerforgejo.New(p)})
+}
 
 // withForgejoSCMProvider appends the Forgejo provider to named when a Forgejo
 // token is configured. Without one, Forgejo repositories are simply not

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	trackerforgejo "github.com/aoagents/agent-orchestrator/backend/internal/adapters/tracker/forgejo"
+	trackermulti "github.com/aoagents/agent-orchestrator/backend/internal/adapters/tracker/multi"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -111,5 +113,27 @@ func TestNewMultiSCMProviderRoutesForgejoHeadChecks(t *testing.T) {
 	_, err := mp.HeadChecks(context.Background(), repo, "not-a-sha")
 	if err == nil || errors.Is(err, ports.ErrSCMUnsupported) || !strings.Contains(err.Error(), "forgejo scm: invalid head sha") {
 		t.Errorf("HeadChecks err = %v, want the Forgejo adapter's validation error", err)
+	}
+}
+
+func TestNewMultiTrackerRoutesForgejo(t *testing.T) {
+	clearForgejoEnv(t)
+	t.Setenv("AO_GITHUB_TOKEN", "x") // keep the GitHub tracker from probing the gh CLI
+	id := domain.TrackerID{Provider: domain.TrackerProviderForgejo, Native: "not-a-native-id", Host: "codeberg.org"}
+
+	if tr := newMultiTracker(config.GitLabConfig{}, quietLogger()); tr != nil {
+		if _, err := tr.Get(context.Background(), id); !errors.Is(err, trackermulti.ErrUnknownProvider) {
+			t.Errorf("without a Forgejo token: err = %v, want ErrUnknownProvider", err)
+		}
+	}
+
+	t.Setenv("AO_FORGEJO_TOKEN", "t")
+	tr := newMultiTracker(config.GitLabConfig{}, quietLogger())
+	if tr == nil {
+		t.Fatal("newMultiTracker = nil with a Forgejo token")
+	}
+	// A malformed native id fails inside the Forgejo adapter before any request.
+	if _, err := tr.Get(context.Background(), id); !errors.Is(err, trackerforgejo.ErrBadID) {
+		t.Errorf("with a Forgejo token: err = %v, want the Forgejo adapter's ErrBadID", err)
 	}
 }
