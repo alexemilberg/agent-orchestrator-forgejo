@@ -219,14 +219,26 @@ comment attachments.
 - `go test -json ./...` on `main` and on the phase 3 commit, failures
   compared by name: none only on phase 3 (476 shared).
 - The issues-list parameters (`type`, `state`, `labels`, `assigned_by`,
-  `page`, `limit`) were checked against Codeberg's swagger (Forgejo 17);
-  14.0.3 has the same Gitea 1.22 API.
-- **Not tested live**: Docker Desktop was not installed on the test machine,
-  so there was no throwaway 14.0.3 run of `spawn --issue` and intake. Do
-  that before relying on intake: a repo with an issue assigned to the token's
-  user, `AO_TRACKER_INTAKE=on`, `ao project set-config <id> --tracker-intake
-  --tracker-assignee <user>`, then check that a worker starts with the issue
-  as its prompt, and that `ao spawn --issue <n>` shows the issue context.
+  `page`, `limit`) are in the 14.0.3 swagger. On 14.0.3, `assigned_by`
+  without `type=issues` also returns PRs assigned to the user.
+
+Live test, 2026-11-28, throwaway Forgejo 14.0.3 in Docker, isolated fork
+daemon with `AO_TRACKER_INTAKE=on`, Claude Code (Haiku) workers told to
+reply and wait. Repository `aoadmin/demo`: #1 open, assigned to the token's
+user `aoadmin`, label `bug`; #2 open, unassigned; #3 assigned to `aoadmin`
+but closed; #4 open, assigned to `rev`; PR #5 assigned to `aoadmin`.
+
+| Scenario | AO result |
+|---|---|
+| `ao spawn --issue 2` | Worker's first message carried the issue context: `aoadmin/demo#2`, title, state, URL and body. |
+| `ao spawn --issue http://localhost:3300/aoadmin/demo/issues/4` | Context for #4 (assignee `rev`). |
+| `ao spawn --issue aoadmin/demo#1` | Context for #1 on the Forgejo instance (label, assignee), not a github.com lookup. |
+| `ao project set-config demo --tracker-intake --tracker-assignee aoadmin` | Within 45s one worker started, issue id `forgejo:aoadmin/demo#1@localhost:3300`, prompt "Work on tracker issue …" with #1's title, URL, labels, assignees and body. None for #2, #3, #4 or PR #5. |
+| Intake polls after #1 was closed | Every minute, `GET .../issues?assigned_by=aoadmin&limit=50&state=open&type=issues`; no further worker. |
+
+As upstream, intake skips an issue only while a session for it is still
+running: stopping the intake worker makes the open issue eligible again on
+the next poll.
 
 ### Manual test, 2026-11-22 (Forgejo 17.0.2, runner 13.2.2)
 
