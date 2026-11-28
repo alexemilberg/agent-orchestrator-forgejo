@@ -65,7 +65,8 @@ Verify field names against the instance's `/api/swagger` when testing.
 | Close / reopen (phase 2) | `PATCH .../pulls/{n}` | `{"state":"closed"\|"open"}`; `201` with the PR even when Forgejo ignores the change, so the returned `state` is checked. No draft field: ready/draft are unsupported. |
 | Resolve thread | none | Not in the 14.0.3 or 17.0.2 API (only `resolver` is readable): unsupported with a message. |
 | Head checks (no-checks merge) | `GET .../commits/{sha}/status`, `GET .../actions/runs?head_sha=`, `GET .../git/commits/{sha}` | Statuses, Actions runs and commit date for the head; see "Resolved threads and no-checks merges". |
-| Issues (phase 3) | `GET /repos/{o}/{r}/issues?type=issues&state=open&assigned_by=<user>` | |
+| Issue (phase 3) | `GET /repos/{o}/{r}/issues/{n}` | Issues and PRs share numbers; like GitHub, `Get` returns whichever the number names. |
+| Issues (phase 3) | `GET /repos/{o}/{r}/issues?type=issues&state=open\|closed\|all&labels=a,b&assigned_by=<user>&limit=50` | `type=issues` keeps PRs out (rows with `pull_request` are dropped too). `assigned_by` only for a username; intake's `*` and `none` are applied by the caller. Link pagination, at most 10 pages; more is an error unless `Limit` stops earlier. |
 
 PR URL: `https://<host>/<owner>/<repo>/pulls/<n>`. Head ref:
 `refs/pull/<n>/head` (same as GitHub, so `service/session/pr_files.go` needs no
@@ -112,6 +113,12 @@ New files:
   an `ErrSCMUnsupported` that carries a reason a person can act on.
 - `backend/internal/httpd/controllers/prs_forgejo.go`: `unsupportedMessage`
   picks that reason for the `SCM_UNSUPPORTED` envelope.
+- Phase 3: `backend/internal/adapters/tracker/forgejo/` (the issue tracker),
+  `adapters/scm/forgejo/tracker_access.go` (the SCM provider's API access it
+  reuses), `domain/tracker_forgejo.go` (`TrackerProviderForgejo`),
+  `service/session/issue_context_forgejo.go` and
+  `observe/trackerintake/observer_forgejo.go` (Forgejo issue references and
+  hosts).
 
 Upstream touch points (each marked `// forgejo:`):
 
@@ -126,6 +133,11 @@ Upstream touch points (each marked `// forgejo:`):
 | `observe/scm/observer.go` | `selectRefreshCandidates`: tracked Forgejo PRs keep the `DefaultPRMaxAge` refresh even when absent from an incremental listing (see "Conflict detection"). `needsReviewRefresh`: Forgejo PRs get the periodic review-thread poll (see "Resolved threads and no-checks merges"). |
 | `service/pr/action_service.go` | Phase 2: `mapResolveError` maps `ErrSCMUnsupported` to `ErrUnsupported` (was a generic 500 `PR_OPERATION_FAILED`). |
 | `httpd/controllers/prs.go` | Phase 2: the `SCM_UNSUPPORTED` envelope uses the provider's reason when it gives one, else upstream's generic message. |
+| `domain/tracker.go` | Phase 3: `InferTrackerProvider` returns `forgejo` for listed Forgejo hosts before the GitLab fallback; intake config accepts `forgejo`. |
+| `daemon/tracker_wiring.go` | Phase 3: register the Forgejo tracker in `newMultiTracker`. |
+| `service/session/issue_context.go` | Phase 3: Forgejo issue URLs and `owner/repo#N` on a Forgejo project resolve on that instance; `normalizeTrackerHost` keeps the Forgejo authority. |
+| `observe/trackerintake/observer.go` | Phase 3: `repoHostFromOrigin` returns the Forgejo instance's authority. |
+| `cli/spawn.go`, `cli/project.go` | Phase 3: `--tracker-provider forgejo`; help texts. |
 
 Not changed: the rest of `observe/scm` (terminal reconciliation is
 GitHub-only and not needed with `state=all`), `adapters/scm/multi` (it
@@ -134,14 +146,32 @@ that implements the port),
 `pr_files.go`, and the telemetry classifiers (`service/project/service.go`,
 `daemon/usage_telemetry.go`), which report Forgejo as "other" or omit it.
 
-Issue context (checked in phase 1): with the provider registered,
-`service/session/issue_context.go` labels a Forgejo origin with tracker
-provider `forgejo`. Until phase 3 the multi tracker has no `forgejo` entry,
-`tracker.Get` fails, and the spawn proceeds without issue context. Before,
-an unclassified Codeberg origin fell back to the GitHub tracker and could
-fetch an unrelated github.com issue with the same `owner/repo#N`. Phase 3
-must also teach `normalizeTrackerHost` to keep Forgejo hosts (it keeps only
-GitLab's).
+Issues (phase 3): the multi tracker has a `forgejo` entry when a Forgejo
+token is configured. A Forgejo `TrackerID`/`TrackerRepo` always carries
+`Host`, the instance's configured authority (no default instance), so an SSH
+remote on port 2222 still maps to the web/API host, and a host that is not
+listed is refused before any request.
+
+- `ao spawn --issue` on a Forgejo project: a plain number (`42`), a Forgejo
+  issue URL (`https://host/owner/repo/issues/42`, plain http only for a
+  loopback host listed with `http://`), or `owner/repo#42`. Upstream reads
+  `owner/repo#N` as a GitHub issue whatever the project; on a project whose
+  origin is a listed Forgejo host it now names an issue on that instance.
+  The issue's title, URL, labels, assignees and body become the session's
+  issue context.
+- Issue intake (`AO_TRACKER_INTAKE=on`, `ao project set-config <id>
+  --tracker-intake --tracker-assignee <user>`): the provider is inferred from
+  the origin, so nothing Forgejo-specific is set. Each open issue assigned to
+  the user starts a worker; the session's issue id is
+  `forgejo:owner/repo#N@host`.
+- `--tracker-provider forgejo` is accepted, but rarely matters: it is only a
+  fallback for an origin the SCM provider cannot classify, and such an
+  origin is not a listed Forgejo host.
+- Limits: the OpenAPI document and the desktop app's generated types still
+  list `github|gitlab` for `trackerProvider` and the intake provider; the
+  daemon does not enforce that enum, and changing it means regenerating
+  `openapi.yaml` and `schema.ts` (left to phase 4). Like upstream, scp
+  remotes are only recognised with the `git@` user.
 
 PR actions (phase 2): merge, comment (top-level and thread reply), request
 review, close and reopen work on Forgejo PRs. These return `SCM_UNSUPPORTED`
@@ -162,18 +192,41 @@ comment attachments.
 2. **Act** (`forgejo/phase-2`): merge, comment, request review, close/reopen
    (multi merger + PR actions). Resolving review threads and ready/draft have
    no Forgejo API: `ports.ErrSCMUnsupported` with a reason.
-3. **Issue intake:** `adapters/tracker/forgejo`, `--tracker-provider forgejo`.
-4. **UI polish:** the desktop app must not label Forgejo PRs as GitLab.
+3. **Issue intake** (`forgejo/phase-3`): `adapters/tracker/forgejo`, issue
+   context for `ao spawn --issue`, intake, `--tracker-provider forgejo`.
+4. **UI polish:** the desktop app must not label Forgejo PRs as GitLab; add
+   `forgejo` to the `trackerProvider` and intake provider enums (regenerate
+   `openapi.yaml` and `frontend/src/api/schema.ts`).
 
 ## Testing
 
-- Unit: `cd backend && go test ./internal/adapters/scm/forgejo/... ./internal/domain/... ./internal/daemon/... ./internal/service/session/... ./internal/service/pr/... ./internal/httpd/controllers/... ./internal/ports/... ./internal/cli/...`
+- Unit: `cd backend && go test ./internal/adapters/scm/forgejo/... ./internal/adapters/tracker/forgejo/... ./internal/observe/trackerintake/... ./internal/domain/... ./internal/daemon/... ./internal/service/session/... ./internal/service/pr/... ./internal/httpd/controllers/... ./internal/ports/... ./internal/cli/...`
 - Then `go test ./...` and `npm run lint` (golangci-lint v2.14.0). On Windows,
   compare against the baseline in `FORK.md`.
 - Manual: a throwaway Forgejo in Docker (`codeberg.org/forgejo/forgejo`, or
   `data.forgejo.org/forgejo/forgejo` when codeberg.org's registry fails), a
   repository with an Actions workflow and a runner, an AO project pointing at
   it, and a PR opened by a worker.
+
+### Phase 3 test, 2026-11-28
+
+- Unit tests: the tracker adapter against an `httptest` instance (get,
+  state mapping, list query, PR filtering, assignee rules, pagination and
+  limit, host refusal without a request, preflight caching), provider
+  inference and intake config, `trackerRepo` for Forgejo origins,
+  `--issue` resolution (numbers, URLs, `owner/repo#N`, rejected shapes) and
+  issue context, the multi tracker routing, and the CLI flag.
+- `go test -json ./...` on `main` and on the phase 3 commit, failures
+  compared by name: none only on phase 3 (476 shared).
+- The issues-list parameters (`type`, `state`, `labels`, `assigned_by`,
+  `page`, `limit`) were checked against Codeberg's swagger (Forgejo 17);
+  14.0.3 has the same Gitea 1.22 API.
+- **Not tested live**: Docker Desktop was not installed on the test machine,
+  so there was no throwaway 14.0.3 run of `spawn --issue` and intake. Do
+  that before relying on intake: a repo with an issue assigned to the token's
+  user, `AO_TRACKER_INTAKE=on`, `ao project set-config <id> --tracker-intake
+  --tracker-assignee <user>`, then check that a worker starts with the issue
+  as its prompt, and that `ao spawn --issue <n>` shows the issue context.
 
 ### Manual test, 2026-11-22 (Forgejo 17.0.2, runner 13.2.2)
 
