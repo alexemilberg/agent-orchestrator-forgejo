@@ -8,20 +8,30 @@ that adds native Forgejo/Gitea support (including Codeberg). The plan lives in
 ## Branches and remotes
 
 - `upstream` is OrchestratorInc/agent-orchestrator; `origin` is this fork.
-- `main` mirrors `upstream/main` and never carries fork commits.
-- Work happens on `forgejo/*` branches (`forgejo/phase-1`, ...). Each phase
-  branches from the previous one (`forgejo/phase-2` from `forgejo/phase-1`),
-  so rebase them in order.
+- `upstream-main` mirrors `upstream/main` and never carries fork commits; it
+  only fast-forwards. (Not named `upstream`: that is the remote's name, and
+  git would find the name ambiguous.)
+- `main` is the fork's own branch: upstream plus the Forgejo work. Feature
+  branches (`forgejo/*`) are merged into it through pull requests in this
+  fork. Phases 1 to 3 (`forgejo/phase-1` to `forgejo/phase-3`, each branched
+  from the previous one) predate this layout and still have to be merged
+  into `main`.
+- Upstream contributions branch from `upstream-main`, never from `main`, so
+  they carry no fork commits.
 
 Sync with upstream:
 
 ```bash
 git fetch upstream
-git switch main && git merge --ff-only upstream/main && git push origin main
-git switch forgejo/phase-1 && git rebase main
-git switch forgejo/phase-2 && git rebase forgejo/phase-1
-git grep -n "forgejo:"   # every upstream touch point, check each after a rebase
+git switch upstream-main && git merge --ff-only upstream/main && git push origin upstream-main
+git switch main && git merge upstream-main && git push origin main
+git grep -n "forgejo:"   # every upstream touch point, check each after a merge
 ```
+
+Merge, don't rebase: `main` is shared, and rebasing it would need a force
+push. GitHub's "Sync fork" button does not help here, because upstream has
+no branch named `upstream-main`, and GitHub Actions is disabled on the fork
+(next section), so the sync is run by hand.
 
 ## Hygiene rules
 
@@ -60,7 +70,7 @@ Two things make the Windows baseline noisy:
   mid-run, so its `TestUserInput*` tests never report in a full run but fail
   when run alone; `httpd/controllers` `TestBridgeStatusConcurrentSecurePairing`
   passes in a full run and fails alone. Both fail the same way on upstream
-  `main`. When a test looks newly broken, rerun it on a clean `main` worktree.
+  `main`. When a test looks newly broken, rerun it on a clean `upstream-main` worktree.
 
 `golangci-lint` on Windows also flags every CRLF-checked-out upstream file
 for `goimports`; check a changed file with its CRs stripped instead
