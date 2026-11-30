@@ -38,6 +38,7 @@ func startSCMObserver(ctx context.Context, store *sqlite.Store, lcm *lifecycle.M
 	} else {
 		named = append(named, scmmulti.NamedProvider{Key: "gitlab", Provider: glProvider})
 	}
+	named = withForgejoSCMProvider(named, logger) // forgejo: env-configured Forgejo/Gitea hosts
 
 	if len(named) == 0 {
 		logger.Warn("scm observer disabled: no usable SCM provider")
@@ -45,6 +46,7 @@ func startSCMObserver(ctx context.Context, store *sqlite.Store, lcm *lifecycle.M
 	}
 	provider := scmmulti.New(named...)
 	observer := scmobserve.New(provider, store, lcm, scmobserve.Config{Logger: logger, ScopedIdentityResolver: provider, BranchStates: branchStates})
+	lcm.SetReviewThreadReader(observer)
 	reviewRefresher.Bind(observer)
 	return observer.Start(ctx)
 }
@@ -107,6 +109,7 @@ func newMultiSCMProvider(gitlabCfg config.GitLabConfig, logger *slog.Logger) *sc
 	if gl, err := newGitLabSCMProvider(gitlabCfg, logger); err == nil {
 		named = append(named, scmmulti.NamedProvider{Key: "gitlab", Provider: gl})
 	}
+	named = withForgejoSCMProvider(named, logger) // forgejo: env-configured Forgejo/Gitea hosts
 	if len(named) == 0 {
 		return nil
 	}
@@ -126,6 +129,7 @@ func newMultiSCMMerger(gitlabCfg config.GitLabConfig, logger *slog.Logger) *scmm
 	if gl, err := newGitLabSCMProvider(gitlabCfg, logger); err == nil {
 		named = append(named, scmmulti.NamedMerger{Key: "gitlab", Merger: gl})
 	}
+	named = withForgejoSCMMerger(named, logger) // forgejo: env-configured Forgejo/Gitea hosts
 	if len(named) == 0 {
 		return nil
 	}

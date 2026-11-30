@@ -423,7 +423,7 @@ func writePRError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, prsvc.ErrAttachmentsForbidden):
 		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "ATTACHMENTS_FORBIDDEN", "No write access to the pull request's repository, where its comments' files are stored", nil)
 	case errors.Is(err, prsvc.ErrUnsupported):
-		envelope.WriteAPIError(w, r, http.StatusNotImplemented, "not_implemented", "SCM_UNSUPPORTED", "The PR's SCM provider does not support this action", nil)
+		envelope.WriteAPIError(w, r, http.StatusNotImplemented, "not_implemented", "SCM_UNSUPPORTED", unsupportedMessage(err), nil) // forgejo: the provider's reason, when it gives one
 	case errors.Is(err, prsvc.ErrInvalidTransition):
 		envelope.WriteAPIError(w, r, http.StatusUnprocessableEntity, "unprocessable", "INVALID_STATE_TRANSITION", "PR state does not allow this action", nil)
 	case errors.Is(err, prsvc.ErrPRRejected):

@@ -252,7 +252,8 @@ func containsFold(values []string, needle string) bool {
 func seenIssueIDs(sessions []domain.SessionRecord) map[domain.IssueID]bool {
 	seen := make(map[domain.IssueID]bool, len(sessions))
 	for _, sess := range sessions {
-		if sess.IssueID != "" && !sess.IsTerminated {
+		// A moved session still owns its issue; it runs in AO Cloud.
+		if sess.IssueID != "" && (!sess.IsTerminated || sess.MovedTo != nil) {
 			seen[sess.IssueID] = true
 		}
 	}
@@ -381,6 +382,9 @@ func parseRepoNative(remote string, provider domain.TrackerProvider) (string, bo
 // Host). For GitLab, "gitlab.com" and "www.gitlab.com" normalize to ""
 // (zero value = gitlab.com); self-managed hosts pass through unchanged.
 func repoHostFromOrigin(remote string, provider domain.TrackerProvider) string {
+	if provider == domain.TrackerProviderForgejo { // forgejo: Forgejo repos carry the instance's authority
+		return forgejoRepoHost(remote)
+	}
 	if provider != domain.TrackerProviderGitLab {
 		return ""
 	}

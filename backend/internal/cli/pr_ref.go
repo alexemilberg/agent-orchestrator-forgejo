@@ -38,6 +38,9 @@ func (c *commandContext) resolvePRRef(ctx context.Context, ref string, project p
 		n, _ := strconv.Atoi(strings.TrimPrefix(ref, "#"))
 		return cliPRURLFromParts(host, owner, name, n), nil
 	}
+	if forgejoURL, ok := cliForgejoPRURL(ref); ok { // forgejo: /owner/repo/pulls/N
+		return forgejoURL, nil
+	}
 	host, owner, name, n, err := cliParsePRURL(ref)
 	if err != nil || host == "" || owner == "" || name == "" || n <= 0 {
 		return "", usageError{errors.New("PR reference must be a PR/MR URL or a number")}
@@ -56,6 +59,9 @@ func isNumericPRRef(ref string) bool {
 func cliPRURLFromParts(host, owner, repo string, number int) string {
 	if isCLIGitHubHost(host) {
 		return fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, number)
+	}
+	if forgejoURL, ok := cliForgejoPRURLFromParts(host, owner, repo, number); ok { // forgejo: listed Forgejo hosts
+		return forgejoURL
 	}
 	return fmt.Sprintf("https://%s/%s/%s/-/merge_requests/%d", host, owner, repo, number)
 }

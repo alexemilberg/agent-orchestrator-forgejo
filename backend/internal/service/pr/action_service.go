@@ -712,6 +712,9 @@ func mapResolveError(err error) error {
 	if errors.Is(err, ports.ErrSCMNotFound) {
 		return fmt.Errorf("%w: %w", ErrPRNotFound, err)
 	}
+	if errors.Is(err, ports.ErrSCMUnsupported) { // forgejo: Forgejo cannot resolve threads; report it as unsupported, not a failure
+		return fmt.Errorf("%w: %w", ErrUnsupported, err)
+	}
 	return fmt.Errorf("resolve review thread: %w", err)
 }
 

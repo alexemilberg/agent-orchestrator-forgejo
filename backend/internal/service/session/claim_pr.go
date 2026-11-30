@@ -505,7 +505,7 @@ func parsePRURL(raw string) (host, owner, name string, number int, err error) {
 	if err != nil {
 		return "", "", "", 0, err
 	}
-	if !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil || u.RawPath != "" {
+	if (!strings.EqualFold(u.Scheme, "https") && !isForgejoLoopbackHTTP(u)) || u.Hostname() == "" || u.User != nil || u.RawPath != "" { // forgejo: plain http only for loopback Forgejo hosts
 		return "", "", "", 0, ErrInvalidPRRef
 	}
 	host = u.Host
@@ -513,6 +513,18 @@ func parsePRURL(raw string) (host, owner, name string, number int, err error) {
 
 	// GitHub: /owner/repo/pull/N → 4 parts, parts[2] == "pull"
 	if providerKey(host) == "github" && len(parts) == 4 && parts[2] == "pull" {
+		n, parseErr := strconv.Atoi(parts[3])
+		if parseErr != nil || n <= 0 {
+			return "", "", "", 0, ErrInvalidPRRef
+		}
+		if _, err := domain.ParseRepositoryIdentity("https://" + host + "/" + strings.Join(parts[:2], "/")); err != nil {
+			return "", "", "", 0, ErrInvalidPRRef
+		}
+		return host, parts[0], strings.TrimSuffix(parts[1], ".git"), n, nil
+	}
+
+	// forgejo: /owner/repo/pulls/N on a listed Forgejo/Gitea host
+	if providerKey(host) == domain.ForgejoProvider && len(parts) == 4 && parts[2] == "pulls" {
 		n, parseErr := strconv.Atoi(parts[3])
 		if parseErr != nil || n <= 0 {
 			return "", "", "", 0, ErrInvalidPRRef

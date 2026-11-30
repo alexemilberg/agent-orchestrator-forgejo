@@ -3,6 +3,7 @@ import {
 	eventStreamBaseUrl,
 	apiClient,
 	apiErrorDetails,
+	apiErrorId,
 	apiErrorMessage,
 	CLIENT_TIME_ZONE_HEADER,
 	getApiBaseUrl,
@@ -35,7 +36,7 @@ describe("remote daemon reporting fetch", () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(body), { status: 500 }));
 		const response = await reportingFetch(new Request("http://127.0.0.1:4123/api/v1/projects"));
 		expect(await response.json()).toEqual(body);
-		expect(sentryCaptureMock).toHaveBeenCalledExactlyOnceWith("GET /api/v1/projects", "http_5xx", 500, "INTERNAL_ERROR", undefined);
+		expect(sentryCaptureMock).toHaveBeenCalledExactlyOnceWith("GET /api/v1/projects", "http_5xx", 500, "INTERNAL_ERROR", undefined, "private details");
 	});
 
 	it.each(["UPSTREAM_UNAVAILABLE", "HOST_IDENTITY_UNVERIFIED"])("keeps remote proxy state %s out of Sentry without consuming the response", async (code) => {
@@ -598,4 +599,20 @@ describe("apiErrorDetails", () => {
 			expect(apiErrorDetails(error)).toBeUndefined();
 		},
 	);
+});
+
+describe("apiErrorId", () => {
+	it("reads the error ID from the daemon's error body", () => {
+		expect(apiErrorId({ error: "conflict", code: "WORKSPACE_CREATE_FAILED", message: "x", errorId: "1418000121" })).toBe("1418000121");
+	});
+
+	it("reads it from an error thrown with the body as its cause", () => {
+		expect(apiErrorId(new Error("x", { cause: { code: "WORKSPACE_CREATE_FAILED", errorId: "1418000121" } }))).toBe("1418000121");
+	});
+
+	it("is undefined for a body with no ID, as an older daemon sends", () => {
+		expect(apiErrorId({ error: "conflict", code: "WORKSPACE_CREATE_FAILED", message: "x" })).toBeUndefined();
+		expect(apiErrorId({ errorId: "not-an-id" })).toBeUndefined();
+		expect(apiErrorId(undefined)).toBeUndefined();
+	});
 });
