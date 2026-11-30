@@ -14,8 +14,8 @@ that adds native Forgejo/Gitea support (including Codeberg). The plan lives in
 - `main` is the fork's own branch: upstream plus the Forgejo work. Feature
   branches (`forgejo/*`) are merged into it through pull requests in this
   fork. Phases 1 to 3 (`forgejo/phase-1` to `forgejo/phase-3`, each branched
-  from the previous one) predate this layout and still have to be merged
-  into `main`.
+  from the previous one) predate this layout; they were merged into `main`
+  on 2026-11-30, together with `upstream-main` at upstream 45eace3.
 - Upstream contributions branch from `upstream-main`, never from `main`, so
   they carry no fork commits.
 
@@ -84,6 +84,14 @@ the `(package, test)` pairs of `"Action":"fail"` events. On 2026-11-22
 mid-package panic above) plus `TestBridgeStatusConcurrentSecurePairing`, and
 the 3 only on `main` were telemetry/cli flakes. Rerun alone, each behaved the
 same on both branches.
+
+After merging phases 1 to 3 and `upstream-main` (45eace3) into `main`
+(2026-11-30), the same comparison against `upstream-main` gave 513 shared
+failures (364 top-level), 1 only on `main` (`filesnapshot`
+`TestDetachedStoreCreatedOnceUnderConcurrentTurns`) and 90 only on
+`upstream-main` (`codexappserver`, plus one `stakpak` test). Rerun alone, the
+`filesnapshot` and `stakpak` tests pass on both, and the `codexappserver`
+tests fail the same way on both.
 
 During one phase 2 full run Docker Desktop exited without a crash record
 (its backend log just stops). It did not happen again in two later full
