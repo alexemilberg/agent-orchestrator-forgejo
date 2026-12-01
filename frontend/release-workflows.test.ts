@@ -71,7 +71,9 @@ describe("desktop release workflows", () => {
   });
 
   it("prevents public workflows from mutating releases or release tags", async () => {
-    const workflows = await readWorkflows();
+    // forgejo: the fork publishes its own releases from fork-release.yml; its
+    // narrower rules are pinned in release-workflows.forgejo.test.ts.
+    const workflows = (await readWorkflows()).filter(({ name }) => name !== "fork-release.yml");
 
     expect(findReleaseMutationViolations(workflows)).toEqual([]);
   });
