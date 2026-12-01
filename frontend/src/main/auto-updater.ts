@@ -8,6 +8,7 @@ import { app, powerMonitor, autoUpdater as nativeAutoUpdater } from "electron";
 import { startMacUpdateProgress } from "./mac-update-progress";
 import { markUpdateRelaunch } from "./update-relaunch-flag";
 import { createUpdateDiagnostics } from "./update-diagnostics";
+import { FORK_UPDATES_OFF_MESSAGE, isForkBuild } from "./fork-build"; // forgejo:
 import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync, statfsSync, writeFileSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -1389,6 +1390,7 @@ type UpdateMetadataExecutor = {
 };
 
 async function checkForUpdatesWithDeadline(): Promise<UpdateCheckOutcome> {
+  if (isForkBuild()) return null; // forgejo: backstop; fork builds never ask a feed
   const executor = (autoUpdater as typeof autoUpdater & { httpExecutor: UpdateMetadataExecutor }).httpExecutor;
   const request = executor.request;
   const tokens = new Set<CancellationToken>();
@@ -2601,6 +2603,7 @@ function schedulePeriodicAutomaticUpdateCheck(
   stateDir: string,
   intervalMs: number,
 ): void {
+  if (isForkBuild()) return; // forgejo: fork builds never check for updates
   if (
     automaticUpdateTimer !== undefined &&
     automaticUpdateTimerIntervalMs === intervalMs
@@ -2640,6 +2643,7 @@ async function requestAutomaticUpdateCheck(
 ): Promise<number | undefined> {
   // This preflight must run before the queue and the in-flight guard: a lost
   // native stage can leave a manual install pending ahead of every check.
+  if (isForkBuild()) return undefined; // forgejo: fork builds never check for updates
   discardLostNativeStaging();
   if (automaticCheckInFlight) return undefined;
   automaticCheckInFlight = true;
@@ -2714,7 +2718,7 @@ export async function checkForUpdatesNow(
   wireUpdaterEvents();
   // Asking again IS the explicit retry the exhausted message points at.
   forgetInstallRejections();
-	if (!app.isPackaged) {
+	if (!app.isPackaged || isForkBuild()) { // forgejo: fork builds have no update feed
     emitUpdateOutcome({
       event: "ao.renderer.update_unsupported",
       phase: activeUpdaterPhase,
@@ -2723,7 +2727,7 @@ export async function checkForUpdatesNow(
     });
     broadcast({
       state: "unsupported",
-      message: "Updates are only available in the installed app.",
+      message: isForkBuild() ? FORK_UPDATES_OFF_MESSAGE : "Updates are only available in the installed app.", // forgejo:
       requestId: options.requestId,
     });
     return;
@@ -2821,7 +2825,7 @@ export async function returnToHome(
 ): Promise<void> {
   escalationStateDir = stateDir;
   wireUpdaterEvents();
-  if (!app.isPackaged) {
+  if (!app.isPackaged || isForkBuild()) { // forgejo: fork builds have no update feed
     emitUpdateOutcome({
       event: "ao.renderer.update_unsupported",
       phase: activeUpdaterPhase,
@@ -2830,7 +2834,7 @@ export async function returnToHome(
     });
     broadcast({
       state: "unsupported",
-      message: "Updates are only available in the installed app.",
+      message: isForkBuild() ? FORK_UPDATES_OFF_MESSAGE : "Updates are only available in the installed app.", // forgejo:
       requestId,
     });
     return;
@@ -2886,7 +2890,7 @@ export async function downloadUpdateNow(requestId?: string): Promise<void> {
   const version = lastStatus.version;
   wireUpdaterEvents();
   forgetInstallRejections();
-	if (!app.isPackaged) {
+	if (!app.isPackaged || isForkBuild()) { // forgejo: fork builds have no update feed
     emitUpdateOutcome({
       event: "ao.renderer.update_unsupported",
       phase: activeUpdaterPhase,
@@ -2895,7 +2899,7 @@ export async function downloadUpdateNow(requestId?: string): Promise<void> {
     });
     broadcast({
       state: "unsupported",
-      message: "Updates are only available in the installed app.",
+      message: isForkBuild() ? FORK_UPDATES_OFF_MESSAGE : "Updates are only available in the installed app.", // forgejo:
       requestId,
     });
     return;

@@ -56,6 +56,7 @@ import {
 	getMacInstallBlocker,
 	type UpdateCheckOptions,
 } from "./main/auto-updater";
+import { isForkBuild } from "./main/fork-build"; // forgejo:
 import { REMOTE_APP_UPDATE_ACTION, runRemoteAppUpdate } from "./main/remote-app-update";
 import { listFeatureBuilds, getActiveFeatureBuild } from "./main/feature-builds";
 import { clearMainSentryCache, initMainSentry, sanitizeRendererCapture, setMainSentryPlan } from "./main/sentry-main";
@@ -4987,6 +4988,7 @@ function initAutoUpdates(): void {
 	// the renderer on its own. Resolved lazily so a recreated window still gets
 	// pushes.
 	setRendererSink(() => getShellWebContents());
+	if (isForkBuild()) return; // forgejo: fork builds never check for updates
 	void ensureUpdatePrefs(stateDir).then(() => startAutoUpdates(stateDir));
 }
 
