@@ -47,10 +47,10 @@ no branch named `upstream-main`, so the sync is run by hand.
 
 ## GitHub Actions
 
-Actions are enabled on this repository (since 2026-12-01). Workflow files stay
-byte-identical to upstream so syncs never conflict; workflows that only make
-sense upstream are switched off in the repository instead
-(`gh workflow disable <file> -R alexemilberg/agent-orchestrator-forgejo`):
+Actions are enabled on this repository (since 2026-12-01). Workflows that only
+make sense upstream are switched off in the repository instead of edited
+(`gh workflow disable <file> -R alexemilberg/agent-orchestrator-forgejo`), so
+they never conflict with upstream syncs:
 
 | Workflow | Why it is off here |
 | --- | --- |
@@ -60,13 +60,24 @@ sense upstream are switched off in the repository instead
 | `deploy-docs.yml` | Publishes docs to upstream's GitHub Pages site. |
 | `harness-release-feeds.yml` | Daily live check of harness release feeds (upstream maintenance). |
 | `linux-arm64-host.yml` | Release packaging on arm64 runners; runs on most backend PRs. |
+| `mac-update-e2e.yml` | macOS runner (manual or `workflow_call` only); no macOS CI on the fork. |
+
+No macOS runners: the fork does not ship macOS builds, and macOS minutes cost
+10x on a private repo. The three macOS jobs inside `CI` cannot be switched off
+from settings, so these lines differ from upstream, each marked `# forgejo:`
+(`git grep "forgejo:" .github` lists them; re-check after every sync):
+
+- `frontend.yml`: `mac-update-helper` and `mac-dmg-layout` are `if: false && ...`.
+- `cli-e2e.yml`: the `native` matrix drops `macos-latest`.
+
+`build-artifacts.yml` (manual release build) still lists macOS targets; do not
+dispatch it on the fork.
 
 Everything else runs as upstream runs it: `CI` (the `ci-ok` aggregate; lanes
 picked by `scripts/ci-lanes.mjs` from the changed files), `gitleaks`,
 `Public boundary`, and the path-filtered conformance and guard workflows.
-Mind the minute multipliers on a private repo: a push to `main` runs the full
-matrix, including macOS (10x) and Windows (2x) jobs; PRs run only the lanes
-their files touch unless labelled `ci:full` or `ci:macos`.
+Minutes: a push to `main` runs the full matrix, including Windows (2x) jobs;
+PRs run only the lanes their files touch unless labelled `ci:full`.
 
 After an upstream sync, check for new workflows with
 `gh workflow list -R alexemilberg/agent-orchestrator-forgejo` and disable any
