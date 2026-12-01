@@ -70,8 +70,9 @@ from settings, so these lines differ from upstream, each marked `# forgejo:`
 - `frontend.yml`: `mac-update-helper` and `mac-dmg-layout` are `if: false && ...`.
 - `cli-e2e.yml`: the `native` matrix drops `macos-latest`.
 
-`build-artifacts.yml` (manual release build) still lists macOS targets; do not
-dispatch it on the fork.
+`build-artifacts.yml` (upstream's manual release build) still lists macOS
+targets and needs upstream's WorkOS variable; do not dispatch it on the fork.
+Use `fork-release.yml` (next section).
 
 Everything else runs as upstream runs it: `CI` (the `ci-ok` aggregate; lanes
 picked by `scripts/ci-lanes.mjs` from the changed files), `gitleaks`,
@@ -82,6 +83,38 @@ PRs run only the lanes their files touch unless labelled `ci:full`.
 After an upstream sync, check for new workflows with
 `gh workflow list -R alexemilberg/agent-orchestrator-forgejo` and disable any
 that only make sense upstream; new workflows start enabled.
+
+## Releases
+
+Upstream publishes from a private release conductor (signing, notarization,
+update feeds; `frontend/docs/desktop-release.md`), which the fork does not
+have. The fork releases with its own `.github/workflows/fork-release.yml`:
+
+```bash
+gh workflow run fork-release.yml -R alexemilberg/agent-orchestrator-forgejo \
+  -f version=0.15.8-forgejo.1 [-f ref=main] [-f prerelease=true]
+```
+
+It builds Windows (`.exe`) and Linux (`.AppImage`, `.deb`, `.rpm`) from the
+given ref, then creates the GitHub Release `v<version>` on this repository with
+`SHA256SUMS` and generated notes. Pick versions as
+`<upstream release>-forgejo.<n>`, from the latest upstream release merged in
+(`gh release list -R OrchestratorInc/agent-orchestrator --exclude-pre-releases
+-L 1`; `frontend/package.json` lags behind, the conductor stamps the real
+version at build time). No macOS build.
+
+- Unsigned: Windows SmartScreen warns on first install.
+- Updater off: the build bakes `AO_FORK_BUILD=1`
+  (`frontend/vite.main.config.ts`), and `frontend/src/main/fork-build.ts` plus
+  the `forgejo:` guards in `auto-updater.ts` and `main.ts` stop every check,
+  download and install. Otherwise the app would follow upstream's releases and
+  replace itself with an upstream build. Settings shows "Updates are off in
+  this fork build"; install new versions from Releases.
+- No Sentry: `AO_PUBLISHED_BUILD` stays unset, so nothing goes to upstream's
+  Sentry project.
+- The repository is private, so only people with access can download releases.
+- PRs that change `fork-release.yml` or `fork-build.ts` run the build without
+  releasing.
 
 ## Windows test baseline
 

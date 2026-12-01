@@ -1,0 +1,229 @@
+name: Fork release
+
+# forgejo: fork-only workflow (upstream releases through a private conductor;
+# see frontend/docs/desktop-release.md). Run it by hand from the Actions tab to
+# build the desktop app for Windows and Linux and publish a GitHub Release on
+# this repository. Builds are unsigned (Windows SmartScreen warns on install)
+# and bake AO_FORK_BUILD=1, which turns the in-app updater off
+# (frontend/src/main/fork-build.ts): install new versions from Releases.
+# AO_PUBLISHED_BUILD stays unset, so fork builds send nothing to upstream's
+# Sentry. Pull requests that change this workflow build without releasing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without a leading v, e.g. 0.15.8-forgejo.1 (tag becomes v<version>)"
+        type: string
+        required: true
+      ref:
+        description: "Branch, tag or SHA to build"
+        type: string
+        default: main
+      prerelease:
+        description: "Mark the release as a pre-release"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - ".github/workflows/fork-release.yml"
+      - "frontend/src/main/fork-build.ts"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Optional: unset uses the app's built-in WorkOS client (cloud sign-in).
+  VITE_WORKOS_CLIENT_ID: ${{ vars.VITE_WORKOS_CLIENT_ID }}
+  # Unset (the default) gives Teams to nightly builds only; "on"/"off" override.
+  VITE_AO_TEAMS: ${{ vars.VITE_AO_TEAMS }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      tag: ${{ steps.pick.outputs.tag }}
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
+      - name: Pick version, tag and commit
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version="0.0.0-pr.${PR}"
+          fi
+          # electron-builder and the NSIS installer need a plain semver version.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version '$version' is not semver (e.g. 0.15.8-forgejo.1)" >&2
+            exit 1
+          fi
+          tag="v$version"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && \
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2>/dev/null; then
+            echo "::error::tag $tag already exists; pick a new version" >&2
+            exit 1
+          fi
+          sha="$(git rev-parse HEAD)"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "Building $tag from $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win32-x64
+          # Linux tmux links glibc dynamically (#4616): build on the oldest
+          # supported glibc baseline so the bundle also runs on Ubuntu 22.04.
+          - os: ubuntu-22.04
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            packages/product-ui/package-lock.json
+      # build-daemon.mjs compiles the Go daemon during premake.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: npm ci
+      - name: Install product UI dependencies
+        run: npm ci
+        working-directory: packages/product-ui
+      - name: Stamp version
+        shell: bash
+        env:
+          BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e "const fs=require('fs'); const p=require('./package.json'); p.version=process.env.BUILD_VERSION; fs.writeFileSync('./package.json', JSON.stringify(p,null,'\t')+'\n');"
+      # Same reason as build-artifacts.yml: Electron's V8 headers need clang 15+
+      # for better-sqlite3 on Ubuntu 22.04.
+      - name: Use clang++-15 for native modules
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          command -v clang++-15
+          echo "CXX=clang++-15" >> "$GITHUB_ENV"
+      - name: Build (unsigned, updater off)
+        shell: bash
+        env:
+          AO_FORK_BUILD: "1"
+          AO_RELEASE_REPO: ${{ github.repository }}
+        run: npm run make
+      - name: Verify the updater is off in the bundle
+        # vite.main.config.ts replaces process.env.AO_FORK_BUILD with a literal;
+        # if the reference survives, the flag was not baked and the build would
+        # check upstream's feed.
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -rl "process.env.AO_FORK_BUILD" .vite/build; then
+            echo "::error::AO_FORK_BUILD was not baked into the main bundle" >&2
+            exit 1
+          fi
+          grep -rlq "Updates are off in this fork build" .vite/build
+      - name: Collect installers
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          base="agent-orchestrator-forgejo-$VERSION-$PLATFORM"
+          take() {
+            src="$(find out/make $2 -name "$1" | head -n1)"
+            if [ -z "$src" ]; then echo "::error::no $1 in out/make for $PLATFORM" >&2; exit 1; fi
+            cp "$src" "dist-release/$base.$3"
+            echo "- $base.$3" >> "$GITHUB_STEP_SUMMARY"
+          }
+          case "$PLATFORM" in
+            win32-x64)
+              take '*Setup*.exe' '-maxdepth 1' exe
+              ;;
+            linux-x64)
+              take '*.AppImage' '-maxdepth 1' AppImage
+              take '*.deb' '' deb
+              take '*.rpm' '' rpm
+              ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: frontend/dist-release/*
+          retention-days: 3
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          cat > ../notes.md <<'EOF'
+          Unsigned Windows and Linux builds of the Forgejo fork. Windows
+          SmartScreen warns on first install ("More info" → "Run anyway").
+          The in-app updater is off in these builds: install new versions from
+          this Releases page. Check downloads against `SHA256SUMS`.
+          EOF
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" ./* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SHA" \
+            --title "$TAG" \
+            --notes-file ../notes.md \
+            --generate-notes \
+            "${flags[@]}"
+          echo "Released $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url -q .url)" >> "$GITHUB_STEP_SUMMARY"
