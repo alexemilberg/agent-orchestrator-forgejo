@@ -55,10 +55,12 @@ without upstream secrets. Run checks locally (`cd backend && go test ./...`,
 
 ## Windows test baseline
 
-On Windows, upstream `main` (`8e95e16`) already fails 387 tests in 64 packages
-(`go test ./...` with Go 1.27.4), mostly symlink privileges, tmux, and Unix
-file modes. None are in the SCM packages. Compare against that baseline instead
-of expecting a fully green run on Windows; the SCM packages
+On Windows, upstream `main` (`5b87673`, 2026-12-01) already fails 404
+top-level tests in 70 packages (`go test ./...` with Go 1.27.4; 669 `fail`
+events counting subtests and package rows), mostly symlink privileges, tmux,
+and Unix file modes. It was 387 tests in 64 packages at `8e95e16` and 367 in
+71 at `45eace3`. None are in the SCM packages. Compare against that baseline
+instead of expecting a fully green run on Windows; the SCM packages
 (`adapters/scm/...`, `observe/scm`, `service/review`, `config`) pass.
 
 Two things make the Windows baseline noisy:
@@ -67,14 +69,18 @@ Two things make the Windows baseline noisy:
   PowerShell, about 20 more tests fail (install scripts, shell environment,
   tmux) because they find a different shell environment.
 - Some failures are hidden or order-dependent. `codexappserver` panics
-  mid-run, so its `TestUserInput*` tests never report in a full run but fail
-  when run alone; `httpd/controllers` `TestBridgeStatusConcurrentSecurePairing`
-  passes in a full run and fails alone. Both fail the same way on upstream
-  `main`. When a test looks newly broken, rerun it on a clean `upstream-main` worktree.
+  mid-run (`Fail in goroutine after TestResumeFailureDoesNotFallBackToStart
+  has completed`), so how many of its tests report before the panic changes
+  from run to run; the ones that never report still fail when run alone.
+  `httpd/controllers` `TestBridgeStatusConcurrentSecurePairing` passes in a
+  full run and fails alone. Both fail the same way on upstream `main`. When a
+  test looks newly broken, rerun it on a clean `upstream-main` worktree.
 
-`golangci-lint` on Windows also flags every CRLF-checked-out upstream file
-for `goimports`; check a changed file with its CRs stripped instead
-(`tr -d '\r' < file.go | gofmt -l`).
+`golangci-lint` on Windows also flags every CRLF-checked-out file for
+`goimports`, fork files included (3,403 such findings on upstream `5b87673`,
+plus 68 from other linters); check a changed file with its CRs stripped
+instead (`tr -d '\r' < file.go | gofmt -l`). Use `git ls-files --eol` to see
+a file's checkout line endings: Git Bash's `grep $'\r'` does not find CRs.
 
 Compare failures by name, not by count: run `go test -json -count=1 ./...`
 on both branches from two temporary worktrees, one after the other, and diff
@@ -92,6 +98,19 @@ failures (364 top-level), 1 only on `main` (`filesnapshot`
 `upstream-main` (`codexappserver`, plus one `stakpak` test). Rerun alone, the
 `filesnapshot` and `stakpak` tests pass on both, and the `codexappserver`
 tests fail the same way on both.
+
+Before merging `upstream-main` at 5b87673 into `main` (2026-12-01, #5), the
+merged tree and `upstream-main` shared all 669 failures. The 5 only on the
+merged tree were `codexappserver` tests that reported before the panic, and
+they fail the same way on both when run alone. Of the 40 top-level failures
+new since 45eace3, 39 are `codexappserver` tests the panic hid at 45eace3, and
+one is a new upstream test, `persistenthost`
+`TestConnectOrStartPlacesAttachTheirErrorID`: on Windows the missing-workdir
+spawn error gets ID 1211000300, not 1211000307. Upstream fixed 3 (`devices`
+`TestEndedSessionsAreReapedInTheBackground` and two `sessionimport` Memcode
+tests). golangci-lint differed only by `goimports` CRLF findings on the 46
+fork-only Forgejo files, and the frontend `typecheck` and `typecheck:e2e`
+passed.
 
 During one phase 2 full run Docker Desktop exited without a crash record
 (its backend log just stops). It did not happen again in two later full
