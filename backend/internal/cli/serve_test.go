@@ -1162,7 +1162,14 @@ func TestTelemetryOptedOutFailsClosed(t *testing.T) {
 	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !telemetryOptedOut(notADir) {
+	// forgejo: Windows reports a path under a regular file as
+	// ERROR_PATH_NOT_FOUND, which Go maps to fs.ErrNotExist, so that case only
+	// fails closed elsewhere. A NUL byte cannot be stat'ed on any OS (EINVAL).
+	// Drop this once upstream fixes the test.
+	if runtime.GOOS != "windows" && !telemetryOptedOut(notADir) {
+		t.Fatal("an opt-out marker that cannot be checked must count as opted out")
+	}
+	if !telemetryOptedOut("unstattable\x00dir") {
 		t.Fatal("an opt-out marker that cannot be checked must count as opted out")
 	}
 	if telemetryOptedOut(t.TempDir()) {
