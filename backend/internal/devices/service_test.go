@@ -263,6 +263,12 @@ func newAvailable(cfg Config) *Service {
 	if cfg.MemoryPressure == nil {
 		cfg.MemoryPressure = func() MemoryPressure { return PressureNormal }
 	}
+	// forgejo: the default budget is half the host's RAM, so tests that open
+	// two devices failed on 7 GB runners (private-repo ubuntu-latest). Tests
+	// that exercise the budget set their own; drop once upstream pins this.
+	if cfg.MemoryBudget <= 0 {
+		cfg.MemoryBudget = 8 * iosDeviceMemory
+	}
 	svc := New(cfg)
 	svc.SetAvailable(true)
 	return svc
