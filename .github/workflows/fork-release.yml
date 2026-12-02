@@ -3,11 +3,15 @@ name: Fork release
 # forgejo: fork-only workflow (upstream releases through a private conductor;
 # see frontend/docs/desktop-release.md). Run it by hand from the Actions tab to
 # build the desktop app for Windows and Linux and publish a GitHub Release on
-# this repository. Builds are unsigned (Windows SmartScreen warns on install)
-# and bake AO_FORK_BUILD=1, which turns the in-app updater off
-# (frontend/src/main/fork-build.ts): install new versions from Releases.
+# this repository. Builds are unsigned (Windows SmartScreen warns on install).
+# The in-app updater follows this repository: the build bakes it into
+# app-update.yml (AO_RELEASE_REPO) and the release publishes latest.yml and
+# latest-linux.yml (frontend/scripts/feed.mjs), so publish normal releases,
+# not pre-releases, for clients to update. AO_FORK_BUILD=1 marks a fork build
+# (frontend/src/main/fork-build.ts), which ignores upstream's version floor.
 # AO_PUBLISHED_BUILD stays unset, so fork builds send nothing to upstream's
-# Sentry. Pull requests that change this workflow build without releasing.
+# Sentry. Pull requests that change this workflow build and generate the feeds
+# without releasing.
 
 on:
   workflow_dispatch:
@@ -28,6 +32,8 @@ on:
     paths:
       - ".github/workflows/fork-release.yml"
       - "frontend/src/main/fork-build.ts"
+      - "frontend/scripts/feed.mjs"
+      - "frontend/scripts/blockmap.mjs"
 
 permissions:
   contents: read
@@ -137,16 +143,17 @@ jobs:
         run: |
           command -v clang++-15
           echo "CXX=clang++-15" >> "$GITHUB_ENV"
-      - name: Build (unsigned, updater off)
+      - name: Build (unsigned)
         shell: bash
         env:
           AO_FORK_BUILD: "1"
           AO_RELEASE_REPO: ${{ github.repository }}
         run: npm run make
-      - name: Verify the updater is off in the bundle
-        # vite.main.config.ts replaces process.env.AO_FORK_BUILD with a literal;
-        # if the reference survives, the flag was not baked and the build would
-        # check upstream's feed.
+      - name: Verify the fork build markers
+        # vite.main.config.ts replaces process.env.AO_FORK_BUILD with a literal,
+        # so a surviving reference means the flag was not baked. app-update.yml
+        # is what the updater reads at runtime: it must name this repository,
+        # or installed clients would update from somewhere else.
         shell: bash
         run: |
           set -euo pipefail
@@ -154,7 +161,13 @@ jobs:
             echo "::error::AO_FORK_BUILD was not baked into the main bundle" >&2
             exit 1
           fi
-          grep -rlq "Updates are off in this fork build" .vite/build
+          owner="$(sed -n 's/^owner:[[:space:]]*//p' app-update.yml)"
+          repo="$(sed -n 's/^repo:[[:space:]]*//p' app-update.yml)"
+          echo "baked update feed: $owner/$repo"
+          if [ "$owner/$repo" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::app-update.yml bakes $owner/$repo, expected $GITHUB_REPOSITORY" >&2
+            exit 1
+          fi
       - name: Collect installers
         shell: bash
         env:
@@ -187,9 +200,56 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # electron-updater feeds (latest.yml for Windows, latest-linux.yml for the
+  # AppImage) and Windows blockmaps, from upstream's own generator. Runs on PRs
+  # too, so feed generation is tested before a release needs it.
+  feeds:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # blockmap.mjs needs app-builder-lib; skip Electron's download.
+      - name: Install feed tooling
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Generate update feeds and checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node frontend/scripts/feed.mjs "$PWD/dist" "$VERSION" latest
+          base="agent-orchestrator-forgejo-$VERSION"
+          for check in "latest.yml:$base-win32-x64.exe" "latest-linux.yml:$base-linux-x64.AppImage"; do
+            feed="dist/${check%%:*}"
+            test -s "$feed" || { echo "::error::$feed was not generated" >&2; exit 1; }
+            grep -qx "version: $VERSION" "$feed" || { echo "::error::$feed has the wrong version" >&2; exit 1; }
+            grep -qx "  - url: ${check#*:}" "$feed" || { echo "::error::$feed does not list ${check#*:}" >&2; exit 1; }
+          done
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          { echo '### Release assets'; echo '```'; ls -l dist; echo; cat dist/latest.yml dist/latest-linux.yml; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/*
+          retention-days: 3
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'workflow_dispatch'
-    needs: [prepare, build]
+    needs: [prepare, feeds]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -197,9 +257,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          name: release-assets
           path: dist
-          merge-multiple: true
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -208,22 +267,22 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          cd dist
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-          cat > ../notes.md <<'EOF'
+          cat > notes.md <<'EOF'
           Unsigned Windows and Linux builds of the Forgejo fork. Windows
           SmartScreen warns on first install ("More info" → "Run anyway").
-          The in-app updater is off in these builds: install new versions from
-          this Releases page. Check downloads against `SHA256SUMS`.
+          Installed apps update themselves from this repository's latest
+          release (the `.deb` and `.rpm` packages are updated by reinstalling).
+          Check downloads against `SHA256SUMS`.
           EOF
-          flags=()
-          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
-          gh release create "$TAG" ./* \
+          # Clients follow GitHub's "Latest" release; a pre-release is never
+          # offered as an update.
+          flags=(--latest)
+          if [ "$PRERELEASE" = true ]; then flags=(--prerelease --latest=false); fi
+          gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$SHA" \
             --title "$TAG" \
-            --notes-file ../notes.md \
+            --notes-file notes.md \
             --generate-notes \
             "${flags[@]}"
           echo "Released $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url -q .url)" >> "$GITHUB_STEP_SUMMARY"

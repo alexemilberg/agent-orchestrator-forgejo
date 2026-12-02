@@ -1,16 +1,13 @@
-// forgejo: fork desktop builds turn the in-app updater off.
+// forgejo: is this a fork desktop build?
 //
 // .github/workflows/fork-release.yml builds with AO_FORK_BUILD=1, which
-// vite.main.config.ts bakes into the main bundle. Those builds are unsigned and
-// ship no update feed (upstream's private release conductor writes the
-// latest*.yml feeds), and the baked feed would otherwise follow upstream's
-// releases and replace the fork with an upstream build. So a fork build never
-// checks for, downloads or installs updates: new versions are installed by hand
-// from the fork's GitHub Releases page.
+// vite.main.config.ts bakes into the main bundle. A fork build updates from the
+// fork's own GitHub Releases (the build bakes AO_RELEASE_REPO, the fork, into
+// app-update.yml, and the release publishes the latest*.yml feeds), so the
+// updater needs no change. What a fork build must not obey is upstream's
+// desktop version floor: it lives in upstream's repository and would tell a
+// fork build it is unsupported and send the user to upstream's downloads.
 
 export function isForkBuild(): boolean {
 	return process.env.AO_FORK_BUILD === "1";
 }
-
-export const FORK_UPDATES_OFF_MESSAGE =
-	"Updates are off in this fork build. Install new versions from the fork's GitHub Releases page.";

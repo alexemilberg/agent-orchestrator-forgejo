@@ -1,7 +1,8 @@
 // forgejo: fork-release.yml is the one workflow allowed to publish a release
 // (release-workflows.test.ts exempts it by name). Pin it to that narrow shape:
-// a manual run only, write access only in the release job, create-only, and a
-// build that keeps the updater off and stays out of upstream's Sentry.
+// a manual run only, write access only in the release job, create-only, a
+// fork build whose updater follows this repository's feeds, and no upstream
+// Sentry.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -49,9 +50,18 @@ describe("fork release workflow", () => {
 		expect(workflow).not.toMatch(/(?:--method|-X)\s+(?:DELETE|PATCH|POST|PUT)/);
 	});
 
-	it("builds with the updater off and without upstream's Sentry", async () => {
+	it("builds a fork build that updates from this repository, without upstream's Sentry", async () => {
 		const build = jobBlock(await readWorkflow(), "build");
 		expect(build).toMatch(/^ {10}AO_FORK_BUILD: "1"$/m);
+		expect(build).toMatch(/^ {10}AO_RELEASE_REPO: \$\{\{ github\.repository \}\}$/m);
 		expect(build).not.toMatch(/AO_PUBLISHED_BUILD:/);
+	});
+
+	it("publishes the update feeds the installed apps read", async () => {
+		const workflow = await readWorkflow();
+		expect(jobBlock(workflow, "feeds")).toMatch(/node frontend\/scripts\/feed\.mjs "\$PWD\/dist" "\$VERSION" latest$/m);
+		const release = jobBlock(workflow, "release");
+		expect(release).toMatch(/^ {10}name: release-assets$/m);
+		expect(release).toMatch(/gh release create "\$TAG" dist\/\*/);
 	});
 });

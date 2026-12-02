@@ -1,6 +1,6 @@
 # Fork notes: Forgejo/Gitea support
 
-This is a private fork of
+This is a public fork (public since 2026-12-02) of
 [OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)
 that adds native Forgejo/Gitea support (including Codeberg). The plan lives in
 [`docs/forgejo/PLAN.md`](docs/forgejo/PLAN.md).
@@ -62,8 +62,10 @@ they never conflict with upstream syncs:
 | `linux-arm64-host.yml` | Release packaging on arm64 runners; runs on most backend PRs. |
 | `mac-update-e2e.yml` | macOS runner (manual or `workflow_call` only); no macOS CI on the fork. |
 
-No macOS runners: the fork does not ship macOS builds, and macOS minutes cost
-10x on a private repo. The three macOS jobs inside `CI` cannot be switched off
+No macOS runners: the fork does not ship macOS builds. (They were turned off
+while the repo was private, when macOS minutes cost 10x; on a public repo
+standard runners are free, so re-enabling them only costs CI time.) The three
+macOS jobs inside `CI` cannot be switched off
 from settings, so these lines differ from upstream, each marked `# forgejo:`
 (`git grep "forgejo:" .github` lists them; re-check after every sync):
 
@@ -77,8 +79,9 @@ Use `fork-release.yml` (next section).
 Everything else runs as upstream runs it: `CI` (the `ci-ok` aggregate; lanes
 picked by `scripts/ci-lanes.mjs` from the changed files), `gitleaks`,
 `Public boundary`, and the path-filtered conformance and guard workflows.
-Minutes: a push to `main` runs the full matrix, including Windows (2x) jobs;
-PRs run only the lanes their files touch unless labelled `ci:full`.
+A push to `main` runs the full matrix (Linux and Windows); PRs run only the
+lanes their files touch unless labelled `ci:full`. Standard runners are free
+on a public repo.
 
 After an upstream sync, check for new workflows with
 `gh workflow list -R alexemilberg/agent-orchestrator-forgejo` and disable any
@@ -103,18 +106,36 @@ given ref, then creates the GitHub Release `v<version>` on this repository with
 -L 1`; `frontend/package.json` lags behind, the conductor stamps the real
 version at build time). No macOS build.
 
-- Unsigned: Windows SmartScreen warns on first install.
-- Updater off: the build bakes `AO_FORK_BUILD=1`
-  (`frontend/vite.main.config.ts`), and `frontend/src/main/fork-build.ts` plus
-  the `forgejo:` guards in `auto-updater.ts` and `main.ts` stop every check,
-  download and install. Otherwise the app would follow upstream's releases and
-  replace itself with an upstream build. Settings shows "Updates are off in
-  this fork build"; install new versions from Releases.
+- Updates: installed apps update themselves from this repository. The build
+  bakes `AO_RELEASE_REPO` (this repo) into `app-update.yml`, and the `feeds`
+  job runs upstream's `frontend/scripts/feed.mjs` to publish `latest.yml`
+  (Windows), `latest-linux.yml` (AppImage) and the Windows blockmaps with each
+  release. Clients follow GitHub's "Latest" release on the stable channel, so:
+  - publish normal releases; a `prerelease=true` run is a test build that no
+    client is offered;
+  - keep versions increasing in semver order (`0.15.8-forgejo.2` >
+    `0.15.8-forgejo.1`, and `0.15.9-forgejo.1` > both);
+  - the nightly channel has no fork feed: keep fork builds on stable;
+  - `.deb` and `.rpm` installs are not auto-updated (as upstream): reinstall.
+- Version floor: `AO_FORK_BUILD=1` (baked by `frontend/vite.main.config.ts`,
+  read by `frontend/src/main/fork-build.ts`) makes the app skip upstream's
+  `desktop-version-floor.json`, which would otherwise call a fork build
+  unsupported and send the user to upstream's downloads.
+- Unsigned: Windows SmartScreen warns on first install. The updater accepts
+  unsigned updates because `app-update.yml` names no `publisherName`.
 - No Sentry: `AO_PUBLISHED_BUILD` stays unset, so nothing goes to upstream's
   Sentry project.
-- The repository is private, so only people with access can download releases.
-- PRs that change `fork-release.yml` or `fork-build.ts` run the build without
-  releasing.
+- Upstream's `release-workflows.test.ts` forbids workflows that publish; it
+  exempts `fork-release.yml` by name, and `release-workflows.forgejo.test.ts`
+  pins that workflow's narrower shape instead.
+- PRs that change `fork-release.yml`, `fork-build.ts`, `feed.mjs` or
+  `blockmap.mjs` run the build and the feed generation without releasing.
+
+Still pointing at upstream (not used by the desktop updater): `ao start`
+downloads the desktop app from upstream (`backend/internal/cli/start.go`
+`releaseRepo`), and the self-hosted host updater fetches upstream's install
+script (`backend/internal/hostupdate/hostupdate.go`). Install fork builds from
+this repository's Releases instead.
 
 ## Windows test baseline
 
