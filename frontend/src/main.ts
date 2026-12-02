@@ -2869,7 +2869,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	let keepDaemonLogFd: number | undefined;
 	let stdio: "pipe" | "ignore" | ["pipe", number | "ignore", number | "ignore"] = "pipe";
 	if (keep) {
-		const logPath = isForkBuild() ? path.join(forkStateRoot(os.homedir()), "daemon.log") : path.join(os.homedir(), ".ao", "daemon.log"); // forgejo:
+		const logPath = path.join(os.homedir(), ".ao", "daemon.log");
 		try {
 			keepDaemonLogFd = openSync(logPath, "a");
 			stdio = ["pipe", keepDaemonLogFd, keepDaemonLogFd];

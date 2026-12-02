@@ -134,10 +134,14 @@ installed on one machine (one running at a time is the tested case):
   defaults `AO_DATA_DIR`, `AO_RUN_FILE` and `AO_PORT` to `~/.ao/forgejo/data`,
   `~/.ao/forgejo/running.json` and port 3003 (upstream 3001, dev 3002); the
   daemon, its PTY registry, remotes and cloud state follow them. `main.ts`
-  puts the Electron profile, agent browser profile and `daemon.log` under
-  `~/.ao/forgejo` too. Nothing touches upstream's `~/.ao` data, which matters
-  because a fork build is usually newer: its database migrations would leave
-  the installed upstream app unable to open shared data.
+  puts the Electron profile and agent browser profile under `~/.ao/forgejo`
+  too. Nothing touches upstream's `~/.ao` data, which matters because a fork
+  build is usually newer: its database migrations would leave the installed
+  upstream app unable to open shared data. Only `~/.ao/daemon.log` (output of
+  a daemon kept running after quit) stays shared: it is appended to by
+  whichever app runs, and `startDaemonInner` stays byte-identical to upstream
+  because `daemon-auto-restart.integration.test.ts` evaluates it in a sandbox
+  that has no fork helpers.
 - The `ao-app://` link handler (cloud sign-in callbacks) belongs to whichever
   app launched last.
 - Releases made before this change (`v0.15.8-forgejo.1`, `v0.15.9-forgejo.1`
