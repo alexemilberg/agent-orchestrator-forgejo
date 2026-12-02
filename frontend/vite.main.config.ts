@@ -11,6 +11,8 @@ export default defineConfig({
 	// copy never initializes Sentry (src/shared/sentry-config.ts).
 	define: {
 		"process.env.AO_PUBLISHED_BUILD": JSON.stringify(process.env.AO_PUBLISHED_BUILD === "1" ? "1" : ""),
+		// forgejo: set by fork-release.yml; marks a fork build (src/main/fork-build.ts).
+		"process.env.AO_FORK_BUILD": JSON.stringify(process.env.AO_FORK_BUILD === "1" ? "1" : ""),
 	},
 	plugins: sentry.plugins,
 	build: {

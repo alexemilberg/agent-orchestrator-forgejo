@@ -1,5 +1,6 @@
 import { app, dialog, shell, type BaseWindow, type MessageBoxOptions } from "electron";
 import semver from "semver";
+import { isForkBuild } from "./fork-build"; // forgejo:
 
 const FLOOR_URL =
   "https://raw.githubusercontent.com/Untrivial-ai/agent-orchestrator/main/desktop-version-floor.json";
@@ -66,6 +67,7 @@ async function requireUpdate(options: FloorOptions, running: string, minVersion:
 
 export async function checkDesktopVersionFloor(options: FloorOptions = {}): Promise<void> {
   if (!app.isPackaged) return;
+  if (isForkBuild()) return; // forgejo: upstream's floor does not apply to fork builds
   let floor: Floor;
   try {
     const response = await fetch(FLOOR_URL, {
