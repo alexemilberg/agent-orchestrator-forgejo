@@ -373,6 +373,26 @@ export const THEMES = [
 			blue: "#205ea6", purple: "#5e409d", cyan: "#24837b",
 		},
 	},
+	{
+		id: "claude",
+		label: "Claude",
+		// Claude's warm neutrals with Claude Code's terminal hues: clay accent and
+		// primary, success/error/permission/auto-accept/plan-mode colours.
+		// Light: clay deepened to #c15f3c, and orange/yellow pulled toward amber and
+		// olive, so the accent stays apart from the attention states.
+		dark: {
+			bg: "#262624", sidebar: "#1f1e1d", panel: "#30302e", element: "#3a3936",
+			text: "#faf9f5", muted: "#a6a39a", accent: "#d97757",
+			red: "#ff6b80", orange: "#e8a04a", yellow: "#ffc107", green: "#4eba65",
+			blue: "#b1b9f9", purple: "#af87ff", cyan: "#48968c",
+		},
+		light: {
+			bg: "#faf9f5", sidebar: "#f5f4ed", panel: "#ffffff", element: "#f0eee6",
+			text: "#141413", muted: "#6b6a64", accent: "#c15f3c",
+			red: "#ab2b3f", orange: "#a87200", yellow: "#7a7800", green: "#2c7a39",
+			blue: "#5769f7", purple: "#8700ff", cyan: "#006666",
+		},
+	},
 ] as const satisfies readonly ThemeDefinition[];
 
 export type ThemeStyle = (typeof THEMES)[number]["id"];
