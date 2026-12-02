@@ -606,6 +606,22 @@ func TestReviewThreadsBoundCommentsPerThread(t *testing.T) {
 	}
 }
 
+func TestReviewThreadsMarkOldFileLinesLeft(t *testing.T) {
+	threads := reviewThreads([]apiReviewComment{
+		{ID: 1, Path: "a.go", Position: 4, User: &apiUser{Login: "bob"}},
+		{ID: 2, Path: "a.go", OriginalPosition: 9, User: &apiUser{Login: "bob"}},
+	})
+	if len(threads) != 2 {
+		t.Fatalf("threads = %+v", threads)
+	}
+	if threads[0].Line != 4 || threads[0].Side != "" {
+		t.Fatalf("new-file thread = %+v, want line 4 and no side", threads[0])
+	}
+	if threads[1].Line != 9 || threads[1].Side != "LEFT" {
+		t.Fatalf("old-file thread = %+v, want line 9 on LEFT", threads[1])
+	}
+}
+
 func TestPRFixtureDecodesLikeTheAPI(t *testing.T) {
 	var pr apiPullRequest
 	if err := json.Unmarshal([]byte(strings.ReplaceAll(prFixture, "BASE", "https://codeberg.org")), &pr); err != nil {

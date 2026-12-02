@@ -829,11 +829,12 @@ func reviewThreads(comments []apiReviewComment) []ports.SCMReviewThreadObservati
 	for _, key := range order {
 		group := groups[key]
 		root := group[0]
-		line := root.Position
-		if line == 0 {
-			line = root.OriginalPosition
+		thread := ports.SCMReviewThreadObservation{ID: providerID(root.ID), Path: root.Path, Line: root.Position, IsBot: true}
+		if root.Position == 0 && root.OriginalPosition > 0 {
+			// Forgejo sets only original_position on a comment on a deleted
+			// line: the line counts in the old file.
+			thread.Line, thread.Side = root.OriginalPosition, "LEFT"
 		}
-		thread := ports.SCMReviewThreadObservation{ID: providerID(root.ID), Path: root.Path, Line: line, IsBot: true}
 		for i, cm := range group {
 			author := userLogin(cm.User)
 			bot := isBotLogin(author)
