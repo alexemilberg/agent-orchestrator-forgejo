@@ -109,17 +109,41 @@ gh workflow run fork-release.yml -R alexemilberg/agent-orchestrator-forgejo \
   [-f version=0.15.8-forgejo.1] [-f ref=main] [-f prerelease=true]
 ```
 
-It builds Windows (`.exe`) and Linux (`.AppImage`, `.deb`, `.rpm`) from the
-given ref, then creates the GitHub Release `v<version>` on this repository with
-`SHA256SUMS` and generated notes. Versions are
-`<upstream release>-forgejo.<n>`. Without a `version`, the workflow picks
-the next one: the latest upstream stable release (`gh release list -R
-OrchestratorInc/agent-orchestrator --exclude-pre-releases -L 1`) and one past
-this repository's highest `-forgejo.<n>` tag for it. It cannot tell whether
-that upstream release is merged into `main` yet (upstream tags its releases
-off `main`; `frontend/package.json` lags behind, the conductor stamps the real
-version at build time), so sync upstream soon after an upstream release, or
-pass a `version` by hand. No macOS build.
+It builds Windows (`.exe`) and Linux (`.AppImage`) from the given ref, then
+creates the GitHub Release `v<version>` on this repository with `SHA256SUMS`
+and generated notes. Versions are `<upstream release>-forgejo.<n>`. Without a
+`version`, the workflow picks the next one: the latest upstream stable release
+(`gh release list -R OrchestratorInc/agent-orchestrator --exclude-pre-releases
+-L 1`) and one past this repository's highest `-forgejo.<n>` tag for it. It
+cannot tell whether that upstream release is merged into `main` yet (upstream
+tags its releases off `main`; `frontend/package.json` lags behind, the
+conductor stamps the real version at build time), so sync upstream soon after
+an upstream release, or pass a `version` by hand. No macOS build, and no
+`.deb`/`.rpm` (they would install over upstream's packages, which own the same
+`/usr` paths).
+
+Fork builds are a separate app from upstream's Orchestrator, so both can be
+installed on one machine (one running at a time is the tested case):
+
+- Identity (`frontend/forge.config.ts`, `forgejo:` lines): Windows app id
+  `dev.agent-orchestrator.forgejo` and name "Orchestrator Forgejo", so the
+  installer uses its own folder (`%LOCALAPPDATA%\Programs\Orchestrator
+  Forgejo`), shortcuts and uninstall entry, and its own updater cache. The
+  AppImage gets the same id and name; the taskbar id in `main.ts` matches.
+- State: `frontend/src/main/fork-state.ts` (imported first in `main.ts`)
+  defaults `AO_DATA_DIR`, `AO_RUN_FILE` and `AO_PORT` to `~/.ao/forgejo/data`,
+  `~/.ao/forgejo/running.json` and port 3003 (upstream 3001, dev 3002); the
+  daemon, its PTY registry, remotes and cloud state follow them. `main.ts`
+  puts the Electron profile, agent browser profile and `daemon.log` under
+  `~/.ao/forgejo` too. Nothing touches upstream's `~/.ao` data, which matters
+  because a fork build is usually newer: its database migrations would leave
+  the installed upstream app unable to open shared data.
+- The `ao-app://` link handler (cloud sign-in callbacks) belongs to whichever
+  app launched last.
+- Releases made before this change (`v0.15.8-forgejo.1`, `v0.15.9-forgejo.1`
+  and any automatic release before it merged) have upstream's identity and
+  data paths, so installing one replaces Orchestrator and migrates `~/.ao`.
+  Use a later release.
 
 - Updates: installed apps update themselves from this repository. The build
   bakes `AO_RELEASE_REPO` (this repo) into `app-update.yml`, and the `feeds`
@@ -130,8 +154,7 @@ pass a `version` by hand. No macOS build.
     client is offered;
   - keep versions increasing in semver order (`0.15.8-forgejo.2` >
     `0.15.8-forgejo.1`, and `0.15.9-forgejo.1` > both);
-  - the nightly channel has no fork feed: keep fork builds on stable;
-  - `.deb` and `.rpm` installs are not auto-updated (as upstream): reinstall.
+  - the nightly channel has no fork feed: keep fork builds on stable.
 - Version floor: `AO_FORK_BUILD=1` (baked by `frontend/vite.main.config.ts`,
   read by `frontend/src/main/fork-build.ts`) makes the app skip upstream's
   `desktop-version-floor.json`, which would otherwise call a fork build
