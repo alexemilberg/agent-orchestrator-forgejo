@@ -139,11 +139,14 @@ this repository's Releases instead.
 
 ## Windows test baseline
 
-On Windows, upstream `main` (`5b87673`, 2026-12-01) already fails 404
-top-level tests in 70 packages (`go test ./...` with Go 1.27.4; 669 `fail`
+On Windows, upstream `main` (`60294cf`, 2026-12-03) already fails 365
+top-level tests in 71 packages (`go test ./...` with Go 1.27.4; 586 `fail`
 events counting subtests and package rows), mostly symlink privileges, tmux,
-and Unix file modes. It was 387 tests in 64 packages at `8e95e16` and 367 in
-71 at `45eace3`. None are in the SCM packages. Compare against that baseline
+and Unix file modes. It was 365 tests in 70 packages (585 events) at
+`8d63511`, 404 tests (669 events) at `5b87673`, 387 tests in
+64 packages at `8e95e16` and 367 in 71 at `45eace3`; most of the swing is how
+many `codexappserver` tests report before its mid-run panic (below). None are
+in the SCM packages. Compare against that baseline
 instead of expecting a fully green run on Windows; the SCM packages
 (`adapters/scm/...`, `observe/scm`, `service/review`, `config`) pass.
 
@@ -195,6 +198,25 @@ spawn error gets ID 1211000300, not 1211000307. Upstream fixed 3 (`devices`
 tests). golangci-lint differed only by `goimports` CRLF findings on the 46
 fork-only Forgejo files, and the frontend `typecheck` and `typecheck:e2e`
 passed.
+
+Before merging `upstream-main` at 8d63511 into `main` (2026-12-02), the
+merged tree and `upstream-main` shared 584 of their failures. Only on the
+merged tree were two `stakpak` tests (`TestAuthStatusHonoursWithheldKeys`,
+`TestResolveNativeSessionIDMatchesWorktreeAndLaunchTime`), and only on
+`upstream-main` was `cli` `TestTelemetryOptedOutFailsClosed`; the `stakpak`
+tests pass alone on both. `codexappserver` reported 19 failures on both before
+its panic. The merge needed one follow-up: upstream added
+`SCMReviewThreadObservation.Side`, which the Forgejo adapter now sets to
+`LEFT` for comments on deleted lines.
+
+Before merging `upstream-main` at 60294cf into `main` (2026-12-03), the
+merged tree and `upstream-main` shared 585 of their 586 failures. Only on the
+merged tree was `stakpak` `TestLaunchCommandPassesSystemPromptFileAndModel`,
+which passes alone on both. Only on `upstream-main` was `cli`
+`TestTelemetryOptedOutFailsClosed`, which fails there every time and passes on
+the fork because of its `// forgejo:` Windows fix in `serve_test.go`.
+`codexappserver` reported 18 failures on both before its panic. The merge
+needed no follow-up.
 
 During one phase 2 full run Docker Desktop exited without a crash record
 (its backend log just stops). It did not happen again in two later full
