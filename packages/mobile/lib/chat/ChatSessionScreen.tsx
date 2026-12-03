@@ -9,6 +9,7 @@ import { mobileReachablePreviewURL, restoreSession, resumeSessionAgent, type Das
 import { canRestore } from "../sessionStatus";
 import { haptics } from "../haptics";
 import { openGitHub } from "../openGitHub";
+import { LocalSessionApprovals } from "../approvals/LocalSessionApprovals";
 import { InlineBanner, type InlineBannerProps } from "../InlineBanner";
 import { pendingSwitchFor, requestedSwitchModel, type PendingAgentSwitch } from "../agentSwitch";
 import { useAgentSwitchMenu } from "./useAgentSwitchMenu";
@@ -30,7 +31,8 @@ import { headerBackOptions } from "../headerBack";
 import { HeaderPill, HeaderPillButton, pillBackOptions } from "../headerPill";
 import { stackScreenOptions, SYSTEM_GLASS_HEADER } from "../stackScreenOptions";
 import { useTheme, useThemedStyles } from "../ThemeProvider";
-import { getWorkspacePaths, openSessionShell, forkSession, getForkOptions, resolveWorkspacePath, type ForkOptions } from "./api";
+import { getWorkspacePaths, openSessionShell, forkSession, resolveWorkspacePath } from "./api";
+import { useForkOptions } from "./useForkOptions";
 import { requestDockModel } from "./requestDockModel";
 import type { ResponseQuoteRequest } from "./responseQuotes";
 import { ChatComposer } from "./ChatComposer";
@@ -486,23 +488,7 @@ export function ChatSessionScreen({ session: boardSession }: { session: MobileCh
 	// The ⋯ menu's "Pull requests" asks the composer for the list by bumping this.
 	const [pullRequestListRequest, setPullRequestListRequest] = useState(0);
 	// Session fork: offered when the daemon supports it.
-	const [forkOptions, setForkOptions] = useState<ForkOptions | null>(null);
-	const forkTurnCount = conversation.snapshot?.turns.length ?? 0;
-	const forkLatestState = conversation.snapshot?.turns.at(-1)?.state;
-	// Keyed on the connection, not the config object, which can be rebuilt on
-	// a render without anything changing; refetching then would never settle.
-	const forkConfigRef = useRef(config);
-	forkConfigRef.current = config;
-	const forkConnection = config ? `${config.secure ? "https" : "http"}://${config.host}:${config.httpPort}` : "";
-	useEffect(() => {
-		const cfg = forkConfigRef.current;
-		if (!cfg) return;
-		let live = true;
-		getForkOptions(cfg, session.id)
-			.then((options) => { if (live) setForkOptions(options); })
-			.catch(() => { if (live) setForkOptions(null); });
-		return () => { live = false; };
-	}, [forkConnection, session.id, forkTurnCount, forkLatestState]);
+	const forkOptions = useForkOptions(config, session.id, conversation.snapshot?.turns.length ?? 0, conversation.snapshot?.turns.at(-1)?.state);
 	const forkTurn = useCallback(async (turnId: string) => {
 		if (!config) return;
 		const fork = await forkSession(config, session.id, turnId, clientMessageId());
@@ -1017,7 +1003,9 @@ export function ChatSessionScreen({ session: boardSession }: { session: MobileCh
 
 	// Held back while the switch card is up: what they report (a stopped
 	// controller above all) is the handoff itself, not something to act on.
-	const banners = switchCardShown ? null : (
+	// A browser approval is not: it waits on the user either way, and times
+	// out unseen without a push, so it stays.
+	const statusBanners = switchCardShown ? null : (
 		<>
 			{interfaceTransitionActive ? (
 				<InlineBanner
@@ -1067,6 +1055,12 @@ export function ChatSessionScreen({ session: boardSession }: { session: MobileCh
 			{conversation.actionError && conversation.actionError !== conversation.error ? <DismissibleBanner copy={errorBanner("action", conversation.actionError)} dismissed={dismissedBanners} onDismiss={dismissBanner} tone="danger" icon="error" /> : null}
 			{rolledBack ? <DismissibleBanner copy={rolledBackBanner(rolledBack)} dismissed={dismissedBanners} onDismiss={dismissBanner} tone="muted" icon={{ ios: "arrow.uturn.backward", android: "undo" }} /> : null}
 			{conversation.pendingSends.map((pendingSend) => pendingSend.state === "failed" ? <InlineBanner key={pendingSend.id} tone="danger" icon="error" title="Message delivery uncertain" body={pendingSend.error || "Delivery failed"} action="Retry" secondary="Discard" onPress={() => void conversation.retrySend(pendingSend.id).catch(() => {})} onSecondary={() => void conversation.discardSend(pendingSend.id).catch(() => {})} /> : null)}
+		</>
+	);
+	const banners = (
+		<>
+			<LocalSessionApprovals sessionId={session.id} />
+			{statusBanners}
 		</>
 	);
 
