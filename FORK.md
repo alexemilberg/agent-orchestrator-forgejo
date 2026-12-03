@@ -139,10 +139,11 @@ this repository's Releases instead.
 
 ## Windows test baseline
 
-On Windows, upstream `main` (`8d63511`, 2026-12-02) already fails 365
-top-level tests in 70 packages (`go test ./...` with Go 1.27.4; 585 `fail`
+On Windows, upstream `main` (`60294cf`, 2026-12-03) already fails 365
+top-level tests in 71 packages (`go test ./...` with Go 1.27.4; 586 `fail`
 events counting subtests and package rows), mostly symlink privileges, tmux,
-and Unix file modes. It was 404 tests (669 events) at `5b87673`, 387 tests in
+and Unix file modes. It was 365 tests in 70 packages (585 events) at
+`8d63511`, 404 tests (669 events) at `5b87673`, 387 tests in
 64 packages at `8e95e16` and 367 in 71 at `45eace3`; most of the swing is how
 many `codexappserver` tests report before its mid-run panic (below). None are
 in the SCM packages. Compare against that baseline
@@ -207,6 +208,15 @@ tests pass alone on both. `codexappserver` reported 19 failures on both before
 its panic. The merge needed one follow-up: upstream added
 `SCMReviewThreadObservation.Side`, which the Forgejo adapter now sets to
 `LEFT` for comments on deleted lines.
+
+Before merging `upstream-main` at 60294cf into `main` (2026-12-03), the
+merged tree and `upstream-main` shared 585 of their 586 failures. Only on the
+merged tree was `stakpak` `TestLaunchCommandPassesSystemPromptFileAndModel`,
+which passes alone on both. Only on `upstream-main` was `cli`
+`TestTelemetryOptedOutFailsClosed`, which fails there every time and passes on
+the fork because of its `// forgejo:` Windows fix in `serve_test.go`.
+`codexappserver` reported 18 failures on both before its panic. The merge
+needed no follow-up.
 
 During one phase 2 full run Docker Desktop exited without a crash record
 (its backend log just stops). It did not happen again in two later full
