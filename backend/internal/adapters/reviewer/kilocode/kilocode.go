@@ -121,6 +121,10 @@ func withReviewerConfig(argv []string, taskPromptRoot, systemPromptFile string) 
 			"printf *":                      "allow",
 			"printf * | gh api *":           "allow",
 			"printf * | ao review submit *": "allow",
+			// forgejo: the Forgejo review POST and PR read (cli/review_forgejo.go).
+			"ao review post-forgejo":            "allow",
+			"printf * | ao review post-forgejo": "allow",
+			"ao review view-forgejo *":          "allow",
 		},
 	}
 	if taskPromptRoot != "" {

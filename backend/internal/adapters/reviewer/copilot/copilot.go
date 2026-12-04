@@ -21,6 +21,8 @@ var allowedTools = []string{
 	"shell(printf:*)",
 	"shell(gh api:*)",
 	"shell(ao review submit:*)",
+	"shell(ao review post-forgejo:*)", // forgejo: review POST for Forgejo PRs
+	"shell(ao review view-forgejo:*)", // forgejo: gh pr view for Forgejo PRs
 }
 
 var deniedTools = []string{

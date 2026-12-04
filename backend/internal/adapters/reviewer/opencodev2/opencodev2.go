@@ -264,6 +264,7 @@ func reviewerPermissions(taskPromptRoot string) []permissionRule {
 	} {
 		rules = append(rules, permissionRule{Action: "shell", Resource: resource, Effect: "allow"})
 	}
+	rules = appendForgejoShellRules(rules, forgejoShellAllow, "allow") // forgejo: post-forgejo, view-forgejo
 	// Later rules win, so the mutating shapes below override the broad allows
 	// above. The fixed post-github command validates the endpoint and passes
 	// it directly to gh, so the shell only needs read access through gh api.
@@ -306,5 +307,6 @@ func reviewerPermissions(taskPromptRoot string) []permissionRule {
 	} {
 		rules = append(rules, permissionRule{Action: "shell", Resource: resource, Effect: "deny"})
 	}
+	rules = appendForgejoShellRules(rules, forgejoShellDeny, "deny") // forgejo: no shell syntax in view-forgejo
 	return rules
 }

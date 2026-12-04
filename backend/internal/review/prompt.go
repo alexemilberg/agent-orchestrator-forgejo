@@ -22,6 +22,7 @@ func reviewTexts(spec LaunchSpec) (prompt, systemPrompt string) {
 
 	queueText := reviewQueueText(spec)
 	post, record, rules := reviewSubmitExamples(spec)
+	post, rules = forgejoReviewExamples(spec, post, rules) // forgejo: Forgejo PRs post with ao review post-forgejo
 	prompt = fmt.Sprintf(`Review the requested implementation pull request(s) owned by worker session %[1]s.
 %[2]s
 

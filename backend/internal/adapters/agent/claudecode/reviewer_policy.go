@@ -42,6 +42,7 @@ var ReviewerAllowedTools = []string{
 	"Bash(gh pr diff:*)",
 	"Bash(gh pr checks:*)",
 	"Bash(git status:*)",
+	"Bash(" + ports.ReviewViewForgejoCommand + ":*)", // forgejo: gh pr view for Forgejo PRs
 }
 
 // ReviewerDisallowedTools hard-denies the write paths as defense in depth, so a

@@ -62,6 +62,7 @@ Verify field names against the instance's `/api/swagger` when testing.
 | Comment (phase 2) | `POST /repos/{o}/{r}/issues/{n}/comments` | `{"body"}`; `201` with the comment. |
 | Thread reply (phase 2) | `POST .../pulls/{n}/reviews/{review_id}/comments` | `{"body","path","new_position","old_position"}` copied from the thread's root comment (found by walking the PR's reviews). Adds the reply to the root's review, which is what Forgejo's own "Reply" does; it renders inside the conversation. A new review with one comment at the same line (`POST .../reviews`) shows as a separate "reviewed" block instead. |
 | Request review (phase 2) | `POST .../pulls/{n}/requested_reviewers` | `{"reviewers":["<login>"]}`; `201`. Unknown user `404`, the PR's author `422`; re-requesting is a no-op `201 []`. |
+| Native review (reviewer) | `POST .../pulls/{n}/reviews` | `{"event":"COMMENT","body","commit_id","comments":[{"path","body","new_position","old_position"}]}`; positions are file line numbers (`new_position` for the new file, `old_position` for a deleted line). Returns the review with `id`. See "Native reviewer". |
 | Close / reopen (phase 2) | `PATCH .../pulls/{n}` | `{"state":"closed"\|"open"}`; `201` with the PR even when Forgejo ignores the change, so the returned `state` is checked. No draft field: ready/draft are unsupported. |
 | Resolve thread | none | Not in the 14.0.3 or 17.0.2 API (only `resolver` is readable): unsupported with a message. |
 | Head checks (no-checks merge) | `GET .../commits/{sha}/status`, `GET .../actions/runs?head_sha=`, `GET .../git/commits/{sha}` | Statuses, Actions runs and commit date for the head; see "Resolved threads and no-checks merges". |
@@ -431,6 +432,90 @@ against a live instance.
 - Phase 1's open question "unresolved count dropped to 0 after a rebase": not
   reproduced. The resolve path is now confirmed (above); an outdated thread is
   still the likely cause.
+
+## Native reviewer
+
+AO's native reviewer is told to read the PR with `gh pr view` and post its
+review with `gh api .../pulls/{n}/reviews`, neither of which reaches Forgejo.
+On a Forgejo PR it uses two fixed AO commands instead, which read the Forgejo
+hosts and token from the environment the reviewer inherits from the daemon
+and only call a listed host:
+
+- `ao review view-forgejo <PR URL>` prints the PR's `baseRef`, `baseSha`,
+  `headRef`, `headSha` and `mergeBase` (and title, author, body) as JSON; the
+  reviewer diffs `mergeBase...<queued head>`.
+- `ao review post-forgejo` reads `{"pr": "<PR URL>", "review": {...}}` on
+  stdin, where the review is the same COMMENT JSON a GitHub reviewer sends
+  (`path`/`line`/`side` comments), and prints the Forgejo review id for
+  `ao review submit --review-id`. Only `"event": "COMMENT"` is accepted: the
+  review is posted from the PR author's account.
+
+When every PR in a review queue is on Forgejo, the prompt's step 1 command is
+rewritten for the reviewer's harness (heredoc, printf pipe or base64 pipe) and
+a note explains the two commands; a queue mixing GitHub and Forgejo PRs keeps
+the GitHub commands and adds a note for the Forgejo ones. The review-done
+notice finds the posted review (the adapter records review summaries as
+`review:<id>`), links it, and counts its inline comments. The inline comments
+reach the worker like any other review comments.
+
+Files: `adapters/scm/forgejo/review_post.go` (`PullRequestRef`, `PostReview`,
+`ViewPullRequest`), `cli/review_forgejo.go`, `review/prompt_forgejo.go`,
+`ports/reviewer_forgejo.go` (the command names), `lifecycle/review_done_forgejo.go`,
+`adapters/reviewer/opencodev2/forgejo.go`, with `*_forgejo_test.go` /
+`review_post_test.go` tests.
+
+Upstream touch points (each marked `// forgejo:`):
+
+| File | Change |
+|---|---|
+| `cli/review.go` | Register `post-forgejo` and `view-forgejo`. |
+| `review/prompt.go` | `reviewTexts` passes the step 1 examples through `forgejoReviewExamples`. |
+| `ports/reviewer.go` | `ReviewPostCommandPattern` also matches `ao review post-forgejo`, so Claude Code's submit matcher and Kiro's allow regex accept it. |
+| `lifecycle/review_done.go` | The posted review also matches a `review:<id>` summary. |
+| `adapters/agent/claudecode/reviewer_policy.go` | Allow `Bash(ao review view-forgejo:*)`. |
+| `adapters/reviewer/{copilot,kimchi,kilocode,opencode}` | Allow `post-forgejo` (and its printf pipe) and `view-forgejo`. |
+| `adapters/reviewer/opencodev2/opencodev2.go` | Append the Forgejo allow rules, then deny shell syntax in `view-forgejo`. |
+| `cli/hooks.go` | The reviewer's permission-deny message names `view-forgejo`. |
+| `telemetrymeta/cli.go` | `post-forgejo` and `view-forgejo` are user-facing commands, like `post-github`. |
+
+Kiro needs no change: its posting regex uses the shared pattern, and it has no
+`gh pr view` either, so its Forgejo note says to diff
+`origin/<target branch>...<head>` with git instead of naming `view-forgejo`.
+
+The commands read `AO_FORGEJO_*` from the reviewer's environment, which is
+the daemon's: terminal runtimes start from `os.Environ()` and Chat drivers
+from `processenv.Merge` (only a project's own env drops `AO_*` keys, in
+`agentlaunch.MergeEnv`). So the reviewer can post wherever the daemon can
+observe.
+
+Limits:
+
+- The thread grouping (by path and line, as Forgejo's own conversation view
+  does) means a later review pass that flags the same line as an earlier
+  pass's comment joins that thread as a reply by the PR author, which AO does
+  not forward to the worker. The review, its summary and the done notice's
+  link and count still cover it. Splitting threads by review would leave the
+  second part unresolvable from Forgejo's UI, which marks only the root.
+- Codex filters variables whose names contain `TOKEN`, `KEY` or `SECRET` out
+  of its shell by default (`shell_environment_policy`), so a Codex reviewer's
+  `post-forgejo` may find no token (not tried). gh is unaffected because it
+  keeps its token in its own config. Posting through the daemon would avoid
+  this.
+
+### Live test, 2026-12-04 (Forgejo 14.0.3)
+
+Throwaway instance in Docker, `ao` built from the PR head, run with only
+`AO_FORGEJO_HOSTS=http://localhost:3310` and `AO_FORGEJO_TOKEN` set, against
+PR #1 (`app.txt`: line 2 changed, line 4 deleted, line 6 added).
+
+| Scenario | Result |
+|---|---|
+| `view-forgejo <PR URL>` | `baseRef`/`baseSha`, `headRef`/`headSha` and `mergeBase` match the PR. |
+| `post-forgejo`, the prompt's JSON with RIGHT line 2, LEFT line 4, RIGHT line 5 | Printed review id `1`. A `COMMENT` review from the PR author's own account, on the queued commit, body intact (apostrophe, backticks). Comments at `position` 2 (`+line TWO changed`), `original_position` 4 (`-line four`), `position` 5 (`+line six`). |
+| The observer reads it back | Summary `review:1` (matched by the done notice), three threads with review id `1`, line 4 on side `LEFT`. |
+| Second pass flagging line 2 again | Review `2` posted; its comment joined the line-2 thread as a reply (the first limit above). |
+| `commit_id` older than the PR head (worker pushed meanwhile) | Accepted; the review and its comment stay on the older commit, as on GitHub. |
+| Comment on line 99, or on a file not in the PR | Accepted by Forgejo (GitHub would answer 422), so the finding still posts. |
 
 ## Decisions
 
