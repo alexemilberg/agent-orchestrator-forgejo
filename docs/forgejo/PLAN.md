@@ -119,6 +119,8 @@ New files:
   `service/session/issue_context_forgejo.go` and
   `observe/trackerintake/observer_forgejo.go` (Forgejo issue references and
   hosts).
+- Phase 4: `frontend/src/renderer/lib/forgejo.ts` (the desktop app's Forgejo
+  URL, label and issue-link rules) and `lib/forgejo.test.ts`.
 
 Upstream touch points (each marked `// forgejo:`):
 
@@ -138,6 +140,13 @@ Upstream touch points (each marked `// forgejo:`):
 | `service/session/issue_context.go` | Phase 3: Forgejo issue URLs and `owner/repo#N` on a Forgejo project resolve on that instance; `normalizeTrackerHost` keeps the Forgejo authority. |
 | `observe/trackerintake/observer.go` | Phase 3: `repoHostFromOrigin` returns the Forgejo instance's authority. |
 | `cli/spawn.go`, `cli/project.go` | Phase 3: `--tracker-provider forgejo`; help texts. |
+| `domain/tracker.go`, `httpd/controllers/dto.go` | Phase 4: `forgejo` in the `enum` tags of the intake provider, `SpawnSessionRequest.trackerProvider`, `SessionPRSummary.provider` and `SessionPRReference.provider`; `openapi.yaml` and `frontend/src/api/schema.ts` regenerated. |
+| `frontend/src/renderer/lib/pr-display.ts` | Phase 4: a `/pulls/<n>` URL is a Forgejo PR before its summary loads, is canonicalized for de-duplication, and "Forgejo currently reports…" names the forge. |
+| `packages/shared/review/review-comments.ts` | Phase 4: `prRepositoryFromUrl` reads `owner/repo` from `/pulls/<n>`. |
+| `frontend/src/renderer/components/review/ReviewComments.tsx` | Phase 4: "Open PR on Forgejo" / "Open on Forgejo" (was "…on GitHub"). |
+| `frontend/src/renderer/components/PRTabPane.tsx`, `PRComments.tsx` | Phase 4: "Open on Forgejo" for a Forgejo PR; GitLab keeps upstream's "Open on GitHub", which upstream's tests pin. |
+| `frontend/src/renderer/types/workspace.ts` | Phase 4: `trackerIssueLink` links `forgejo:owner/repo#N@host` intake ids, and `owner/repo#N` or issue URLs on a project whose forge is `forgejo`. |
+| `frontend/src/renderer/i18n/*.json` | Phase 4: `inspector.review.openOnForgejo`, `inspector.review.openPROnForgejo` in every locale. |
 
 Not changed: the rest of `observe/scm` (terminal reconciliation is
 GitHub-only and not needed with `state=all`), `adapters/scm/multi` (it
@@ -167,11 +176,9 @@ listed is refused before any request.
 - `--tracker-provider forgejo` is accepted, but rarely matters: it is only a
   fallback for an origin the SCM provider cannot classify, and such an
   origin is not a listed Forgejo host.
-- Limits: the OpenAPI document and the desktop app's generated types still
-  list `github|gitlab` for `trackerProvider` and the intake provider; the
-  daemon does not enforce that enum, and changing it means regenerating
-  `openapi.yaml` and `schema.ts` (left to phase 4). Like upstream, scp
-  remotes are only recognised with the `git@` user.
+- Limits: like upstream, scp remotes are only recognised with the `git@`
+  user. (The OpenAPI enums for `trackerProvider` and the intake provider list
+  `forgejo` since phase 4.)
 
 PR actions (phase 2): merge, comment (top-level and thread reply), request
 review, close and reopen work on Forgejo PRs. These return `SCM_UNSUPPORTED`
@@ -194,9 +201,33 @@ comment attachments.
    no Forgejo API: `ports.ErrSCMUnsupported` with a reason.
 3. **Issue intake** (`forgejo/phase-3`): `adapters/tracker/forgejo`, issue
    context for `ao spawn --issue`, intake, `--tracker-provider forgejo`.
-4. **UI polish:** the desktop app must not label Forgejo PRs as GitLab; add
-   `forgejo` to the `trackerProvider` and intake provider enums (regenerate
-   `openapi.yaml` and `frontend/src/api/schema.ts`).
+4. **UI polish** (`forgejo/phase-4-ui`): `forgejo` in the API's provider
+   enums and the desktop app's generated types; Forgejo PRs and issues are
+   named and linked as Forgejo (see "Desktop app").
+
+## Desktop app (phase 4)
+
+The daemon reports `provider: "forgejo"` for Forgejo PRs; the OpenAPI
+document and `schema.ts` now say so. In the desktop app:
+
+- A Forgejo PR is labelled Forgejo: "Open PR on Forgejo" / "Open on Forgejo"
+  in the review comments, the PR tab and its comment menus, and "Forgejo
+  currently reports this pull request can't be merged". Before the daemon's
+  summary loads, a `/owner/repo/pulls/N` URL already reads as Forgejo, so no
+  GitHub-only request is made for it.
+- Forgejo PR URLs are canonicalized like GitHub's and GitLab's, so two
+  Forgejo PRs with the same number in different repositories stay two cards.
+- Board issue links: intake ids `forgejo:owner/repo#N@host` link to
+  `<origin>/owner/repo/issues/N`. The app cannot see the configured scheme,
+  so the origin is `http://` for `localhost`, `127.0.0.1` and `[::1]` (the
+  only hosts the daemon allows over http) and `https://` otherwise. Manual
+  `owner/repo#N` refs and issue URLs link when the project's intake provider
+  is `forgejo`; an SSH origin with a port gives no link, as for GitLab.
+
+Still GitHub-only in the app, as for GitLab (each gated on
+`provider === "github"` upstream): posting comments and replies from the PR
+tab, stacks, drawing review threads in the session diff, the opener's
+profile link and the GitHub logo.
 
 ## Testing
 

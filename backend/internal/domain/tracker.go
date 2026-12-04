@@ -102,8 +102,8 @@ type ListFilter struct {
 type TrackerIntakeConfig struct {
 	Enabled bool `json:"enabled,omitempty"`
 	// Provider defaults to github when Enabled is true. Supported values:
-	// "github" and "gitlab".
-	Provider TrackerProvider `json:"provider,omitempty" enum:"github,gitlab"`
+	// "github", "gitlab" and "forgejo". // forgejo:
+	Provider TrackerProvider `json:"provider,omitempty" enum:"github,gitlab,forgejo"` // forgejo: Forgejo intake
 	// Repo is the provider-native repository key ("owner/repo" for GitHub,
 	// "group/project" for GitLab). When empty, the intake loop derives it from
 	// the project's repo origin URL.

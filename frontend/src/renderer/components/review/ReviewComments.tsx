@@ -12,6 +12,8 @@ import { formatTimeCompact } from "../../lib/format-time";
 import { reviewCommentIsOpen, reviewerRowKey, type ReviewComment, type ReviewPRBlock, type ReviewReviewer, type ReviewReviewerStatus } from "../../lib/review-comments";
 import { replyQuote } from "../../../../../packages/shared/review/review-messages";
 import { cn } from "../../lib/utils";
+import { isForgejoPRUrl, openOnForgeKey, type ForgeProvider } from "../../lib/forgejo"; // forgejo:
+import type { MessageKey } from "../../i18n/messages"; // forgejo:
 import { useReviewSentKeys, useReviewSentStore } from "../../stores/review-sent-store";
 import { AgentAvatar } from "../AgentAvatar";
 import { PRAvatar } from "../PRComments";
@@ -54,9 +56,18 @@ const verdictKey = {
 	pending: "inspector.review.requested",
 } as const;
 
-/** A GitLab merge request, from its summary or, before that loads, its URL. */
-function onGitLab(block: ReviewPRBlock): boolean {
-	return block.provider ? block.provider.provider === "gitlab" : /\/-\/merge_requests\/\d+/.test(block.webUrl);
+/** The PR's forge, from its summary or, before that loads, its URL. */
+function blockForge(block: ReviewPRBlock): ForgeProvider { // forgejo: was onGitLab
+	if (block.provider) return block.provider.provider;
+	if (/\/-\/merge_requests\/\d+/.test(block.webUrl)) return "gitlab";
+	return isForgejoPRUrl(block.webUrl) ? "forgejo" : "github";
+}
+
+/** "Open PR on <forge>" (an MR on GitLab). */
+function openPRKey(block: ReviewPRBlock): MessageKey { // forgejo:
+	const forge = blockForge(block);
+	if (forge === "gitlab") return "inspector.review.openMROnGitLab";
+	return forge === "forgejo" ? "inspector.review.openPROnForgejo" : "inspector.review.openPROnProvider";
 }
 
 export { summaryPreview };
@@ -456,7 +467,7 @@ function PRActionsMenu({
 				) : null}
 				<DropdownMenuItem onSelect={() => window.open(block.webUrl, "_blank", "noopener,noreferrer")}>
 					<ArrowUpRight aria-hidden="true" />
-					{onGitLab(block) ? t("inspector.review.openMROnGitLab") : t("inspector.review.openPROnProvider")}
+					{t(openPRKey(block))}
 				</DropdownMenuItem>
 				{onOpenInBrowser ? (
 					<DropdownMenuItem onSelect={() => onOpenInBrowser(block.webUrl)}>{t("inspector.openInAOBrowser")}</DropdownMenuItem>
@@ -593,7 +604,7 @@ function ReviewCommentRow({
 	if (comment.url) {
 		const url = comment.url;
 		if (menuItems.length > 0) menuItems.push(<DropdownMenuSeparator key="links" />);
-		menuItems.push(<DropdownMenuItem key="provider" onSelect={() => window.open(url, "_blank", "noopener,noreferrer")}>{onGitLab(block) ? t("inspector.review.openOnGitLab") : t("pr.comments.openOnProvider")}</DropdownMenuItem>);
+		menuItems.push(<DropdownMenuItem key="provider" onSelect={() => window.open(url, "_blank", "noopener,noreferrer")}>{t(openOnForgeKey(blockForge(block)))}</DropdownMenuItem>);
 		if (actions.onOpenInBrowser) menuItems.push(<DropdownMenuItem key="browser" onSelect={() => actions.onOpenInBrowser?.(url)}>{t("inspector.openInAOBrowser")}</DropdownMenuItem>);
 		menuItems.push(<DropdownMenuItem key="copy" onSelect={() => copy(url)}>{t("pr.comments.copyLink")}</DropdownMenuItem>);
 	}
@@ -681,7 +692,7 @@ function ReviewCommentRow({
 						) : null}
 						{replyOffered && !replying ? <FootAction icon={<Reply />} onClick={() => setReplying(true)}>{t("pr.comments.reply")}</FootAction> : null}
 						{comment.url ? (
-							<FootAction icon={<ArrowUpRight />} onClick={() => window.open(comment.url, "_blank", "noopener,noreferrer")}>{onGitLab(block) ? t("inspector.review.openOnGitLab") : t("pr.comments.openOnProvider")}</FootAction>
+							<FootAction icon={<ArrowUpRight />} onClick={() => window.open(comment.url, "_blank", "noopener,noreferrer")}>{t(openOnForgeKey(blockForge(block)))}</FootAction>
 						) : null}
 						<FootAction className="ml-auto" iconAfter={<ChevronUp />} onClick={() => onExpandedChange(false)}>{t("pr.comments.collapse")}</FootAction>
 					</div>

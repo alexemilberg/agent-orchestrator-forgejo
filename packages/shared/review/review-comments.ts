@@ -72,12 +72,13 @@ export type ReviewPRFacts = {
 
 /**
  * owner/name of the repository a pull request URL points at (GitHub
- * /owner/name/pull/N or GitLab /owner/name/-/merge_requests/N), or undefined.
+ * /owner/name/pull/N, GitLab /owner/name/-/merge_requests/N or Forgejo
+ * /owner/name/pulls/N), or undefined.
  */
 export function prRepositoryFromUrl(raw: string | undefined): string | undefined {
 	if (!raw) return undefined;
 	try {
-		const match = new URL(raw).pathname.match(/^\/([^/]+\/[^/]+)\/(?:pull|issues|-\/merge_requests)\/\d+/);
+		const match = new URL(raw).pathname.match(/^\/([^/]+\/[^/]+)\/(?:pulls?|issues|-\/merge_requests)\/\d+/); // forgejo: pulls?
 		return match?.[1];
 	} catch {
 		return undefined;

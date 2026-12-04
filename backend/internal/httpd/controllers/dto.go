@@ -731,7 +731,7 @@ type SpawnSessionRequest struct {
 	// ParentSessionID is supplied by `ao spawn` inside an AO session. The daemon
 	// validates it before deriving inherited worker settings.
 	ParentSessionID domain.SessionID       `json:"parentSessionId,omitempty"`
-	TrackerProvider domain.TrackerProvider `json:"trackerProvider,omitempty" enum:"github,gitlab"`
+	TrackerProvider domain.TrackerProvider `json:"trackerProvider,omitempty" enum:"github,gitlab,forgejo"` // forgejo: Forgejo trackers
 	Kind            domain.SessionKind     `json:"kind,omitempty" enum:"worker,orchestrator"`
 	Harness         domain.AgentHarness    `json:"harness,omitempty" enum:"claude-code,codex,aider,opencode,opencode-v2,grok,droid,amp,agy,crush,cursor,qwen,gemini,copilot,goose,auggie,continue,devin,cline,kimi,muse,kiro,kilocode,vibe,pi,kimchi,omp,fx,prime-agent,autohand,unreal-agent,codewhale,mimo-code,minimax-code,deepseek-harness,openhands,command-code,mastra-code,docker-agent,memcode,hermes,stakpak,open-interpreter,tau"`
 	Branch          string                 `json:"branch,omitempty"`
@@ -1671,7 +1671,7 @@ type SessionPRSummary struct {
 	Number           int                          `json:"number"`
 	Title            string                       `json:"title"`
 	State            domain.PRState               `json:"state" enum:"draft,open,merged,closed"`
-	Provider         string                       `json:"provider" enum:"github,gitlab"`
+	Provider         string                       `json:"provider" enum:"github,gitlab,forgejo"` // forgejo: Forgejo PRs
 	Repo             string                       `json:"repo"`
 	Author           string                       `json:"author"`
 	AuthorAvatarURL  string                       `json:"authorAvatarUrl,omitempty"`
@@ -1840,7 +1840,7 @@ type SessionPRConflictFile struct {
 // SessionPRReference is a worker-reported PR/MR without SCM tracking authority.
 type SessionPRReference struct {
 	URL      string `json:"url"`
-	Provider string `json:"provider" enum:"github,gitlab"`
+	Provider string `json:"provider" enum:"github,gitlab,forgejo"` // forgejo: Forgejo PRs
 	Host     string `json:"host"`
 	Repo     string `json:"repo"`
 	Number   int    `json:"number"`

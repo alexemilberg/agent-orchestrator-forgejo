@@ -15,6 +15,7 @@ import {
 } from "@aoagents/product-ui";
 
 import type { ReviewerHarnessId } from "../lib/reviewer-harnesses";
+import { FORGEJO_ISSUE_ID, forgejoOrigin, type ForgeProvider } from "../lib/forgejo"; // forgejo:
 
 export { toKanbanColumn, toSessionActivity, toSessionStatus };
 export type { KanbanColumn, SessionActivity, SessionActivityState, SessionStatus };
@@ -332,12 +333,13 @@ export type WorkspaceSession = {
 
 // The ids tracker intake stamps on sessions (trackerintake.CanonicalIssueID):
 // "github:owner/repo#12" and "gitlab:group/sub/repo#7", with "@host" when the
-// forge is not github.com or gitlab.com.
+// forge is not github.com or gitlab.com. forgejo: "forgejo:owner/repo#3@host"
+// always has the host (FORGEJO_ISSUE_ID in lib/forgejo.ts).
 const GITHUB_ISSUE_ID = /^github:([\w.-]+\/[\w.-]+)#([1-9]\d*)(?:@([\w.-]+(?::\d+)?))?$/;
 const GITLAB_ISSUE_ID = /^gitlab:([\w.-]+(?:\/[\w.-]+)+)#([1-9]\d*)(?:@([\w.-]+(?::\d+)?))?$/;
 
 /** Resolve intake ids, full issue URLs and owner/repo#N refs; a bare number is never linked. */
-export function trackerIssueLink(issueId?: string, repository?: string, provider?: "github" | "gitlab"): BoardTrackerIssue | undefined {
+export function trackerIssueLink(issueId?: string, repository?: string, provider?: ForgeProvider): BoardTrackerIssue | undefined { // forgejo: ForgeProvider
 	if (!issueId) return undefined;
 	issueId = issueId.trim();
 	const github = GITHUB_ISSUE_ID.exec(issueId);
@@ -349,6 +351,11 @@ export function trackerIssueLink(issueId?: string, repository?: string, provider
 	if (gitlab) {
 		const [, repo, number, host = "gitlab.com"] = gitlab;
 		return issueLink("gitlab", repo, number, `https://${host}`, true);
+	}
+	const forgejo = FORGEJO_ISSUE_ID.exec(issueId); // forgejo: Forgejo intake ids always carry @host
+	if (forgejo) {
+		const [, repo, number, host] = forgejo;
+		return issueLink("forgejo", repo, number, forgejoOrigin(host), true);
 	}
 	const project = repository ? projectForge(repository, provider) : undefined;
 	try {
@@ -391,7 +398,7 @@ function knownForge(hostname: string): "github" | "gitlab" | undefined {
 	return undefined;
 }
 
-function projectForge(repository: string, provider?: "github" | "gitlab"): { forge: "github" | "gitlab"; origin: string } | undefined {
+function projectForge(repository: string, provider?: ForgeProvider): { forge: ForgeProvider; origin: string } | undefined { // forgejo: ForgeProvider
 	const parsed = parseRepository(repository);
 	if (!parsed) return undefined;
 	const { url } = parsed;
@@ -403,10 +410,10 @@ function projectForge(repository: string, provider?: "github" | "gitlab"): { for
 	return { forge, origin: url.protocol === "ssh:" ? `https://${url.hostname}` : url.origin };
 }
 
-function issueLink(provider: "github" | "gitlab", repo: string, rawNumber: string, origin: string, intake = false): BoardTrackerIssue | undefined {
+function issueLink(provider: ForgeProvider, repo: string, rawNumber: string, origin: string, intake = false): BoardTrackerIssue | undefined { // forgejo: ForgeProvider
 	const number = Number(rawNumber);
 	const parts = repo.split("/");
-	if (!Number.isSafeInteger(number) || number <= 0 || parts.length < 2 || (provider === "github" && parts.length !== 2) || parts.some((part) => !/^[\w.-]+$/.test(part) || part === "." || part === "..")) return undefined;
+	if (!Number.isSafeInteger(number) || number <= 0 || parts.length < 2 || (provider !== "gitlab" && parts.length !== 2) || parts.some((part) => !/^[\w.-]+$/.test(part) || part === "." || part === "..")) return undefined; // forgejo: owner/repo like GitHub
 	try {
 		const url = new URL(`/${repo}/${provider === "gitlab" ? "-/issues" : "issues"}/${number}`, origin);
 		return intake ? { number, repo, url: url.href, intake } : { number, repo, url: url.href };
