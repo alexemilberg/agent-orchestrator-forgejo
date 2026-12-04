@@ -808,7 +808,7 @@ func (c *commandContext) emitComputerUsePermissionNotice(agent, event, sessionID
 }
 
 const reviewerPermissionDenyMessage = "Orchestrator headless reviewer: no human can answer permission prompts. " +
-	"Use only the allowlisted read commands (git diff/log/show/status, gh pr view/diff/checks, Read, Grep, Glob) " +
+	"Use only the allowlisted read commands (git diff/log/show/status, gh pr view/diff/checks, Read, Grep, Glob; " + ports.ReviewViewForgejoCommand + " on a Forgejo PR) " + // forgejo: view-forgejo
 	"and the exact submit commands from the review task, fed by a quoted <<'" + ports.ReviewSubmitHeredocDelimiter + "' heredoc " +
 	"or, in a read-only sandbox, by `printf '%s' '<text>' | ...`."
 

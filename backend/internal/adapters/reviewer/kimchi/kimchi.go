@@ -44,6 +44,8 @@ var reviewerAllowedTools = []string{
 	"bash(git status:*)",
 	"bash(gh:*)",
 	"bash(ao review submit:*)",
+	"bash(ao review post-forgejo:*)", // forgejo: review POST for Forgejo PRs
+	"bash(ao review view-forgejo:*)", // forgejo: gh pr view for Forgejo PRs
 }
 
 // reviewerDisallowedTools denies common write and exfiltration paths inside

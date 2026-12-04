@@ -198,6 +198,8 @@ var legacyActorlessUserCLICommands = map[string]struct{}{
 	"ao review cancel":                          {},
 	"ao review ls":                              {},
 	"ao review post-github":                     {},
+	"ao review post-forgejo":                    {}, // forgejo: Forgejo review POST
+	"ao review view-forgejo":                    {}, // forgejo: Forgejo PR read
 	"ao review submit":                          {},
 	"ao review trigger":                         {},
 	// ao search is a person searching their own history, or an agent searching

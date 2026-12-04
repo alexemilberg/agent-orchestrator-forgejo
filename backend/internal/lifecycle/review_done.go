@@ -351,7 +351,7 @@ func (m *Manager) reviewDoneMessage(ctx context.Context, run domain.ReviewRun) (
 	observed := false
 	reviewURL := ""
 	for _, r := range reviews {
-		if r.ID == run.GithubReviewID || strings.HasSuffix(r.URL, anchor) {
+		if r.ID == run.GithubReviewID || strings.HasSuffix(r.URL, anchor) || isForgejoReviewSummary(r.ID, run.GithubReviewID) { // forgejo: review:<id>
 			observed, reviewURL = true, r.URL
 			break
 		}
