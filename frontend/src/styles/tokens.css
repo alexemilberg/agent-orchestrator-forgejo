@@ -355,6 +355,11 @@
 	 * must clear its border (--size-center-panel-inline-inset) instead of
 	 * straddling it. */
 	--size-titlebar-cluster-left-linux-panel: calc(var(--size-center-panel-inline-inset) + 10px);
+	/* Same state, vertically: the framed panel starts --size-center-panel-bottom-inset
+	 * below the window top, and its top bar (h-toolbar) sits inside the 1px
+	 * border. Pinning the cluster's toolbar-height row there centres the toggle
+	 * and arrows on the tab row instead of straddling the panel's top border. */
+	--size-titlebar-cluster-top-linux-panel: calc(var(--size-center-panel-bottom-inset) + 1px);
 	/* TitlebarNav cluster: 3 × --size-control-md buttons + 2 × 4px flex gaps. */
 	--size-titlebar-cluster-width: calc(3 * var(--size-control-md) + 2 * 4px);
 	/* Breathing room between the last arrow and the adjacent in-panel title. */

@@ -52,4 +52,15 @@ describe("TitlebarNav on Linux", () => {
 		expect(nav).toHaveClass("left-titlebar-cluster-left-linux-panel");
 		expect(nav).not.toHaveClass("left-titlebar-cluster-left-linux");
 	});
+
+	it("drops the off-canvas cluster onto the framed panel's top-bar row", () => {
+		useUiStore.setState({ isSidebarOpen: false });
+		const { container } = render(<TitlebarNav />);
+
+		const nav = container.querySelector('[data-slot="titlebar-nav"]');
+		// A toolbar-height row starting inside the panel's top border, so the
+		// toggle and arrows centre on the tab strip instead of straddling the border.
+		expect(nav).toHaveClass("top-titlebar-cluster-top-linux-panel", "h-toolbar");
+		expect(nav).not.toHaveClass("top-0.75");
+	});
 });
