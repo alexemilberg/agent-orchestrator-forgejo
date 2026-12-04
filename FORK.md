@@ -91,20 +91,35 @@ that only make sense upstream; new workflows start enabled.
 
 Upstream publishes from a private release conductor (signing, notarization,
 update feeds; `frontend/docs/desktop-release.md`), which the fork does not
-have. The fork releases with its own `.github/workflows/fork-release.yml`:
+have. The fork releases with its own `.github/workflows/fork-release.yml`.
+
+Every merge to `main` releases automatically: when `CI` passes for the push
+to `main`, the workflow builds that commit and publishes the next version.
+It skips a commit that already has a release (a CI rerun), and runs one
+release at a time (a newer waiting release replaces an older waiting one).
+Set the repository variable `FORK_AUTO_RELEASE=off` to pause automatic
+releases (`gh variable set FORK_AUTO_RELEASE -b off -R
+alexemilberg/agent-orchestrator-forgejo`; delete it to resume). A failed CI
+run releases nothing; fix `main` and the next green push releases.
+
+To release by hand (a test pre-release, another ref, or a chosen version):
 
 ```bash
 gh workflow run fork-release.yml -R alexemilberg/agent-orchestrator-forgejo \
-  -f version=0.15.8-forgejo.1 [-f ref=main] [-f prerelease=true]
+  [-f version=0.15.8-forgejo.1] [-f ref=main] [-f prerelease=true]
 ```
 
 It builds Windows (`.exe`) and Linux (`.AppImage`, `.deb`, `.rpm`) from the
 given ref, then creates the GitHub Release `v<version>` on this repository with
-`SHA256SUMS` and generated notes. Pick versions as
-`<upstream release>-forgejo.<n>`, from the latest upstream release merged in
-(`gh release list -R OrchestratorInc/agent-orchestrator --exclude-pre-releases
--L 1`; `frontend/package.json` lags behind, the conductor stamps the real
-version at build time). No macOS build.
+`SHA256SUMS` and generated notes. Versions are
+`<upstream release>-forgejo.<n>`. Without a `version`, the workflow picks
+the next one: the latest upstream stable release (`gh release list -R
+OrchestratorInc/agent-orchestrator --exclude-pre-releases -L 1`) and one past
+this repository's highest `-forgejo.<n>` tag for it. It cannot tell whether
+that upstream release is merged into `main` yet (upstream tags its releases
+off `main`; `frontend/package.json` lags behind, the conductor stamps the real
+version at build time), so sync upstream soon after an upstream release, or
+pass a `version` by hand. No macOS build.
 
 - Updates: installed apps update themselves from this repository. The build
   bakes `AO_RELEASE_REPO` (this repo) into `app-update.yml`, and the `feeds`
@@ -129,7 +144,11 @@ version at build time). No macOS build.
   exempts `fork-release.yml` by name, and `release-workflows.forgejo.test.ts`
   pins that workflow's narrower shape instead.
 - PRs that change `fork-release.yml`, `fork-build.ts`, `feed.mjs` or
-  `blockmap.mjs` run the build and the feed generation without releasing.
+  `blockmap.mjs` run the build and the feed generation without releasing;
+  the run summary shows the version a release from `main` would get.
+- The automatic trigger is `workflow_run` on `CI`, which GitHub reads only
+  from the default branch's copy of the workflow: a change to it takes effect
+  once merged.
 
 Still pointing at upstream (not used by the desktop updater): `ao start`
 downloads the desktop app from upstream (`backend/internal/cli/start.go`
