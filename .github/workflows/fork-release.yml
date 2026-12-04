@@ -1,9 +1,13 @@
 name: Fork release
 
 # forgejo: fork-only workflow (upstream releases through a private conductor;
-# see frontend/docs/desktop-release.md). Run it by hand from the Actions tab to
-# build the desktop app for Windows and Linux and publish a GitHub Release on
-# this repository. Builds are unsigned (Windows SmartScreen warns on install).
+# see frontend/docs/desktop-release.md). It builds the desktop app for Windows
+# and Linux and publishes a GitHub Release on this repository, automatically
+# once CI passes on a push to main (a merged PR), or when run by hand from the
+# Actions tab. Automatic releases are numbered <latest upstream stable
+# release>-forgejo.<n> and skip a commit that already has a release; set the
+# repository variable FORK_AUTO_RELEASE to "off" to stop them. Builds are
+# unsigned (Windows SmartScreen warns on install).
 # The in-app updater follows this repository: the build bakes it into
 # app-update.yml (AO_RELEASE_REPO) and the release publishes latest.yml and
 # latest-linux.yml (frontend/scripts/feed.mjs), so publish normal releases,
@@ -17,9 +21,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without a leading v, e.g. 0.15.8-forgejo.1 (tag becomes v<version>)"
+        description: "Version without a leading v, e.g. 0.15.8-forgejo.1 (tag becomes v<version>); empty picks the next one"
         type: string
-        required: true
+        required: false
       ref:
         description: "Branch, tag or SHA to build"
         type: string
@@ -28,6 +32,13 @@ on:
         description: "Mark the release as a pre-release"
         type: boolean
         default: false
+  # A merged PR: CI's push run on main. The prepare job also requires a
+  # successful run of a push event from this repository, because the branch
+  # filter alone would match a pull request from another repository's main.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   pull_request:
     paths:
       - ".github/workflows/fork-release.yml"
@@ -38,8 +49,10 @@ on:
 permissions:
   contents: read
 
+# Releases run one at a time, so two merges cannot pick the same version; a
+# newer pending release replaces an older pending one.
 concurrency:
-  group: fork-release-${{ github.event.pull_request.number || github.run_id }}
+  group: fork-release-${{ github.event.pull_request.number || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -50,28 +63,69 @@ env:
 
 jobs:
   prepare:
+    # Automatic releases: only after CI passed for a push to this repository's
+    # main, and not when FORK_AUTO_RELEASE is "off".
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        vars.FORK_AUTO_RELEASE != 'off')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       version: ${{ steps.pick.outputs.version }}
       tag: ${{ steps.pick.outputs.tag }}
       sha: ${{ steps.pick.outputs.sha }}
+      skip: ${{ steps.pick.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
+          ref: ${{ inputs.ref || github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
       - name: Pick version, tag and commit
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
           PR: ${{ github.event.pull_request.number }}
+          UPSTREAM_REPO: OrchestratorInc/agent-orchestrator
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+          shopt -s inherit_errexit
+          sha="$(git rev-parse HEAD)"
+          skip=false
+          # The next fork version (FORK.md "Releases"): the latest upstream
+          # stable release plus -forgejo.<n>, one past this repository's
+          # highest tag for that upstream version. Pull requests compute it
+          # too, so the logic is exercised before a release needs it.
+          next_version() {
+            local base last
+            base="$(gh release list -R "$UPSTREAM_REPO" --exclude-pre-releases --exclude-drafts \
+              -L 1 --json tagName -q '.[0].tagName')"
+            base="${base#v}"
+            if [ -z "$base" ]; then echo "::error::no stable release found on $UPSTREAM_REPO" >&2; exit 1; fi
+            last="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$base-forgejo." --jq '.[].ref' |
+              sed -n "s|^refs/tags/v${base//./\\.}-forgejo\.\([0-9][0-9]*\)$|\1|p" | sort -n | tail -n1)"
+            echo "$base-forgejo.$(( ${last:-0} + 1 ))"
+          }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            next="$(next_version)"
+            echo "A release from main now would be v$next" >> "$GITHUB_STEP_SUMMARY"
+            version="0.0.0-pr.${PR}"
+          elif [ -n "$INPUT_VERSION" ]; then
             version="${INPUT_VERSION#v}"
           else
-            version="0.0.0-pr.${PR}"
+            version="$(next_version)"
+          fi
+          # A rerun of CI on an already released commit releases nothing.
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            released="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" \
+              --jq ".[] | select(.commit.sha == \"$sha\") | .name" | grep -- '-forgejo\.' | head -n1 || true)"
+            if [ -n "$released" ]; then
+              echo "$sha is already released as $released; nothing to do" >> "$GITHUB_STEP_SUMMARY"
+              skip=true
+            fi
           fi
           # electron-builder and the NSIS installer need a plain semver version.
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -79,21 +133,22 @@ jobs:
             exit 1
           fi
           tag="v$version"
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && \
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && \
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2>/dev/null; then
             echo "::error::tag $tag already exists; pick a new version" >&2
             exit 1
           fi
-          sha="$(git rev-parse HEAD)"
           {
             echo "version=$version"
             echo "tag=$tag"
             echo "sha=$sha"
+            echo "skip=$skip"
           } >> "$GITHUB_OUTPUT"
           echo "Building $tag from $sha" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -248,7 +303,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run'
     needs: [prepare, feeds]
     runs-on: ubuntu-latest
     timeout-minutes: 15
