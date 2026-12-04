@@ -472,6 +472,9 @@ func prURLFromParts(host, owner, repo string, number int) string {
 	if providerKey(host) == "github" {
 		return fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, number)
 	}
+	if forgejoURL, ok := forgejoClaimPRURL(host, owner, repo, number); ok { // forgejo: /owner/repo/pulls/N on the configured authority
+		return forgejoURL
+	}
 	return fmt.Sprintf("https://%s/%s/%s/-/merge_requests/%d", host, owner, repo, number)
 }
 
@@ -491,7 +494,7 @@ func requireSameRepo(prURL, repoOrigin string) error {
 	// owner/repo name on GitHub and GitLab must not validate, and a
 	// gitlab.com origin must not accept a self-managed GitLab MR (review
 	// finding #6).
-	if !strings.EqualFold(prHost, originHost) {
+	if !strings.EqualFold(prHost, originHost) && !sameForgejoInstance(prHost, originHost) { // forgejo: an SSH origin's port is not the web port
 		return ErrProjectMismatch
 	}
 	if !strings.EqualFold(prOwner, originOwner) || !strings.EqualFold(prRepo, originRepo) {
