@@ -354,6 +354,32 @@ one repository workflow with no runner online):
 | Pending status, then failing status, `allowNoChecks` | `422` both times. |
 | Actions run waiting for a runner | `HeadChecks` = 1 run started, 1 pending status: blocks. |
 
+### PR details (no-checks readiness in the app)
+
+**The desktop app never offered Merge for a PR with no checks.** The
+fix above made the daemon accept the merge, but the app only counts an
+empty rollup as "no checks" once the PR's details have loaded
+(`detailsObservedAt`; see `prHasNoChecks` in
+`frontend/src/renderer/lib/pr-display.ts`). Only the GitHub adapter sent
+details, so a Forgejo PR with no CI showed "Waiting for checks" for good, and
+the on-demand `POST /api/v1/prs/{id}/details` failed with "forgejo sent none".
+Fix: `observer_details.go` fills `SCMPRObservation.Details`:
+
+| Field | Source |
+|---|---|
+| Description, labels, requested reviewers | The PR payload: `body`, `labels`, `requested_reviewers`, `requested_reviewers_teams` (each capped at 20, as on GitHub). |
+| Commits | `GET .../pulls/{n}/commits?limit=50&verification=false&files=false`: Forgejo lists them newest first, so the first page is the newest 50, stored oldest first. `CommitCount` is `X-Total-Count`. |
+| Conversation | `GET .../issues/{n}/comments` (top-level comments only; review comments are not listed), newest 50 kept. Migrated comments fall back to `original_author`. |
+
+As on GitHub, details are read only when none are stored or the PR's
+`updated_at` moved from the stored ones' (body, label and reviewer edits,
+pushes and comments all move it), so an unchanged PR costs no extra requests.
+A failed read keeps the PR's state and CI, leaves the stored details alone
+and sets `DetailsPending` so the next poll retries.
+
+Tests: `adapters/scm/forgejo/observer_details_test.go`. Not yet checked
+against a live instance.
+
 ### Follow-ups
 
 - CI logs: Forgejo 17 has `GET /repos/{o}/{r}/actions/jobs/{job_id}/logs`.
@@ -364,6 +390,10 @@ one repository workflow with no runner online):
   threads and no-checks merges".
 - ~~A PR with no checks cannot be merged through AO~~: resolved, same
   section.
+- A PR with no checks gets a Merge button but never counts as "ready to
+  merge" for the session lifecycle and its notifications:
+  `domain.MergeReadiness.ReadyToMerge` treats unknown CI as a blocker for
+  every provider. Upstream behaviour, GitHub included.
 - Unresolved human threads block AO's merge (`readyToMerge`), and AO cannot
   resolve them on Forgejo: a person resolves them in the UI first (AO now
   shows that within about 2 minutes).

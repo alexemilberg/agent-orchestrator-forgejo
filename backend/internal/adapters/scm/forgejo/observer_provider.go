@@ -69,12 +69,16 @@ type apiPullRequest struct {
 	Head               apiBranch  `json:"head"`
 	Base               apiBranch  `json:"base"`
 	RequestedReviewers []apiUser  `json:"requested_reviewers"`
-	Additions          *int       `json:"additions"`
-	Deletions          *int       `json:"deletions"`
-	ChangedFiles       *int       `json:"changed_files"`
-	CreatedAt          *time.Time `json:"created_at"`
-	UpdatedAt          *time.Time `json:"updated_at"`
-	ClosedAt           *time.Time `json:"closed_at"`
+	// RequestedTeams is requested_reviewers_teams; older instances omit it.
+	RequestedTeams []apiTeam  `json:"requested_reviewers_teams"`
+	Body           string     `json:"body"`
+	Labels         []apiLabel `json:"labels"`
+	Additions      *int       `json:"additions"`
+	Deletions      *int       `json:"deletions"`
+	ChangedFiles   *int       `json:"changed_files"`
+	CreatedAt      *time.Time `json:"created_at"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	ClosedAt       *time.Time `json:"closed_at"`
 }
 
 type apiCommitStatus struct {
@@ -562,6 +566,19 @@ func (p *Provider) fetchPullRequest(ctx context.Context, ref ports.SCMPRRef) (po
 		return ports.SCMObservation{}, fmt.Errorf("forgejo scm: fetch reviews: %w", err)
 	}
 	decision := reviewDecision(reviews, pr.RequestedReviewers)
+	// Details are read when none are stored or the PR's updated_at moved from
+	// the stored ones' (editing the body, labels or reviewers, pushing and
+	// commenting all move it). They are view-only: a failed read keeps the
+	// stored ones and marks them owed, so the next poll reads them again.
+	if ref.DetailsUpdatedAt.IsZero() || !prObs.UpdatedAtProvider.Equal(ref.DetailsUpdatedAt) {
+		details, err := p.fetchDetails(ctx, c, repo, &pr)
+		if err != nil {
+			p.logger.Warn("forgejo scm: PR details read failed; keeping the stored details", "repo", repo.Repo, "pr", ref.Number, "err", err)
+			prObs.DetailsPending = true
+		} else {
+			prObs.Details = details
+		}
+	}
 	now := p.now()
 	return ports.SCMObservation{
 		Fetched:      true,
