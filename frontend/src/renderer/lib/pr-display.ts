@@ -2,6 +2,7 @@ import type { SessionPRSummary } from "../hooks/useSessionScmSummary";
 import { prRepositoryFromUrl } from "../../../../packages/shared/review/review-comments";
 import { sortedPRs, type PRState, type PullRequestFacts, type SessionBranchState, type WorkspaceSession } from "../types/workspace";
 import { appI18n, type PluralMessageKey } from "../i18n";
+import { canonicalForgejoPRUrl, forgeName, isForgejoPRUrl, type ForgeProvider } from "./forgejo"; // forgejo:
 import type {
 	PRCardPresentation,
 	PRCardSignal,
@@ -25,8 +26,9 @@ export type {
 	PRSummaryPartKey,
 } from "@aoagents/product-ui";
 
-function detectProviderFromUrl(url: string): "github" | "gitlab" {
+function detectProviderFromUrl(url: string): ForgeProvider { // forgejo: ForgeProvider
 	if (url.includes("/-/merge_requests/")) return "gitlab";
+	if (isForgejoPRUrl(url)) return "forgejo"; // forgejo: /owner/repo/pulls/N
 	return "github";
 }
 
@@ -750,7 +752,7 @@ function mergeReadinessDetail(pr: SessionPRSummary): string {
 }
 
 function providerBlockedDetail(pr: SessionPRSummary): string {
-	return appI18n.t("pr.merge.providerBlocked", { provider: pr.provider === "gitlab" ? "GitLab" : "GitHub" });
+	return appI18n.t("pr.merge.providerBlocked", { provider: forgeName(pr.provider) }); // forgejo: forgeName
 }
 
 export function prSummaryParts(pr: SessionPRSummary): PRSummaryPart[] {
@@ -1132,7 +1134,7 @@ function prURL(pr: SessionPRSummary): string | undefined {
 			url.hash = "";
 			return url.toString();
 		}
-		return undefined;
+		return canonicalForgejoPRUrl(url); // forgejo: /owner/repo/pulls/N
 	} catch {
 		return undefined;
 	}

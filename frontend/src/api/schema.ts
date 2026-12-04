@@ -9775,7 +9775,7 @@ export interface components {
             host: string;
             number: number;
             /** @enum {string} */
-            provider: "github" | "gitlab";
+            provider: "github" | "gitlab" | "forgejo";
             repo: string;
             url: string;
         };
@@ -9840,7 +9840,7 @@ export interface components {
             /** Format: date-time */
             observedAt?: string;
             /** @enum {string} */
-            provider: "github" | "gitlab";
+            provider: "github" | "gitlab" | "forgejo";
             repo: string;
             requestedReviewers: components["schemas"]["SessionPRRequestedReviewer"][];
             review: components["schemas"]["SessionPRReviewSummary"];
@@ -10408,7 +10408,7 @@ export interface components {
             requestedOutput?: "artifact";
             terminateOnPrMerge?: null | boolean;
             /** @enum {string} */
-            trackerProvider?: "github" | "gitlab";
+            trackerProvider?: "github" | "gitlab" | "forgejo";
         };
         SpawnSessionResponse: {
             promptBytes: number;
@@ -10630,7 +10630,7 @@ export interface components {
             assignee?: string;
             enabled?: boolean;
             /** @enum {string} */
-            provider?: "github" | "gitlab";
+            provider?: "github" | "gitlab" | "forgejo";
             repo?: string;
         };
         TriggerReviewRequest: {

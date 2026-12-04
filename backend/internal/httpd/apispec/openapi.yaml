@@ -27783,6 +27783,7 @@ components:
           enum:
           - github
           - gitlab
+          - forgejo
           type: string
         repo:
           type: string
@@ -27947,6 +27948,7 @@ components:
           enum:
           - github
           - gitlab
+          - forgejo
           type: string
         repo:
           type: string
@@ -29369,6 +29371,7 @@ components:
           enum:
           - github
           - gitlab
+          - forgejo
           type: string
       type: object
     SpawnSessionResponse:
@@ -29906,6 +29909,7 @@ components:
           enum:
           - github
           - gitlab
+          - forgejo
           type: string
         repo:
           type: string

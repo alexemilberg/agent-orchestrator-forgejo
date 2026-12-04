@@ -22,6 +22,7 @@ import { PRDescriptionBody } from "./PRDescriptionBody";
 import { prStateIcon } from "./PRPills";
 import { PRStackSection, usePRStackSection } from "./PRStack";
 import { ProductExternalLink } from "./ProductExternalLink";
+import { prLinkLabelKey } from "../lib/forgejo"; // forgejo:
 import { TabCloseButton, TerminalTabFrame } from "./TerminalTabFrame";
 import { Skeleton } from "./ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
@@ -329,9 +330,9 @@ export function PRTabPane({ active = true, hostId, onViewInDiff, request, sessio
 						<div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
 							<PRStateMenu hostId={hostId} pr={pr} sessionId={session.id} />
 							<span className="min-w-0 truncate text-control text-muted-foreground">{pr.repo.split("/").pop()} #{pr.number}</span>
-							<ProductExternalLink ariaLabel={t("pr.comments.openOnProvider")} className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 text-control font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60" href={prBrowserUrl(pr)}>
+							<ProductExternalLink ariaLabel={t(prLinkLabelKey(pr.provider))} className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 text-control font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60" href={prBrowserUrl(pr)}>
 								{pr.provider === "github" ? <GitHubIcon className="size-icon-sm" /> : <ArrowUpRight aria-hidden="true" className="size-icon-sm" />}
-								<span className="hidden @md:inline">{t("pr.comments.openOnProvider")}</span>
+								<span className="hidden @md:inline">{t(prLinkLabelKey(pr.provider))}</span>{/* forgejo: prLinkLabelKey */}
 							</ProductExternalLink>
 						</div>
 						<div className="flex min-w-0 flex-col items-start gap-2.5 @xl:flex-row @xl:gap-4">

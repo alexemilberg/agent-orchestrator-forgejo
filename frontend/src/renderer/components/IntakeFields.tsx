@@ -22,7 +22,8 @@ export type IntakeForm = {
 };
 
 // The provider is not set here — the daemon infers it from the project's repo
-// origin URL (github.com → github, any other host → gitlab). Adding
+// origin URL (github.com → github, a listed Forgejo host → forgejo, any other
+// host → gitlab). forgejo: listed Forgejo hosts. Adding
 // Linear/Jira later means: the backend enum grows, IntakeFields gains a
 // provider <Select> + per-provider scope fields, and buildIntake switches the
 // scope field it emits.

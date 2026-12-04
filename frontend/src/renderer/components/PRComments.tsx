@@ -17,6 +17,7 @@ import type { WorkspaceSession } from "../types/workspace";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { PRCommentComposer } from "./PRCommentComposer";
 import { PRMarkdown } from "./PRMarkdown";
+import { prLinkLabelKey } from "../lib/forgejo"; // forgejo:
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 type Thread = NonNullable<SessionPRSummary["threads"]>[number];
@@ -445,7 +446,7 @@ export function PRComments({ detailsFailed, hostId, onViewInDiff, pr, session }:
 	};
 	const linkActions = (url?: string): MenuAction[] => url ? [
 		"separator",
-		{ label: t("pr.comments.openOnProvider"), onSelect: () => window.open(url, "_blank", "noopener,noreferrer") },
+		{ label: t(prLinkLabelKey(pr.provider)), onSelect: () => window.open(url, "_blank", "noopener,noreferrer") }, // forgejo: prLinkLabelKey
 		{ label: t("pr.comments.copyLink"), onSelect: () => void navigator.clipboard?.writeText(url).catch(() => {}) },
 	] : [];
 
