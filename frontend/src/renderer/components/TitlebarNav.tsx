@@ -107,8 +107,20 @@ export function TitlebarNav({
       : "left-titlebar-cluster-left";
   // top-0 plus the traffic-light row height puts this row on the native
   // buttons' centreline; fullscreen has no frame, so it uses the flush row.
-  const topClass = isMac ? "top-0" : "top-0.75";
+  // Linux with the sidebar off-canvas: the cluster sits inside the framed
+  // panel's top-left corner, so it drops onto the panel's top-bar row rather
+  // than straddling the panel's top border.
+  const topClass = isMac
+    ? "top-0"
+    : isSidebarOpen
+      ? "top-0.75"
+      : "top-titlebar-cluster-top-linux-panel";
   const heightClass = isMac && !isFullScreen ? "h-traffic-light-clearance" : "h-toolbar";
+  // Linux moves the cluster between the sidebar's corner and the panel's, so
+  // ease it there on the sidebar's settle time instead of jumping.
+  const motionClass = isLinux
+    ? "transition-[left,top] duration-panel ease-out motion-reduce:transition-none"
+    : "";
 
   // With the sidebar open the brand sits where the history arrows would be;
   // collapsed, the arrows take its place.
@@ -147,7 +159,7 @@ export function TitlebarNav({
 
   return (
     <div
-      className={`fixed ${topClass} ${leftClass} z-titlebar flex ${heightClass} items-center gap-1`}
+      className={`fixed ${topClass} ${leftClass} z-titlebar flex ${heightClass} items-center gap-1 ${motionClass}`}
       data-slot="titlebar-nav"
     >
       <TitlebarButton
