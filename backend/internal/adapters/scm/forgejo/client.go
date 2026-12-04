@@ -77,6 +77,9 @@ type response struct {
 	ETag        string
 	Body        []byte
 	Link        string
+	// TotalCount is the X-Total-Count header Forgejo sends on paginated
+	// lists, -1 when absent or unparsable.
+	TotalCount int
 }
 
 // ClientOptions configures a Client for one Forgejo instance.
@@ -270,7 +273,16 @@ func (c *Client) doRequest(ctx context.Context, method, rawURL, etag string, pay
 		ETag:       resp.Header.Get("ETag"),
 		Body:       body,
 		Link:       resp.Header.Get("Link"),
+		TotalCount: totalCountHeader(resp.Header),
 	}, nil
+}
+
+func totalCountHeader(h http.Header) int {
+	n, err := strconv.Atoi(strings.TrimSpace(h.Get("X-Total-Count")))
+	if err != nil || n < 0 {
+		return -1
+	}
+	return n
 }
 
 func (c *Client) authorize(ctx context.Context, req *http.Request) error {
