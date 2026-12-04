@@ -126,7 +126,7 @@ Upstream touch points (each marked `// forgejo:`):
 |---|---|
 | `domain/repository_identity.go` | `RepositoryProvider` returns `forgejo` for Forgejo hosts before the GitLab fallback; `ParseRepositoryIdentity` requires `owner/repo` for Forgejo, as for GitHub. |
 | `domain/change_request.go` | Accept `/<owner>/<repo>/pulls/<n>`; canonical path the same. |
-| `service/session/claim_pr.go` | `parsePRURL`: Forgejo `/pulls/<n>` branch; plain http for loopback Forgejo hosts. |
+| `service/session/claim_pr.go` | `parsePRURL`: Forgejo `/pulls/<n>` branch; plain http for loopback Forgejo hosts. `prURLFromParts`: Forgejo refs become `<scheme>://<configured authority>/<owner>/<repo>/pulls/<n>`, so a numeric ref on an SSH origin gets the web port. `requireSameRepo`: a Forgejo PR matches its origin by hostname, whatever port the origin uses. |
 | `cli/pr_ref.go` | Parse `/pulls/<n>` URLs by path shape; numeric refs use `domain.IsForgejoHost`. |
 | `service/review/review.go` | `providerFromPRURL`: `/pulls/` → forgejo. |
 | `daemon/scm_wiring.go` | Register Forgejo in `startSCMObserver`, `newMultiSCMProvider` and (phase 2) `newMultiSCMMerger`. |
