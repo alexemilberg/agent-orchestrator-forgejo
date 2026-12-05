@@ -24,9 +24,29 @@ struct Daemon {
 /// Chats run the scripted agent: no tokens, no login.
 fn fake_agent() -> AgentSettings {
     AgentSettings {
-        acp_command: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        acp_command: Some(fake_agent_path()),
         ..Default::default()
     }
+}
+
+/// Where Cargo built `fake-acp-agent`. Not `env!`: Cargo defines
+/// `CARGO_BIN_EXE_*` when it builds a test, but not for a check-only build
+/// (`cargo clippy --all-targets`), where `env!` would fail to compile.
+fn fake_agent_path() -> PathBuf {
+    if let Some(path) = option_env!("CARGO_BIN_EXE_fake-acp-agent") {
+        return path.into();
+    }
+    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_fake-acp-agent") {
+        return path.into();
+    }
+    // Last resort: the binary sits in an ancestor folder of this test binary
+    // (target/<profile>/ for target/<profile>/deps/api-<hash>).
+    let name = format!("fake-acp-agent{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().expect("test executable path");
+    exe.ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|candidate| candidate.is_file())
+        .expect("fake-acp-agent is built alongside the tests (run them with `cargo test`)")
 }
 
 impl Daemon {
