@@ -6,7 +6,6 @@ package daemon
 // inside the adapter, so no config struct is threaded through the daemon.
 
 import (
-	"errors"
 	"log/slog"
 
 	scmforgejo "github.com/aoagents/agent-orchestrator/backend/internal/adapters/scm/forgejo"
@@ -14,6 +13,7 @@ import (
 	trackerforgejo "github.com/aoagents/agent-orchestrator/backend/internal/adapters/tracker/forgejo"
 	trackermulti "github.com/aoagents/agent-orchestrator/backend/internal/adapters/tracker/multi"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // withForgejoTracker appends the Forgejo issue tracker to named when a
