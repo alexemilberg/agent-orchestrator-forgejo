@@ -1,26 +1,36 @@
 import { Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { DaemonState, ProjectSummary } from "../../shared/bridge";
+import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
 import { StatusGlyph, statusLabel } from "./DaemonPanel";
+import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
 export function Sidebar({
 	daemon,
 	projects,
 	loading,
 	selectedId,
+	expandedId,
+	sessions,
+	selectedSessionId,
 	adding,
 	onHome,
 	onSelect,
+	onSelectSession,
 	onAdd,
 }: {
 	daemon: DaemonState;
 	projects: ProjectSummary[];
 	loading: boolean;
 	selectedId: string | null;
+	/** The project whose chats are listed under it. */
+	expandedId: string | null;
+	sessions: SessionView[];
+	selectedSessionId: string | null;
 	adding: boolean;
 	onHome: () => void;
 	onSelect: (id: string) => void;
+	onSelectSession: (id: string) => void;
 	onAdd: () => void;
 }) {
 	const ready = daemon.phase === "ready";
@@ -68,6 +78,31 @@ export function Sidebar({
 										<span className="truncate">{project.name}</span>
 										{project.folderMissing ? <span className="sr-only">(folder missing)</span> : null}
 									</button>
+									{project.id === expandedId && sessions.length > 0 ? (
+										<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
+											{sessions.map((s) => {
+												const current = s.id === selectedSessionId;
+												return (
+													<li key={s.id}>
+														<button
+															type="button"
+															aria-current={current ? "page" : undefined}
+															title={`${sessionTitle(s)} (${s.displayStatus})`}
+															onClick={() => onSelectSession(s.id)}
+															className={cn(
+																"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-6 text-left text-label text-muted-foreground outline-none",
+																"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+																current && "bg-interactive-active text-foreground hover:bg-interactive-active",
+															)}
+														>
+															<SessionGlyph session={s} />
+															<span className="truncate">{sessionTitle(s)}</span>
+														</button>
+													</li>
+												);
+											})}
+										</ul>
+									) : null}
 								</li>
 							);
 						})}

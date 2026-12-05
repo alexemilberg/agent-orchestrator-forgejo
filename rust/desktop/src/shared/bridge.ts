@@ -66,6 +66,95 @@ export interface Project {
 	agent: string;
 }
 
+
+/** `ControllersSessionView`, the fields the slim app reads. */
+export interface SessionView {
+	id: string;
+	projectId: string;
+	displayName: string;
+	mode: string;
+	harness: string;
+	/** `working`, `needs_input`, `idle`, `exited` or `terminated`. */
+	status: string;
+	displayStatus: string;
+	activity: { state: string; lastActivityAt: string };
+	isTerminated: boolean;
+	provisionState?: "provisioning" | "ready" | "failed";
+	provisionError?: string;
+	lastTurnError?: string;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface ConversationTurn {
+	id: string;
+	/** `queued`, `running`, `completed`, `interrupted`, `failed` or `cancelled`. */
+	state: string;
+	requestedAt: string;
+	startedAt?: string;
+	completedAt?: string;
+	errorMessage?: string;
+	failureCode?: string;
+	anchorSequence: number;
+}
+
+export interface ConversationMessage {
+	kind: "message";
+	id: string;
+	sequence: number;
+	revision: number;
+	role: "user" | "assistant";
+	origin: string;
+	text: string;
+	streaming: boolean;
+	createdAt: string;
+	turnId?: string;
+	clientMessageId?: string;
+}
+
+export interface ApprovalOption {
+	id: string;
+	name: string;
+	/** `allow_once`, `allow_always`, `reject_once` or `reject_always`. */
+	kind: string;
+}
+
+export interface ConversationActivity {
+	kind: "activity";
+	id: string;
+	sequence: number;
+	revision: number;
+	/** `command`, `file_change`, `reasoning`, `plan`, `approval`, `mcp_tool`, ... */
+	activityKind: string;
+	/** `running`, `completed`, `failed`, `cancelled`, `pending` or `resolved`. */
+	status: string;
+	summary: string;
+	createdAt: string;
+	turnId?: string;
+	requestId?: string;
+	detail?: {
+		text?: string;
+		options?: ApprovalOption[];
+		decision?: string;
+		entries?: { content: string; status: string; priority: string }[];
+		locations?: string[];
+		[key: string]: unknown;
+	};
+}
+
+/** `ConversationSnapshotResponse`, the fields the slim app reads. */
+export interface ConversationSnapshot {
+	conversationId: string;
+	sessionId: string;
+	/** `connecting`, `ready`, `busy` or `stopped`. */
+	controller: string;
+	title: string;
+	latestSequence: number;
+	turns: ConversationTurn[];
+	messages: ConversationMessage[];
+	activities: ConversationActivity[];
+}
+
 export interface AorsBridge {
 	getDaemonState(): Promise<DaemonState>;
 	/** Returns an unsubscribe function. */

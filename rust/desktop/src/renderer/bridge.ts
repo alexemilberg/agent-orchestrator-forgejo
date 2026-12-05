@@ -1,4 +1,5 @@
 import type { AorsBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project } from "../shared/bridge";
+import { createPreviewChats } from "./preview-chats";
 
 /**
  * The main-process bridge. In development the renderer can also be opened in
@@ -40,11 +41,12 @@ function previewBridge(): AorsBridge {
 	let seq = 0;
 	let picks = 0;
 	const listeners = new Set<(e: ChangeEvent) => void>();
-	const emit = (type: string, projectId: string) => {
-		const event: ChangeEvent = { seq: ++seq, projectId, type, payload: { projectId }, createdAt: new Date().toISOString() };
+	const emit = (type: string, projectId: string, sessionId?: string) => {
+		const event: ChangeEvent = { seq: ++seq, projectId, sessionId, type, payload: { projectId, sessionId }, createdAt: new Date().toISOString() };
 		setTimeout(() => listeners.forEach((l) => l(event)), 50);
 	};
 	const reply = <T,>(status: number, body: unknown): DaemonResponse<T> => ({ status, ok: status < 400, body: body as T });
+	const chats = createPreviewChats((type, projectId, sessionId) => emit(type, projectId, sessionId));
 
 	return {
 		getDaemonState: async () => state,
@@ -61,6 +63,8 @@ function previewBridge(): AorsBridge {
 		},
 		request: async <T,>(req: DaemonRequest): Promise<DaemonResponse<T>> => {
 			await new Promise((r) => setTimeout(r, 120));
+			const chat = chats.handle(req);
+			if (chat) return chat as DaemonResponse<T>;
 			const id = decodeURIComponent(req.path.split("/")[4] ?? "");
 			if (req.path === "/api/v1/daemon") {
 				return reply(200, { service: "aors", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data` });
