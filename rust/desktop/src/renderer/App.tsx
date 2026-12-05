@@ -1,188 +1,101 @@
-import { useEffect, useState } from "react";
-import { CircleAlert, CircleCheck, LoaderCircle } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import type { ApiErrorBody, DaemonState } from "../shared/bridge";
+import { useEffect, useRef, useState } from "react";
 import { getBridge } from "./bridge";
+import { useDaemonState, useProjects } from "./hooks";
+import { api, describeError } from "./lib/api";
+import { HomePage } from "./components/HomePage";
+import type { Notice } from "./components/PageLayout";
+import { ProjectPage } from "./components/ProjectPage";
+import { Sidebar } from "./components/Sidebar";
 
-/** `GET /api/v1/daemon`. */
-interface DaemonDetails {
-	service: string;
-	version: string;
-	pid: number;
-	startedAt: string;
-	home: string;
-	dataDir: string;
-}
-
-function useDaemonState(): DaemonState {
-	const [state, setState] = useState<DaemonState>({ phase: "starting" });
-	useEffect(() => {
-		const bridge = getBridge();
-		let live = true;
-		const unsubscribe = bridge.onDaemonState((next) => {
-			if (live) setState(next);
-		});
-		void bridge.getDaemonState().then((initial) => {
-			if (live) setState(initial);
-		});
-		return () => {
-			live = false;
-			unsubscribe();
-		};
-	}, []);
-	return state;
-}
+/** A project page remembers which list version was current when it opened. */
+type View = { kind: "home" } | { kind: "project"; id: string; since: number };
 
 export function App() {
-	const state = useDaemonState();
+	const daemon = useDaemonState();
+	const { projects, loading, version, refresh } = useProjects(daemon);
+	const [view, setView] = useState<View>({ kind: "home" });
+	const [adding, setAdding] = useState(false);
+	const [notice, setNotice] = useState<Notice | null>(null);
+
+	const selected = view.kind === "project" ? projects.find((p) => p.id === view.id) : undefined;
+
+	// Leave a project's page once a list loaded after it opened no longer has
+	// it (removed here or elsewhere). A list from before it opened, such as the
+	// one racing a fresh add, does not count.
+	useEffect(() => {
+		if (view.kind === "project" && !loading && !selected && version > view.since) setView({ kind: "home" });
+	}, [view, loading, selected, version]);
+
+	// Read through a ref: openProject also runs after awaits, when the
+	// render-time value would be stale.
+	const versionRef = useRef(version);
+	versionRef.current = version;
+	const openProject = (id: string) => setView({ kind: "project", id, since: versionRef.current });
+
+	const navigate = (next: { kind: "home" } | { kind: "project"; id: string }) => {
+		setNotice(null);
+		if (next.kind === "home") setView(next);
+		else openProject(next.id);
+	};
+
+	const addProject = async () => {
+		const path = await getBridge().pickFolder();
+		if (!path) return;
+		setAdding(true);
+		setNotice(null);
+		const res = await api.addProject(path);
+		setAdding(false);
+		if (res.ok) {
+			await refresh();
+			openProject(res.data.project.id);
+			return;
+		}
+		const existing = res.error.details?.existingProjectId;
+		if (res.error.code === "PATH_ALREADY_REGISTERED" && typeof existing === "string") {
+			openProject(existing);
+			setNotice({ tone: "info", message: "This folder is already a project." });
+			return;
+		}
+		const { message, fix } = describeError(res.error);
+		setNotice({ tone: "error", message, fix, subject: path });
+	};
+
 	return (
 		<div className="flex h-full">
-			<Sidebar state={state} />
+			<Sidebar
+				daemon={daemon}
+				projects={projects}
+				loading={loading}
+				selectedId={selected?.id ?? null}
+				adding={adding}
+				onHome={() => navigate({ kind: "home" })}
+				onSelect={(id) => navigate({ kind: "project", id })}
+				onAdd={addProject}
+			/>
 			<main className="flex min-w-0 flex-1 flex-col">
-				<header className="flex h-9 shrink-0 items-center border-b border-border px-4 text-control font-medium">Home</header>
-				<div className="flex flex-1 justify-center overflow-auto px-6 py-10">
-					<div className="w-full max-w-[640px]">
-						<DaemonPanel state={state} />
-					</div>
-				</div>
+				{selected ? (
+					<ProjectPage
+						key={selected.id}
+						summary={selected}
+						notice={notice}
+						onDismissNotice={() => setNotice(null)}
+						onRemoved={() => {
+							void refresh();
+							navigate({ kind: "home" });
+						}}
+					/>
+				) : (
+					<HomePage
+						daemon={daemon}
+						projectCount={projects.length}
+						loading={loading}
+						adding={adding}
+						notice={notice}
+						onDismissNotice={() => setNotice(null)}
+						onAdd={addProject}
+					/>
+				)}
 			</main>
 		</div>
-	);
-}
-
-function Sidebar({ state }: { state: DaemonState }) {
-	return (
-		<aside className="flex w-[240px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
-			<div data-sidebar-brand className="flex h-9 items-center gap-1.5 px-3 text-control">
-				<span className="font-semibold">Orchestrator</span>
-				<span className="text-passive">Rust preview</span>
-			</div>
-			<div className="flex-1" />
-			<div className="flex h-9 items-center gap-2 border-t border-border px-3 text-caption text-muted-foreground">
-				<StatusGlyph state={state} />
-				<span>{statusLabel(state)}</span>
-			</div>
-		</aside>
-	);
-}
-
-function statusLabel(state: DaemonState): string {
-	switch (state.phase) {
-		case "starting":
-			return "Starting daemon";
-		case "ready":
-			return "Daemon connected";
-		case "failed":
-			return "Daemon not running";
-	}
-}
-
-function StatusGlyph({ state, size = 14 }: { state: DaemonState; size?: number }) {
-	switch (state.phase) {
-		case "starting":
-			return <LoaderCircle aria-hidden size={size} className="animate-spin text-status-working motion-reduce:animate-none" />;
-		case "ready":
-			return <CircleCheck aria-hidden size={size} className="text-status-ready" />;
-		case "failed":
-			return <CircleAlert aria-hidden size={size} className="text-destructive" />;
-	}
-}
-
-function DaemonPanel({ state }: { state: DaemonState }) {
-	if (state.phase === "starting") {
-		return (
-			<section aria-live="polite" className="flex items-center gap-2">
-				<StatusGlyph state={state} size={18} />
-				<h1 className="text-heading-sm font-semibold">Starting the daemon</h1>
-			</section>
-		);
-	}
-	if (state.phase === "failed") {
-		return <FailedPanel state={state} />;
-	}
-	return <ReadyPanel state={state} />;
-}
-
-function FailedPanel({ state }: { state: Extract<DaemonState, { phase: "failed" }> }) {
-	const [restarting, setRestarting] = useState(false);
-	const retry = async () => {
-		setRestarting(true);
-		try {
-			await getBridge().restartDaemon();
-		} finally {
-			setRestarting(false);
-		}
-	};
-	return (
-		<section aria-live="polite" className="flex flex-col gap-3">
-			<div className="flex items-center gap-2">
-				<StatusGlyph state={state} size={18} />
-				<h1 className="text-heading-sm font-semibold">{state.message}</h1>
-			</div>
-			{state.detail ? (
-				<pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-card p-3 font-mono text-caption text-muted-foreground">
-					{state.detail}
-				</pre>
-			) : null}
-			<div>
-				<Button onClick={retry} disabled={restarting}>
-					{restarting ? "Starting…" : "Try again"}
-				</Button>
-			</div>
-		</section>
-	);
-}
-
-function ReadyPanel({ state }: { state: Extract<DaemonState, { phase: "ready" }> }) {
-	const [details, setDetails] = useState<DaemonDetails | null>(null);
-	const [error, setError] = useState<string | null>(null);
-
-	useEffect(() => {
-		let live = true;
-		setDetails(null);
-		setError(null);
-		void getBridge()
-			.request<DaemonDetails | ApiErrorBody>({ method: "GET", path: "/api/v1/daemon" })
-			.then((res) => {
-				if (!live) return;
-				if (res.ok && res.body && "dataDir" in res.body) {
-					setDetails(res.body);
-				} else {
-					const body = res.body as ApiErrorBody | null;
-					setError(body?.message ? `${body.message} (${body.code})` : `The daemon answered ${res.status}.`);
-				}
-			});
-		return () => {
-			live = false;
-		};
-	}, [state.pid, state.port]);
-
-	return (
-		<section className="flex flex-col gap-4">
-			<div className="flex items-center gap-2">
-				<StatusGlyph state={state} size={18} />
-				<h1 className="text-heading-sm font-semibold">Connected to the daemon</h1>
-			</div>
-			<dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-body">
-				<Row label="Version" value={state.version} />
-				<Row label="Address" value={`127.0.0.1:${state.port}`} mono />
-				<Row label="Process" value={String(state.pid)} mono />
-				<Row label="Data folder" value={details?.dataDir ?? "…"} mono />
-			</dl>
-			{error ? (
-				<p role="alert" className="text-label text-destructive">
-					{error}
-				</p>
-			) : null}
-		</section>
-	);
-}
-
-function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
-	return (
-		<>
-			<dt className="text-muted-foreground">{label}</dt>
-			<dd className={mono ? "m-0 break-all font-mono text-label tabular-nums" : "m-0"}>{value}</dd>
-		</>
 	);
 }

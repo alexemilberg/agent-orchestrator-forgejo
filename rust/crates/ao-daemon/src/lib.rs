@@ -1,12 +1,16 @@
 //! The Rust port of the Agent Orchestrator daemon.
 //!
-//! Phase 0: a loopback HTTP server with health probes, a token-guarded
-//! `/api/v1`, a run file and single-instance locking. See `rust/README.md`
+//! A loopback HTTP server with health probes, a token-guarded
+//! `/api/v1` (projects, the change stream), a run file and single-instance
+//! locking, over SQLite (`ao-store`). See `rust/README.md`
 //! for the phase plan.
 
 pub mod auth;
 pub mod envelope;
+pub mod events;
+mod git;
 pub mod paths;
+pub mod projects;
 pub mod router;
 pub mod runfile;
 pub mod server;

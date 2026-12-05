@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type AorsBridge, type DaemonRequest, type DaemonState } from "./shared/bridge";
+import { IPC, type AorsBridge, type ChangeEvent, type DaemonRequest, type DaemonState } from "./shared/bridge";
 
 const bridge: AorsBridge = {
 	getDaemonState: () => ipcRenderer.invoke(IPC.getState),
@@ -12,6 +12,14 @@ const bridge: AorsBridge = {
 	},
 	restartDaemon: () => ipcRenderer.invoke(IPC.restart),
 	request: (req: DaemonRequest) => ipcRenderer.invoke(IPC.request, req),
+	onDaemonEvent: (listener) => {
+		const handler = (_event: IpcRendererEvent, change: ChangeEvent) => listener(change);
+		ipcRenderer.on(IPC.event, handler);
+		return () => {
+			ipcRenderer.removeListener(IPC.event, handler);
+		};
+	},
+	pickFolder: () => ipcRenderer.invoke(IPC.pickFolder),
 };
 
 contextBridge.exposeInMainWorld("aors", bridge);

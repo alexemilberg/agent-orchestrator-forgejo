@@ -41,6 +41,8 @@ pub async fn serve(
 ) -> Result<()> {
     paths.create_dirs()?;
     let _lock = acquire_instance_lock(paths)?;
+    // Opened only once the lock is held: one daemon per database.
+    let store = ao_store::Store::open(&paths.data_dir.join("aors.db"))?;
 
     let token = match opts.token {
         Some(t) if t.len() >= MIN_TOKEN_LEN => t,
@@ -66,6 +68,9 @@ pub async fn serve(
     runfile::write(&paths.run_file, &info)?;
     let _run_file = RunFileGuard { paths, pid };
 
+    // Raised when shutdown begins, so long-lived streams end and the graceful
+    // shutdown is not held open by them.
+    let (stopping_tx, stopping_rx) = tokio::sync::watch::channel(false);
     let app = router::build(
         DaemonInfo {
             service: SERVICE_NAME,
@@ -76,13 +81,18 @@ pub async fn serve(
             data_dir: paths.data_dir.clone(),
         },
         Arc::from(token),
+        store,
+        router::Stopping(stopping_rx),
     );
 
     tracing::info!(port, pid, home = %paths.home.display(), "aors listening");
     on_ready(&info);
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            let _ = stopping_tx.send(true);
+        })
         .await
         .context("serve HTTP")?;
     tracing::info!("aors stopped");

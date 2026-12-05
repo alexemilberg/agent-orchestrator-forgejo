@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { IPC, type DaemonState } from "./shared/bridge";
+import { IPC, type ChangeEvent, type DaemonState } from "./shared/bridge";
 import { DaemonSupervisor } from "./main/daemon";
+import { EventStream } from "./main/event-stream";
 import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateDaemonRequest } from "./main/daemon-protocol";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -21,6 +22,13 @@ if (!app.requestSingleInstanceLock()) {
 
 let mainWindow: BrowserWindow | null = null;
 
+// Live changes from the daemon, forwarded to the window.
+const events = new EventStream({
+	onEvent: (event: ChangeEvent) => {
+		mainWindow?.webContents.send(IPC.event, event);
+	},
+});
+
 const daemon = new DaemonSupervisor({
 	home: resolveDaemonHome(process.env, os.homedir(), app.isPackaged),
 	resolveBinary: () =>
@@ -34,6 +42,9 @@ const daemon = new DaemonSupervisor({
 		}),
 	onState: (state: DaemonState) => {
 		mainWindow?.webContents.send(IPC.stateChanged, state);
+		const connection = daemon.connection();
+		if (connection) events.start(connection.port, connection.token);
+		else events.stop();
 	},
 });
 
@@ -59,6 +70,12 @@ ipcMain.handle(IPC.request, (event, raw: unknown) => {
 		return { status: 400, ok: false, body: { error: "bad_request", code: "INVALID_BRIDGE_REQUEST", message: checked.reason } };
 	}
 	return daemon.request(checked.req);
+});
+
+ipcMain.handle(IPC.pickFolder, async (event) => {
+	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
+	const result = await dialog.showOpenDialog(mainWindow, { title: "Add project", properties: ["openDirectory"] });
+	return result.canceled ? null : (result.filePaths[0] ?? null);
 });
 
 function devServerUrl(): string | undefined {
@@ -133,5 +150,6 @@ app.on("before-quit", (event) => {
 	if (quitting) return;
 	quitting = true;
 	event.preventDefault();
+	events.stop();
 	void daemon.stop().finally(() => app.quit());
 });
