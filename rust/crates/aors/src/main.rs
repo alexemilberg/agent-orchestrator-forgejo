@@ -94,7 +94,11 @@ fn serve(port: u16, exit_on_stdin_close: bool) -> Result<ExitCode> {
 
     let paths = Paths::from_env()?;
     let token = std::env::var(TOKEN_ENV).ok().filter(|t| !t.is_empty());
-    let opts = ServeOptions { port, token };
+    let opts = ServeOptions {
+        port,
+        token,
+        agents: ao_daemon::agent::AgentSettings::from_env(),
+    };
 
     runtime()?.block_on(server::serve(
         &paths,

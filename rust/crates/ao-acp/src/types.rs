@@ -1,0 +1,290 @@
+//! The parts of the ACP schema this client uses, parsed leniently: an
+//! unknown update or a missing optional field never fails a session.
+
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+/// What `initialize` told us about the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitializeResult {
+    pub protocol_version: u64,
+    /// The agent can resume a session with `session/load`.
+    pub load_session: bool,
+    pub agent_name: Option<String>,
+    pub agent_version: Option<String>,
+}
+
+/// Why a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+    Other(String),
+}
+
+impl StopReason {
+    pub fn from_wire(raw: &str) -> Self {
+        match raw {
+            "end_turn" => Self::EndTurn,
+            "max_tokens" => Self::MaxTokens,
+            "max_turn_requests" => Self::MaxTurnRequests,
+            "refusal" => Self::Refusal,
+            "cancelled" => Self::Cancelled,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
+/// Something the agent sent that is not an answer.
+#[derive(Debug)]
+pub enum Incoming {
+    Update {
+        session_id: String,
+        update: SessionUpdate,
+    },
+    PermissionRequest(PermissionRequest),
+    /// The connection ended; nothing follows.
+    Closed {
+        reason: String,
+    },
+}
+
+/// A `session/update` notification's payload.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionUpdate {
+    /// Assistant text (text content only; images and the like are skipped).
+    AgentMessageChunk {
+        text: String,
+    },
+    /// Model reasoning text.
+    AgentThoughtChunk {
+        text: String,
+    },
+    ToolCall(ToolCall),
+    ToolCallUpdate(ToolCallUpdate),
+    Plan {
+        entries: Vec<PlanEntry>,
+    },
+    /// The agent named the session.
+    SessionInfo {
+        title: Option<String>,
+    },
+    /// Any other update (`user_message_chunk`, `available_commands_update`, ...).
+    Other {
+        kind: String,
+    },
+}
+
+impl SessionUpdate {
+    pub fn from_wire(update: &Value) -> Self {
+        let kind = update["sessionUpdate"].as_str().unwrap_or("");
+        let text = || content_text(&update["content"]);
+        match kind {
+            "agent_message_chunk" => Self::AgentMessageChunk { text: text() },
+            "agent_thought_chunk" => Self::AgentThoughtChunk { text: text() },
+            "tool_call" => Self::ToolCall(ToolCall::from_wire(update)),
+            "tool_call_update" => Self::ToolCallUpdate(ToolCallUpdate::from_wire(update)),
+            "plan" => Self::Plan {
+                entries: update["entries"]
+                    .as_array()
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .map(|e| PlanEntry {
+                                content: e["content"].as_str().unwrap_or("").to_string(),
+                                status: e["status"].as_str().unwrap_or("pending").to_string(),
+                                priority: e["priority"].as_str().unwrap_or("medium").to_string(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            },
+            "session_info_update" => Self::SessionInfo {
+                title: update["title"].as_str().map(str::to_string),
+            },
+            other => Self::Other {
+                kind: other.to_string(),
+            },
+        }
+    }
+}
+
+/// The text of a content block (`{"type":"text","text":...}`); empty otherwise.
+fn content_text(content: &Value) -> String {
+    if content["type"] == "text" {
+        content["text"].as_str().unwrap_or("").to_string()
+    } else {
+        String::new()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanEntry {
+    pub content: String,
+    /// `pending`, `in_progress` or `completed`.
+    pub status: String,
+    /// `high`, `medium` or `low`.
+    pub priority: String,
+}
+
+/// A new tool call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub tool_call_id: String,
+    pub title: String,
+    /// `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode` or `other`.
+    pub kind: Option<String>,
+    /// `pending`, `in_progress`, `completed` or `failed`.
+    pub status: Option<String>,
+    /// Text from the tool call's content blocks.
+    pub text: String,
+    pub raw_input: Option<Value>,
+    /// File paths the tool touches.
+    pub locations: Vec<String>,
+}
+
+impl ToolCall {
+    pub fn from_wire(v: &Value) -> Self {
+        let update = ToolCallUpdate::from_wire(v);
+        Self {
+            tool_call_id: update.tool_call_id,
+            title: update.title.unwrap_or_default(),
+            kind: update.kind,
+            status: update.status,
+            text: update.text.unwrap_or_default(),
+            raw_input: update.raw_input,
+            locations: update.locations.unwrap_or_default(),
+        }
+    }
+}
+
+/// A change to a tool call; absent fields are unchanged.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ToolCallUpdate {
+    pub tool_call_id: String,
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub text: Option<String>,
+    pub raw_input: Option<Value>,
+    pub locations: Option<Vec<String>>,
+}
+
+impl ToolCallUpdate {
+    pub fn from_wire(v: &Value) -> Self {
+        let string = |key: &str| v[key].as_str().map(str::to_string);
+        let text = v["content"].as_array().map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|block| match block["type"].as_str() {
+                    Some("content") => Some(content_text(&block["content"])),
+                    Some("diff") => block["path"].as_str().map(|p| format!("Edited {p}")),
+                    _ => None,
+                })
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        Self {
+            tool_call_id: string("toolCallId").unwrap_or_default(),
+            title: string("title"),
+            kind: string("kind"),
+            status: string("status"),
+            text,
+            raw_input: v.get("rawInput").filter(|r| !r.is_null()).cloned(),
+            locations: v["locations"].as_array().map(|locations| {
+                locations
+                    .iter()
+                    .filter_map(|l| l["path"].as_str().map(str::to_string))
+                    .collect()
+            }),
+        }
+    }
+}
+
+/// One choice the agent offers for a permission request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
+    pub kind: String,
+}
+
+impl PermissionOption {
+    pub fn from_wire(v: &Value) -> Option<Self> {
+        Some(Self {
+            option_id: v["optionId"].as_str()?.to_string(),
+            name: v["name"].as_str().unwrap_or("").to_string(),
+            kind: v["kind"].as_str().unwrap_or("").to_string(),
+        })
+    }
+}
+
+/// The user's answer to a permission request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PermissionOutcome {
+    Selected(String),
+    /// The turn was cancelled before the user chose.
+    Cancelled,
+}
+
+impl PermissionOutcome {
+    pub(crate) fn to_wire(&self) -> Value {
+        match self {
+            Self::Selected(option_id) => {
+                json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
+            }
+            Self::Cancelled => json!({ "outcome": { "outcome": "cancelled" } }),
+        }
+    }
+}
+
+/// The agent asks before running a tool. Answer with [`PermissionRequest::respond`];
+/// dropping it answers "cancelled".
+#[derive(Debug)]
+pub struct PermissionRequest {
+    pub session_id: String,
+    pub tool_call: ToolCallUpdate,
+    pub options: Vec<PermissionOption>,
+    pub(crate) responder: oneshot::Sender<PermissionOutcome>,
+}
+
+impl PermissionRequest {
+    pub fn respond(self, outcome: PermissionOutcome) {
+        let _ = self.responder.send(outcome);
+    }
+
+    /// Splits off the responder, so the request's facts can be stored while
+    /// the answer waits for the user.
+    pub fn into_parts(self) -> (PermissionRequestFacts, PermissionResponder) {
+        (
+            PermissionRequestFacts {
+                session_id: self.session_id,
+                tool_call: self.tool_call,
+                options: self.options,
+            },
+            PermissionResponder(self.responder),
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PermissionRequestFacts {
+    pub session_id: String,
+    pub tool_call: ToolCallUpdate,
+    pub options: Vec<PermissionOption>,
+}
+
+/// Answers one permission request. Dropping it answers "cancelled".
+#[derive(Debug)]
+pub struct PermissionResponder(oneshot::Sender<PermissionOutcome>);
+
+impl PermissionResponder {
+    pub fn respond(self, outcome: PermissionOutcome) {
+        let _ = self.0.send(outcome);
+    }
+}

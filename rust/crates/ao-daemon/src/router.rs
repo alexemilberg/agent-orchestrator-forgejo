@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use ao_store::Store;
 use axum::extract::{FromRef, State};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -21,6 +21,7 @@ use crate::auth::{self, Token};
 use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
+use crate::sessions::{self, Sessions};
 
 /// Service name reported by the probes; the Go daemon reports its own.
 pub const SERVICE_NAME: &str = "aors";
@@ -63,6 +64,7 @@ struct AppState {
     info: Arc<DaemonInfo>,
     store: Store,
     projects: Arc<Projects>,
+    sessions: Arc<Sessions>,
     stopping: Stopping,
 }
 
@@ -78,16 +80,29 @@ impl FromRef<AppState> for Arc<Projects> {
     }
 }
 
+impl FromRef<AppState> for Arc<Sessions> {
+    fn from_ref(state: &AppState) -> Self {
+        state.sessions.clone()
+    }
+}
+
 impl FromRef<AppState> for Stopping {
     fn from_ref(state: &AppState) -> Self {
         state.stopping.clone()
     }
 }
 
-pub fn build(info: DaemonInfo, token: Arc<str>, store: Store, stopping: Stopping) -> Router {
+pub fn build(
+    info: DaemonInfo,
+    token: Arc<str>,
+    store: Store,
+    sessions: Arc<Sessions>,
+    stopping: Stopping,
+) -> Router {
     let state = AppState {
         info: Arc::new(info),
         projects: Arc::new(Projects::new(store.clone())),
+        sessions,
         store,
         stopping,
     };
@@ -100,7 +115,31 @@ pub fn build(info: DaemonInfo, token: Arc<str>, store: Store, stopping: Stopping
         )
         .route(
             "/projects/{id}",
-            get(projects::get_handler).delete(projects::remove_handler),
+            get(projects::get_handler).delete(sessions::remove_project_handler),
+        )
+        .route(
+            "/sessions",
+            get(sessions::list_handler).post(sessions::create_handler),
+        )
+        .route(
+            "/sessions/{id}",
+            get(sessions::get_handler).delete(sessions::delete_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation",
+            get(sessions::conversation_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/messages",
+            post(sessions::send_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/interrupt",
+            post(sessions::interrupt_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/approvals/{request_id}/resolve",
+            post(sessions::resolve_handler),
         )
         .route("/events", get(events::stream_handler))
         .fallback(|| async { ApiError::route_not_found() })
@@ -150,6 +189,7 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     fn app() -> Router {
+        let store = Store::open_in_memory().unwrap();
         let info = DaemonInfo {
             service: SERVICE_NAME,
             version: "0.0.0-test",
@@ -161,7 +201,8 @@ mod tests {
         build(
             info,
             Arc::from(TOKEN),
-            Store::open_in_memory().unwrap(),
+            store.clone(),
+            Sessions::new(store, crate::agent::AgentSettings::default()),
             Stopping::never(),
         )
     }

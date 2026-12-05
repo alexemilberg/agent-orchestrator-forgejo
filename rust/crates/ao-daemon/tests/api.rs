@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use ao_daemon::agent::AgentSettings;
 use ao_daemon::paths::Paths;
 use ao_daemon::server::{self, ServeOptions};
 use reqwest::StatusCode;
@@ -17,13 +18,28 @@ struct Daemon {
     client: reqwest::Client,
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
-    _home: tempfile::TempDir,
+    _home: Option<tempfile::TempDir>,
+}
+
+/// Chats run the scripted agent: no tokens, no login.
+fn fake_agent() -> AgentSettings {
+    AgentSettings {
+        acp_command: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        ..Default::default()
+    }
 }
 
 impl Daemon {
     async fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let paths = Paths::under(home.path().join("aors"));
+        let mut d = Self::start_in(home.path().join("aors"), fake_agent()).await;
+        d._home = Some(home);
+        d
+    }
+
+    /// A daemon on an explicit home (kept by the caller) and agent settings.
+    async fn start_in(home: PathBuf, agents: AgentSettings) -> Self {
+        let paths = Paths::under(home);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -32,6 +48,7 @@ impl Daemon {
                 ServeOptions {
                     port: 0,
                     token: Some(TOKEN.into()),
+                    agents,
                 },
                 move |info| {
                     let _ = ready_tx.send(info.port);
@@ -48,7 +65,7 @@ impl Daemon {
             client: reqwest::Client::new(),
             stop: Some(stop_tx),
             task: Some(task),
-            _home: home,
+            _home: None,
         }
     }
 
@@ -61,10 +78,10 @@ impl Daemon {
     async fn json(
         &self,
         method: reqwest::Method,
-        path: &str,
+        path: impl AsRef<str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let mut req = self.req(method, path);
+        let mut req = self.req(method, path.as_ref());
         if let Some(body) = body {
             req = req.json(&body);
         }
@@ -595,4 +612,520 @@ async fn shutdown_ends_open_event_streams() {
     })
     .await;
     assert!(ended.is_ok(), "the stream did not end");
+}
+
+// ── Chat sessions (scripted ACP agent) ─────────────────────────────────────
+
+/// A repository at `parent/name`, added as a project; returns its id.
+async fn project(d: &Daemon, parent: &Path, name: &str) -> String {
+    let dir = repo(parent, name, false);
+    let (status, body) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["project"]["id"].as_str().unwrap().to_string()
+}
+
+async fn spawn_chat(d: &Daemon, project: &str, prompt: &str) -> String {
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project, "prompt": prompt })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["session"]["id"].as_str().unwrap().to_string()
+}
+
+async fn conversation(d: &Daemon, sid: &str) -> Value {
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            &format!("/sessions/{sid}/conversation"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+async fn session(d: &Daemon, sid: &str) -> Value {
+    let (status, body) = d
+        .json(reqwest::Method::GET, &format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["session"].clone()
+}
+
+/// Polls the conversation until `done` holds (10 s at most).
+async fn wait_for(d: &Daemon, sid: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let conv = conversation(d, sid).await;
+        if done(&conv) {
+            return conv;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}: {conv:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+fn turn_states(conv: &Value) -> Vec<String> {
+    conv["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn texts(conv: &Value, role: &str) -> Vec<String> {
+    conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == role)
+        .map(|m| m["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn activities<'a>(conv: &'a Value, kind: &str) -> Vec<&'a Value> {
+    conv["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["activityKind"] == kind)
+        .collect()
+}
+
+fn all_done(conv: &Value, n: usize) -> bool {
+    let states = turn_states(conv);
+    states.len() == n && states.iter().all(|s| s != "queued" && s != "running")
+}
+
+#[tokio::test]
+async fn chat_round_trip() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "chatty").await;
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello there" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["promptBytes"], 11);
+    assert_eq!(body["systemPromptBytes"], 0);
+    let s = &body["session"];
+    let sid = s["id"].as_str().unwrap().to_string();
+    assert_eq!(sid, "chatty-1", "<session prefix>-<number>");
+    assert_eq!(s["projectId"], project_id);
+    assert_eq!(s["mode"], "chat");
+    assert_eq!(s["kind"], "worker");
+    assert_eq!(s["harness"], "claude-code");
+    assert_eq!(s["isTerminated"], false);
+    for key in [
+        "needsResume",
+        "autoReviewEnabled",
+        "outputType",
+        "createdAt",
+        "updatedAt",
+        "isPinned",
+        "prs",
+        "statusReadiness",
+        "kanbanColumn",
+        "displayStatus",
+        "lastEventAt",
+    ] {
+        assert!(s.get(key).is_some(), "session view is missing {key}");
+    }
+
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["completed"]);
+    assert_eq!(texts(&conv, "user"), ["hello there"]);
+    assert_eq!(texts(&conv, "assistant"), ["You said: hello there."]);
+    assert!(
+        conv["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["streaming"] == false && m["kind"] == "message")
+    );
+    let thinking = activities(&conv, "reasoning");
+    assert_eq!(thinking.len(), 1);
+    assert_eq!(thinking[0]["status"], "completed");
+    assert_eq!(thinking[0]["detail"]["text"], "Thinking about it");
+    let read = activities(&conv, "mcp_tool");
+    assert_eq!(read.len(), 1, "a read tool is an mcp_tool, as in Go");
+    assert_eq!(read[0]["summary"], "Read README.md");
+    assert_eq!(read[0]["status"], "completed");
+    assert!(read[0]["providerItemId"].is_string());
+    assert_eq!(conv["controller"], "ready");
+    assert_eq!(conv["conversationId"], sid);
+    let max_seq = conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(conv["activities"].as_array().unwrap())
+        .chain(conv["turns"].as_array().unwrap())
+        .map(|x| {
+            x.get("sequence")
+                .or(x.get("anchorSequence"))
+                .unwrap()
+                .as_i64()
+                .unwrap()
+        })
+        .max()
+        .unwrap();
+    assert_eq!(conv["latestSequence"], max_seq);
+
+    let s = session(&d, &sid).await;
+    assert_eq!(
+        s["displayName"], "Fake: hello there",
+        "the agent's title names the chat"
+    );
+    assert_eq!(s["status"], "idle");
+    assert_eq!(s["displayStatus"], "Idle");
+    assert_eq!(s["activity"]["state"], "idle");
+    assert_eq!(s["provisionState"], "ready");
+
+    // Follow-ups queue in order; a repeated clientMessageId is not sent twice.
+    let send = |text: &str, cid: &str| {
+        d.json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": text, "clientMessageId": cid })),
+        )
+    };
+    let (status, first) = send("second", "c-1").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    assert_eq!(first["duplicate"], false);
+    assert_eq!(first["state"], "queued");
+    let (_, again) = send("second", "c-1").await;
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["turnId"], first["turnId"]);
+    let (status, _) = send("third", "c-2").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "three turns", |c| all_done(c, 3)).await;
+    assert_eq!(turn_states(&conv), ["completed", "completed", "completed"]);
+    assert_eq!(texts(&conv, "user"), ["hello there", "second", "third"]);
+    assert_eq!(texts(&conv, "assistant")[2], "You said: third.");
+
+    // A second chat in the project gets the next number; the list is newest first.
+    let other = spawn_chat(&d, &project_id, "again").await;
+    assert_eq!(other, "chatty-2");
+    let (_, list) = d
+        .json(
+            reqwest::Method::GET,
+            &format!("/sessions?project={project_id}"),
+            None,
+        )
+        .await;
+    let ids: Vec<_> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["chatty-2", "chatty-1"]);
+
+    // The change stream announces chats the Go way.
+    let (mut stream, _) = Sse::open(&d, "?after=0", None).await;
+    let mut seen = Vec::new();
+    while seen.len() < 4 {
+        let frame = stream.next().await;
+        let data: Value = serde_json::from_str(&frame.data).unwrap();
+        if data["sessionId"] == sid {
+            seen.push(data);
+        }
+    }
+    assert_eq!(seen[0]["type"], "session_created");
+    assert_eq!(seen[0]["projectId"], project_id);
+    let update = seen
+        .iter()
+        .find(|e| e["type"] == "session_updated")
+        .unwrap();
+    assert_eq!(update["payload"]["conversationId"], sid);
+    assert!(update["payload"]["activity"].is_string());
+    assert_eq!(update["payload"]["isTerminated"], false);
+    drop(stream);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn approvals_interrupt_errors_and_ending_a_chat() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "careful").await;
+    let sid = spawn_chat(&d, &project_id, "ask permission first").await;
+    let path = |rest: &str| format!("/sessions/{sid}/conversation{rest}");
+
+    let conv = wait_for(&d, &sid, "an approval", |c| {
+        activities(c, "approval")
+            .iter()
+            .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")[0].clone();
+    assert_eq!(approval["summary"], "Edit README.md");
+    assert_eq!(
+        approval["detail"]["options"][0],
+        json!({ "id": "allow", "name": "Allow", "kind": "allow_once" })
+    );
+    let request_id = approval["requestId"].as_str().unwrap().to_string();
+    let s = session(&d, &sid).await;
+    assert_eq!(s["status"], "needs_input");
+    assert_eq!(s["displayStatus"], "Needs input");
+    assert_eq!(conv["controller"], "busy");
+
+    let resolve = |rid: &str, body: Value| {
+        d.json(
+            reqwest::Method::POST,
+            path(&format!("/approvals/{rid}/resolve")),
+            Some(body),
+        )
+    };
+    let (status, body) = resolve(&request_id, json!({})).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_DECISION_REQUIRED"))
+    );
+    let (status, body) = resolve(&request_id, json!({ "decisionId": "nope" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_DECISION_NOT_OFFERED"))
+    );
+    let (status, body) = resolve("req-unknown", json!({ "decisionId": "allow" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_REQUEST_NOT_PENDING"))
+    );
+    let (status, _) = resolve(&request_id, json!({ "decisionId": "allow" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let conv = wait_for(&d, &sid, "the approved turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["completed"]);
+    let approval = activities(&conv, "approval")[0];
+    assert_eq!(approval["status"], "resolved");
+    assert_eq!(approval["detail"]["decision"], "allow");
+    let edit = activities(&conv, "file_change");
+    assert_eq!(edit.len(), 1, "an edit tool is a file_change");
+    assert_eq!(edit[0]["status"], "completed");
+    assert_eq!(texts(&conv, "assistant"), ["Edited README.md."]);
+
+    // Interrupt a streaming turn.
+    let send = |text: &str| {
+        d.json(
+            reqwest::Method::POST,
+            path("/messages"),
+            Some(json!({ "text": text })),
+        )
+    };
+    send("go slow").await;
+    wait_for(&d, &sid, "streaming", |c| {
+        texts(c, "assistant").iter().any(|t| t.contains("tick"))
+    })
+    .await;
+    let (status, _) = d
+        .json(reqwest::Method::POST, &path("/interrupt"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let conv = wait_for(&d, &sid, "the interrupted turn", |c| all_done(c, 2)).await;
+    assert_eq!(turn_states(&conv)[1], "interrupted");
+    assert!(
+        conv["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["streaming"] == false)
+    );
+    let (status, body) = d
+        .json(reqwest::Method::POST, &path("/interrupt"), None)
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_NO_ACTIVE_TURN"))
+    );
+
+    // An agent error fails the turn and is reported on the session.
+    send("please fail").await;
+    let conv = wait_for(&d, &sid, "the failed turn", |c| all_done(c, 3)).await;
+    let failed = &conv["turns"][2];
+    assert_eq!(failed["state"], "failed");
+    assert!(
+        failed["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("failed on purpose"),
+        "{failed}"
+    );
+    assert!(
+        session(&d, &sid).await["lastTurnError"]
+            .as_str()
+            .unwrap()
+            .contains("failed on purpose")
+    );
+
+    let (status, body) = send("   ").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_MESSAGE_EMPTY"))
+    );
+
+    // Ending the chat.
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "ok": true, "sessionId": sid }));
+    let s = session(&d, &sid).await;
+    assert_eq!(s["isTerminated"], true);
+    assert_eq!(s["status"], "terminated");
+    assert_eq!(s["kanbanColumn"], "archive");
+    let (status, body) = send("hello?").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SESSION_TERMINATED"))
+    );
+    assert_eq!(conversation(&d, &sid).await["controller"], "stopped");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn crashes_start_failures_and_bad_requests() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "fragile").await;
+
+    // The agent dies mid-turn.
+    let sid = spawn_chat(&d, &project_id, "now exit").await;
+    let conv = wait_for(&d, &sid, "the crashed turn", |c| all_done(c, 1)).await;
+    assert_eq!(conv["turns"][0]["state"], "failed");
+    assert_eq!(conv["turns"][0]["failureCode"], "AGENT_EXITED");
+    assert_eq!(session(&d, &sid).await["status"], "exited");
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            &format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": "still there?" })),
+        )
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_DRIVER_UNAVAILABLE"))
+    );
+
+    // Spawn validation.
+    let spawn = |body: Value| d.json(reqwest::Method::POST, "/sessions", Some(body));
+    let (status, body) = spawn(json!({})).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("PROJECT_ID_REQUIRED"))
+    );
+    let (status, body) = spawn(json!({ "projectId": "nope" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("PROJECT_NOT_FOUND"))
+    );
+    let (status, body) = spawn(json!({ "projectId": project_id, "harness": "codex" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("UNKNOWN_HARNESS"))
+    );
+    let (status, body) = spawn(json!({ "projectId": project_id, "mode": "tui" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("MODE_NOT_SUPPORTED"))
+    );
+    let (status, body) = d.json(reqwest::Method::GET, "/sessions/nope", None).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("SESSION_NOT_FOUND"))
+    );
+
+    // A named chat keeps its name over the agent's suggestion.
+    let (_, body) =
+        spawn(json!({ "projectId": project_id, "prompt": "name me", "displayName": "My chat" }))
+            .await;
+    let named = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(&d, &named, "the named chat", |c| all_done(c, 1)).await;
+    assert_eq!(session(&d, &named).await["displayName"], "My chat");
+
+    // Removing the project ends its chats.
+    let idle = spawn_chat(&d, &project_id, "hi").await;
+    wait_for(&d, &idle, "the idle chat", |c| all_done(c, 1)).await;
+    let (status, _) = d
+        .json(
+            reqwest::Method::DELETE,
+            &format!("/projects/{project_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session(&d, &idle).await["isTerminated"], true);
+    d.stop().await;
+
+    // An agent that cannot start: the chat says why, and its first turn fails.
+    let home = tempfile::tempdir().unwrap();
+    let broken = AgentSettings {
+        acp_command: Some(work.path().join("no-such-agent")),
+        ..Default::default()
+    };
+    let d = Daemon::start_in(home.path().join("aors"), broken).await;
+    let project_id = project(&d, work.path(), "unlucky").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    let conv = wait_for(&d, &sid, "the failed start", |c| all_done(c, 1)).await;
+    assert_eq!(conv["turns"][0]["failureCode"], "AGENT_START_FAILED");
+    let s = session(&d, &sid).await;
+    assert_eq!(s["provisionState"], "failed");
+    assert!(
+        s["provisionError"]
+            .as_str()
+            .unwrap()
+            .contains("Could not start"),
+        "{s}"
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_restart_closes_out_running_chats() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), fake_agent()).await;
+    let project_id = project(&d, work.path(), "restarty").await;
+    let sid = spawn_chat(&d, &project_id, "stay slow").await;
+    wait_for(&d, &sid, "streaming", |c| {
+        texts(c, "assistant").iter().any(|t| t.contains("tick"))
+    })
+    .await;
+    d.stop().await;
+
+    let d = Daemon::start_in(home.path().join("aors"), fake_agent()).await;
+    let conv = conversation(&d, &sid).await;
+    assert_eq!(turn_states(&conv), ["interrupted"]);
+    assert_eq!(conv["turns"][0]["failureCode"], "DAEMON_RESTARTED");
+    assert_eq!(conv["controller"], "stopped");
+    assert_eq!(session(&d, &sid).await["status"], "exited");
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            &format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": "are you back?" })),
+        )
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_DRIVER_UNAVAILABLE"))
+    );
+    // A new chat works as usual.
+    let fresh = spawn_chat(&d, &project_id, "hello").await;
+    assert_eq!(fresh, "restarty-2");
+    wait_for(&d, &fresh, "the new chat", |c| all_done(c, 1)).await;
+    d.stop().await;
 }
