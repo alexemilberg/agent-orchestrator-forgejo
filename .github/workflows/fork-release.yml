@@ -43,6 +43,8 @@ on:
     paths:
       - ".github/workflows/fork-release.yml"
       - "frontend/src/main/fork-build.ts"
+      - "frontend/src/main/fork-state.ts"
+      - "frontend/forge.config.ts"
       - "frontend/scripts/feed.mjs"
       - "frontend/scripts/blockmap.mjs"
 
@@ -223,6 +225,13 @@ jobs:
             echo "::error::app-update.yml bakes $owner/$repo, expected $GITHUB_REPOSITORY" >&2
             exit 1
           fi
+          # forge.config.ts gives fork builds their own identity (app id,
+          # name, install folder, updater cache) so they install next to
+          # upstream's app; its updater cache name shows it saw AO_FORK_BUILD.
+          if ! grep -qx "updaterCacheDirName: agent-orchestrator-forgejo-updater" app-update.yml; then
+            echo "::error::forge.config.ts built upstream's app identity, not the fork's" >&2
+            exit 1
+          fi
       - name: Collect installers
         shell: bash
         env:
@@ -243,9 +252,8 @@ jobs:
               take '*Setup*.exe' '-maxdepth 1' exe
               ;;
             linux-x64)
+              # No deb/rpm: they would install over upstream's packages.
               take '*.AppImage' '-maxdepth 1' AppImage
-              take '*.deb' '' deb
-              take '*.rpm' '' rpm
               ;;
           esac
       - uses: actions/upload-artifact@v4
@@ -323,11 +331,13 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<'EOF'
-          Unsigned Windows and Linux builds of the Forgejo fork. Windows
+          Unsigned Windows and Linux (AppImage) builds of the Forgejo fork.
+          "Orchestrator Forgejo" installs next to Orchestrator, not over it,
+          and keeps its own data in `~/.ao/forgejo` (daemon port 3003), so
+          your Orchestrator install and its data are left alone. Windows
           SmartScreen warns on first install ("More info" → "Run anyway").
           Installed apps update themselves from this repository's latest
-          release (the `.deb` and `.rpm` packages are updated by reinstalling).
-          Check downloads against `SHA256SUMS`.
+          release. Check downloads against `SHA256SUMS`.
           EOF
           # Clients follow GitHub's "Latest" release; a pre-release is never
           # offered as an update.

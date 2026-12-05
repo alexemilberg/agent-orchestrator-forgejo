@@ -1,3 +1,5 @@
+import "./main/fork-state"; // forgejo: must stay the first import (sets the fork build's state env)
+import { FORK_APP_ID, FORK_DISPLAY_NAME, forkStateRoot, isForkBuild } from "./main/fork-build"; // forgejo:
 import { parseSharedArtifactLink } from "../../packages/shared/artifacts/shared-artifact-link";
 import { openSharedArtifact, SHARED_ARTIFACT_VIEWER_ORIGINS } from "./main/shared-artifact-window";
 import { installDevRendererFraming } from "./main/dev-frame-ancestors";
@@ -342,7 +344,7 @@ process.stderr.on("error", ignoreStdStreamError);
 
 // The name shown in window titles, the menu bar, the dock, and the About panel.
 // Packaged bundle and installer filenames are unchanged.
-const APP_DISPLAY_NAME = "Orchestrator.inc";
+const APP_DISPLAY_NAME = isForkBuild() ? FORK_DISPLAY_NAME : "Orchestrator.inc"; // forgejo:
 
 // Must run before app ready so the About panel and default-menu role labels use it.
 // Unpackaged runs get a distinct name so the dev window, dock menu, and About
@@ -360,7 +362,7 @@ if (!app.isPackaged && process.platform === "darwin") {
 // Notification.isSupported() still returns true but show() silently drops the
 // toast, so notifications never appear. No-op on macOS/Linux.
 if (process.platform === "win32") {
-	app.setAppUserModelId("dev.agent-orchestrator.desktop");
+	app.setAppUserModelId(isForkBuild() ? FORK_APP_ID : "dev.agent-orchestrator.desktop"); // forgejo: matches the fork installer's appId
 }
 
 // Escape hatch for hosts whose GPU driver stack crashes Chromium on startup
@@ -394,7 +396,7 @@ if (disableGpu === "1" || disableGpu === "true" || disableGpu === "yes" || disab
 app.setPath(
 	"userData",
 	app.isPackaged
-		? path.join(os.homedir(), ".ao", "electron")
+		? (isForkBuild() ? path.join(forkStateRoot(os.homedir()), "electron") : path.join(os.homedir(), ".ao", "electron")) // forgejo:
 		: (process.env.AO_DEV_ELECTRON_DIR ?? path.join(os.homedir(), ".ao", "dev", "electron")),
 );
 
@@ -1237,7 +1239,7 @@ async function createWindowInternal(): Promise<void> {
 		// Agent Browser creates Unix sockets below each run root. Keep this base
 		// deliberately short so the namespace/session suffix stays below macOS's
 		// 103-byte sockaddr_un limit; all AO state remains under ~/.ao.
-		dataDir: path.join(os.homedir(), ".ao", ...(app.isPackaged ? ["br"] : ["dev", "br"])),
+		dataDir: isForkBuild() ? path.join(forkStateRoot(os.homedir()), "br") : path.join(os.homedir(), ".ao", ...(app.isPackaged ? ["br"] : ["dev", "br"])), // forgejo:
 		log: (message) => console.log(`AO: ${message}`),
 	});
 	// Stale socket/dir scavenging runs in the background; run() awaits it if still in flight.

@@ -10,6 +10,7 @@ import MakerNSIS from "./makers/maker-nsis";
 import MakerDMG, { isSigningConfigured, sealDmg, verifyDmg, verifyMacArtifact } from "./makers/maker-dmg";
 import { machoHasX86_64Slice } from "./makers/macho-archs";
 import MakerAppImage from "./makers/maker-appimage";
+import { FORK_APP_ID, FORK_DISPLAY_NAME, isForkBuild } from "./src/main/fork-build"; // forgejo:
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -36,6 +37,10 @@ const DEFAULT_RELEASE_REPO = "Untrivial-ai/agent-orchestrator";
 // shortcut on Windows (#2414) or "could not find the Electron app binary" on deb.
 const EXECUTABLE_NAME = "agent-orchestrator";
 export const WINDOWS_DISPLAY_NAME = "Orchestrator.inc";
+// forgejo: fork builds (AO_FORK_BUILD=1) install next to upstream's app, not over it.
+const FORK_BUILD = isForkBuild(); // forgejo:
+const APP_ID = FORK_BUILD ? FORK_APP_ID : "dev.agent-orchestrator.desktop"; // forgejo:
+const PRODUCT_NAME = FORK_BUILD ? FORK_DISPLAY_NAME : WINDOWS_DISPLAY_NAME; // forgejo:
 const AUTH_PROTOCOL = {
 	name: "Orchestrator authentication callback",
 	schemes: ["ao-app"],
@@ -203,9 +208,9 @@ const config: ForgeConfig = {
 		executableName: EXECUTABLE_NAME,
 		// Match the Windows installer without changing the executable name.
 		win32metadata: {
-			FileDescription: WINDOWS_DISPLAY_NAME,
-			InternalName: WINDOWS_DISPLAY_NAME,
-			ProductName: WINDOWS_DISPLAY_NAME,
+			FileDescription: PRODUCT_NAME, // forgejo:
+			InternalName: PRODUCT_NAME, // forgejo:
+			ProductName: PRODUCT_NAME, // forgejo:
 		},
 		extendInfo: {
 			// macOS 26+ draws the Icon Composer icon from Resources/Assets.car;
@@ -292,7 +297,7 @@ const config: ForgeConfig = {
 				"provider: github",
 				`owner: ${owner}`,
 				`repo: ${name}`,
-				"updaterCacheDirName: agent-orchestrator-updater",
+				FORK_BUILD ? "updaterCacheDirName: agent-orchestrator-forgejo-updater" : "updaterCacheDirName: agent-orchestrator-updater", // forgejo:
 				"",
 			].join("\n");
 			writeFileSync("app-update.yml", yml);
@@ -408,10 +413,10 @@ const config: ForgeConfig = {
 		// custom install dir or proper uninstaller (issue #401).
 		new MakerNSIS(
 			{
-				appId: "dev.agent-orchestrator.desktop",
+				appId: APP_ID, // forgejo:
 				// The name shown in the installer, the updater, the shortcuts, and
 				// Windows Apps. It matches the app's display name in main.ts.
-				productName: WINDOWS_DISPLAY_NAME,
+				productName: PRODUCT_NAME, // forgejo:
 				// Match the packaged binary name so the Start menu shortcut targets
 				// the real "agent-orchestrator.exe" (not "Agent Orchestrator.exe").
 				executableName: EXECUTABLE_NAME,
@@ -443,8 +448,8 @@ const config: ForgeConfig = {
 		// prefer a system package.
 		new MakerAppImage(
 			{
-				appId: "dev.agent-orchestrator.desktop",
-				productName: "Orchestrator",
+				appId: APP_ID, // forgejo:
+				productName: FORK_BUILD ? FORK_DISPLAY_NAME : "Orchestrator", // forgejo:
 				appImage: { artifactName: "Agent Orchestrator-${version}.${ext}" },
 				icon: "assets/icon.png",
 				category: LINUX_DESKTOP_MAIN_CATEGORY,
@@ -452,6 +457,8 @@ const config: ForgeConfig = {
 			},
 			["linux"],
 		),
+		// forgejo: fork builds ship no deb/rpm: they would install the same /usr paths as upstream's packages.
+		...(FORK_BUILD ? [] : [
 		{
 			name: "@electron-forge/maker-deb",
 			config: {
@@ -481,6 +488,7 @@ const config: ForgeConfig = {
 				},
 			},
 		},
+		]), // forgejo: end of the deb/rpm makers fork builds skip
 	],
 	publishers: [
 		{
