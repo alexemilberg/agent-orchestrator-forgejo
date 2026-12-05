@@ -41,6 +41,11 @@ export class DaemonSupervisor {
 		return this.state;
 	}
 
+	/** Port and token of the ready daemon, for main-process clients only. */
+	connection(): { port: number; token: string } | null {
+		return this.state.phase === "ready" ? { port: this.state.port, token: this.token } : null;
+	}
+
 	private setState(state: DaemonState): void {
 		this.state = state;
 		this.opts.onState(state);

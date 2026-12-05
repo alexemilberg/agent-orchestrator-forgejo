@@ -8,21 +8,22 @@ with this folder.
 
 | Path | What it is |
 | --- | --- |
-| `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes |
+| `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, the change stream |
+| `crates/ao-store` | SQLite storage: versioned migrations, projects, the `change_log` and its live broadcast |
 | `crates/aors` | The `aors` binary: `serve`, `status`, `version` |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, the main app's design tokens) |
 
-Crates for storage, the domain model, ACP and chat are added in the phase that
-needs them.
+Crates for ACP and chat are added in the phase that needs them.
 
 ## Phases
 
 - [x] **0. Scaffold.** `aors serve` on loopback with health probes, a
   token-guarded `/api/v1`, a run file and single-instance locking; the desktop
   app starts and supervises the daemon and shows its status.
-- [ ] **1. Projects.** `GET/POST/DELETE /api/v1/projects`, `GET
+- [x] **1. Projects.** `GET/POST /api/v1/projects`, `GET/DELETE
   /api/v1/projects/{id}`; SQLite with a `change_log` table and the SSE stream
-  `GET /api/v1/events`; a project sidebar with add and remove.
+  `GET /api/v1/events`; a project sidebar with add (native folder picker) and
+  remove, kept current by the change stream.
 - [ ] **2. Chat with Claude Code over ACP.** Sessions run `claude-agent-acp`
   (the adapter pinned in `frontend/acp-runtime`) in the project folder;
   conversation snapshot, send, interrupt, approvals; the chat timeline and
@@ -47,6 +48,39 @@ are listed in this file.
 | --- | --- | --- |
 | `GET /healthz`, `GET /readyz` | none | `{status, service, pid, version}`, as the Go probes |
 | `GET /api/v1/daemon` | token | Rust-only: version, pid, start time, home and data folders |
+| `GET /api/v1/projects` | token | `{projects: ProjectSummary[]}`, active projects ordered by id |
+| `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`) → 201 `{project}` |
+| `GET /api/v1/projects/{id}` | token | `{status: "ok", project}` |
+| `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
+| `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-AO-Event-After` |
+
+Projects follow the Go rules: the id comes from the folder name (accents
+folded, other characters collapsed to `-`, falling back to `project`); a
+derived id that is taken moves to `id1`, `id2`, ... while an explicit
+`projectId` conflict is a 409; the folder must be the top of a Git repository
+with at least one commit; the same folder under another spelling is a
+duplicate; ids sharing their first 12 characters get distinct session
+prefixes; `folderMissing` and `defaultBranch` (`auto` unless the cached remote
+HEAD names one) are worked out when read. Error codes match too:
+`PATH_REQUIRED`, `INVALID_PATH`, `INVALID_PROJECT_ID`, `DISPLAY_NAME_TOO_LONG`,
+`NOT_A_GIT_REPO`, `PROJECT_UNBORN` (with `details.suggestedFix`),
+`PATH_ALREADY_REGISTERED` and `ID_ALREADY_REGISTERED` (with
+`details.existingProjectId` and `suggestedProjectId`), `PROJECT_NOT_FOUND`,
+`INVALID_JSON`. Not supported yet, answered with `NOT_SUPPORTED`: workspace
+projects (`asWorkspace`), clone preparation and per-project `config`.
+
+The change stream uses the Go wire format and event envelope (`seq`,
+`projectId`, `sessionId`, `type`, `payload`, `createdAt`). The Go daemon has no
+project events (its app refetches after changing a project); the Rust daemon
+emits two of its own so every window stays current:
+
+| Event `type` | Payload |
+| --- | --- |
+| `project_created` | `{projectId, name, path}`, also for an archived project added again |
+| `project_removed` | `{projectId}` |
+
+A stream ends when the daemon shuts down, so it never holds the shutdown open;
+the desktop app reconnects from its last `seq` and replays what it missed.
 
 ## Running it
 
@@ -79,8 +113,9 @@ cd rust/desktop && npm run typecheck && npm test && npm run build:renderer
 
 To look at the renderer without Electron, run `npx vite --config
 vite.renderer.config.ts` in `rust/desktop` and open it with
-`?daemon=ready`, `?daemon=starting` or `?daemon=failed`: in a plain browser
-during development it uses a fake bridge.
+`?daemon=ready`, `?daemon=starting` or `?daemon=failed` (add `&projects=0` for the
+first-run state): in a plain browser
+during development it uses a fake bridge with an in-memory daemon.
 
 ## Where state lives
 
@@ -92,7 +127,7 @@ this one on 3301).
 | --- | --- |
 | `~/.ao/rust/running.json` | `{pid, port, startedAt, version, token}`; owner-only on Unix |
 | `~/.ao/rust/aors.lock` | Single-instance lock, held by the OS while the daemon runs |
-| `~/.ao/rust/data/` | Durable data (the SQLite database from Phase 1) |
+| `~/.ao/rust/data/aors.db` | The SQLite database (WAL mode); schema version in `PRAGMA user_version`. A database from a newer `aors` is refused, not downgraded |
 | `~/.ao/rust/logs/daemon.log` | Daemon stderr, when started by the desktop app |
 | `~/.ao/rust/electron/` | The packaged desktop app's Electron profile |
 | `~/.ao/rust/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |

@@ -2,14 +2,15 @@
 //!
 //! `/healthz` and `/readyz` match the Go daemon's probes (`status`,
 //! `service`, `pid`) and need no token, so a supervisor can poll them before
-//! it has one. Everything under `/api/v1` goes through [`auth::require_token`].
-//! Later phases add the projects, sessions and conversation routes here, with
-//! the paths and JSON shapes of `backend/internal/httpd/apispec/openapi.yaml`.
+//! it has one. Everything under `/api/v1` goes through [`auth::require_token`]
+//! and uses the paths and JSON shapes of
+//! `backend/internal/httpd/apispec/openapi.yaml`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::State;
+use ao_store::Store;
+use axum::extract::{FromRef, State};
 use axum::routing::get;
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
@@ -18,6 +19,8 @@ use serde_json::{Value, json};
 
 use crate::auth::{self, Token};
 use crate::envelope::ApiError;
+use crate::events;
+use crate::projects::{self, Projects};
 
 /// Service name reported by the probes; the Go daemon reports its own.
 pub const SERVICE_NAME: &str = "aors";
@@ -34,18 +37,72 @@ pub struct DaemonInfo {
     pub data_dir: PathBuf,
 }
 
+/// Becomes `true` when the daemon starts shutting down. Long-lived responses
+/// (the event stream) end on it, so they do not hold the shutdown open.
+#[derive(Clone)]
+pub struct Stopping(pub tokio::sync::watch::Receiver<bool>);
+
+impl Stopping {
+    /// A signal that never fires, for tests.
+    #[cfg(test)]
+    pub fn never() -> Self {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        // Keep the sender alive for the life of the program.
+        std::mem::forget(tx);
+        Self(rx)
+    }
+
+    /// Resolves once shutdown has begun (or the sender is gone).
+    pub async fn wait(mut self) {
+        let _ = self.0.wait_for(|stopping| *stopping).await;
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     info: Arc<DaemonInfo>,
+    store: Store,
+    projects: Arc<Projects>,
+    stopping: Stopping,
 }
 
-pub fn build(info: DaemonInfo, token: Arc<str>) -> Router {
+impl FromRef<AppState> for Store {
+    fn from_ref(state: &AppState) -> Self {
+        state.store.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<Projects> {
+    fn from_ref(state: &AppState) -> Self {
+        state.projects.clone()
+    }
+}
+
+impl FromRef<AppState> for Stopping {
+    fn from_ref(state: &AppState) -> Self {
+        state.stopping.clone()
+    }
+}
+
+pub fn build(info: DaemonInfo, token: Arc<str>, store: Store, stopping: Stopping) -> Router {
     let state = AppState {
         info: Arc::new(info),
+        projects: Arc::new(Projects::new(store.clone())),
+        store,
+        stopping,
     };
 
     let api = Router::new()
         .route("/daemon", get(daemon_info))
+        .route(
+            "/projects",
+            get(projects::list_handler).post(projects::add_handler),
+        )
+        .route(
+            "/projects/{id}",
+            get(projects::get_handler).delete(projects::remove_handler),
+        )
+        .route("/events", get(events::stream_handler))
         .fallback(|| async { ApiError::route_not_found() })
         // `layer`, not `route_layer`: the guard must also cover the fallback,
         // so an unauthenticated caller cannot probe which routes exist.
@@ -101,7 +158,12 @@ mod tests {
             home: PathBuf::from("/tmp/aors"),
             data_dir: PathBuf::from("/tmp/aors/data"),
         };
-        build(info, Arc::from(TOKEN))
+        build(
+            info,
+            Arc::from(TOKEN),
+            Store::open_in_memory().unwrap(),
+            Stopping::never(),
+        )
     }
 
     async fn call(req: Request<Body>) -> (StatusCode, Value) {

@@ -31,6 +31,39 @@ export interface ApiErrorBody {
 	code: string;
 	message: string;
 	requestId?: string;
+	details?: Record<string, unknown>;
+}
+
+/** One change from `GET /api/v1/events` (the Go daemon's `cdc.Event`). */
+export interface ChangeEvent {
+	seq: number;
+	projectId: string;
+	sessionId?: string;
+	type: string;
+	payload: unknown;
+	createdAt: string;
+}
+
+/** `ProjectSummary` from `GET /api/v1/projects`. */
+export interface ProjectSummary {
+	id: string;
+	name: string;
+	path: string;
+	kind: string;
+	sessionPrefix: string;
+	folderMissing: boolean;
+}
+
+/** `Project` from `GET /api/v1/projects/{id}` and `POST /api/v1/projects`. */
+export interface Project {
+	id: string;
+	name: string;
+	kind: string;
+	path: string;
+	repo: string;
+	defaultBranch: string;
+	folderMissing: boolean;
+	agent: string;
 }
 
 export interface AorsBridge {
@@ -39,6 +72,10 @@ export interface AorsBridge {
 	onDaemonState(listener: (state: DaemonState) => void): () => void;
 	restartDaemon(): Promise<void>;
 	request<T = unknown>(req: DaemonRequest): Promise<DaemonResponse<T>>;
+	/** Live changes from the daemon. Returns an unsubscribe function. */
+	onDaemonEvent(listener: (event: ChangeEvent) => void): () => void;
+	/** The native folder picker; `null` when cancelled. */
+	pickFolder(): Promise<string | null>;
 }
 
 export const IPC = {
@@ -46,4 +83,6 @@ export const IPC = {
 	stateChanged: "aors:daemon:state-changed",
 	restart: "aors:daemon:restart",
 	request: "aors:daemon:request",
+	event: "aors:daemon:event",
+	pickFolder: "aors:dialog:pick-folder",
 } as const;

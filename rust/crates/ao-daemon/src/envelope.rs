@@ -60,12 +60,44 @@ impl ApiError {
     }
 
     pub fn route_not_found() -> Self {
-        Self::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "ROUTE_NOT_FOUND",
-            "no such route",
-        )
+        Self::not_found("ROUTE_NOT_FOUND", "no such route")
+    }
+
+    // The Go daemon's kinds (`httpd/envelope.httpStatus`): status and wire word.
+
+    pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", code, message)
+    }
+
+    pub fn not_found(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", code, message)
+    }
+
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", code, message)
+    }
+
+    pub fn internal(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", code, message)
+    }
+
+    /// An internal error whose cause is logged, never sent to the client.
+    pub fn internal_cause(code: &'static str, message: &str, cause: &anyhow::Error) -> Self {
+        tracing::error!(code, error = %format!("{cause:#}"), "{message}");
+        Self::internal(code, message.to_string())
+    }
+
+    /// The body of a request that is not valid JSON for the endpoint.
+    pub fn invalid_json(err: &serde_json::Error) -> Self {
+        Self::bad_request("INVALID_JSON", format!("Request body is invalid: {err}"))
+    }
+
+    /// Adds `details`, e.g. `json!({"existingProjectId": "x"})`. Non-objects are ignored.
+    pub fn with_details(mut self, details: Value) -> Self {
+        if let Value::Object(map) = details {
+            self.details = Some(map);
+        }
+        self
     }
 }
 

@@ -134,3 +134,56 @@ export class LineTail {
 		return [...this.lines, ...(this.partial ? [this.partial] : [])].slice(-this.max).join("\n");
 	}
 }
+
+export interface SseFrame {
+	id?: string;
+	event?: string;
+	data: string;
+}
+
+/**
+ * Incremental Server-Sent Events parser (the subset the daemon sends):
+ * `id`, `event` and `data` fields, `:` comments, frames ended by a blank
+ * line, LF or CRLF line endings, chunks split anywhere.
+ */
+export class SseParser {
+	private buffer = "";
+	private frame: SseFrame = { data: "" };
+	private hasData = false;
+
+	push(chunk: string): SseFrame[] {
+		this.buffer += chunk;
+		const out: SseFrame[] = [];
+		let newline: number;
+		while ((newline = this.buffer.indexOf("\n")) >= 0) {
+			let line = this.buffer.slice(0, newline);
+			this.buffer = this.buffer.slice(newline + 1);
+			if (line.endsWith("\r")) line = line.slice(0, -1);
+			if (line === "") {
+				if (this.hasData || this.frame.event !== undefined || this.frame.id !== undefined) out.push(this.frame);
+				this.frame = { data: "" };
+				this.hasData = false;
+				continue;
+			}
+			if (line.startsWith(":")) continue;
+			const colon = line.indexOf(":");
+			const field = colon < 0 ? line : line.slice(0, colon);
+			let value = colon < 0 ? "" : line.slice(colon + 1);
+			if (value.startsWith(" ")) value = value.slice(1);
+			if (field === "data") {
+				this.frame.data = this.hasData ? `${this.frame.data}\n${value}` : value;
+				this.hasData = true;
+			} else if (field === "event") {
+				this.frame.event = value;
+			} else if (field === "id") {
+				this.frame.id = value;
+			}
+		}
+		return out;
+	}
+}
+
+/** Reconnect delay: 0.5 s, doubling, capped at 5 s. */
+export function reconnectDelay(attempt: number): number {
+	return Math.min(500 * 2 ** Math.max(0, attempt), 5_000);
+}

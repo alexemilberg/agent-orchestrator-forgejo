@@ -1,6 +1,8 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	SseParser,
+	reconnectDelay,
 	LineTail,
 	isAllowedApiPath,
 	parseReadyLine,
@@ -143,5 +145,37 @@ describe("LineTail", () => {
 		const tail = new LineTail(5);
 		tail.push("\n\na\n\n");
 		expect(tail.text()).toBe("a");
+	});
+});
+
+describe("SseParser", () => {
+	it("parses frames split across chunks", () => {
+		const p = new SseParser();
+		expect(p.push("id: 1\nevent: project_cre")).toEqual([]);
+		expect(p.push('ated\ndata: {"seq":1}\n')).toEqual([]);
+		expect(p.push("\n")).toEqual([{ id: "1", event: "project_created", data: '{"seq":1}' }]);
+	});
+
+	it("handles CRLF, comments, multi-line data and back-to-back frames", () => {
+		const p = new SseParser();
+		const frames = p.push(": hello\r\nevent: heartbeat\r\ndata: {}\r\n\r\ndata: a\ndata: b\n\nid: 7\nevent: cursor\ndata: {}\n\n");
+		expect(frames).toEqual([
+			{ event: "heartbeat", data: "{}" },
+			{ data: "a\nb" },
+			{ id: "7", event: "cursor", data: "{}" },
+		]);
+	});
+
+	it("ignores blank lines between frames", () => {
+		expect(new SseParser().push("\n\n\n")).toEqual([]);
+	});
+});
+
+describe("reconnectDelay", () => {
+	it("backs off and caps", () => {
+		expect(reconnectDelay(0)).toBe(500);
+		expect(reconnectDelay(1)).toBe(1000);
+		expect(reconnectDelay(3)).toBe(4000);
+		expect(reconnectDelay(10)).toBe(5000);
 	});
 });
