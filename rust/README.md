@@ -8,12 +8,13 @@ with this folder.
 
 | Path | What it is |
 | --- | --- |
-| `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, the change stream |
-| `crates/ao-store` | SQLite storage: versioned migrations, projects, the `change_log` and its live broadcast |
+| `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, chat sessions, the change stream; plus `fake-acp-agent`, a scripted agent for tests and demos |
+| `crates/ao-acp` | An Agent Client Protocol client: JSON-RPC over an agent process's stdio |
+| `crates/ao-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
 | `crates/aors` | The `aors` binary: `serve`, `status`, `version` |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, the main app's design tokens) |
 
-Crates for ACP and chat are added in the phase that needs them.
+Crates for later phases are added when they are needed.
 
 ## Phases
 
@@ -24,10 +25,11 @@ Crates for ACP and chat are added in the phase that needs them.
   /api/v1/projects/{id}`; SQLite with a `change_log` table and the SSE stream
   `GET /api/v1/events`; a project sidebar with add (native folder picker) and
   remove, kept current by the change stream.
-- [ ] **2. Chat with Claude Code over ACP.** Sessions run `claude-agent-acp`
+- [x] **2. Chat with Claude Code over ACP.** Sessions run `claude-agent-acp`
   (the adapter pinned in `frontend/acp-runtime`) in the project folder;
-  conversation snapshot, send, interrupt, approvals; the chat timeline and
-  composer.
+  spawn, list, end, conversation snapshot, send (queued in order),
+  interrupt, approvals; the chat timeline, approval cards and composer. See
+  [Chat](#chat).
 - [ ] **3. Durability.** Sessions survive a daemon restart and resume through
   ACP `session/load`; kill and archive; process-tree cleanup.
 - [ ] **4. Worktrees.** A git worktree and branch per session.
@@ -52,7 +54,15 @@ are listed in this file.
 | `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`) → 201 `{project}` |
 | `GET /api/v1/projects/{id}` | token | `{status: "ok", project}` |
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
-| `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-AO-Event-After` |
+| `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
+| `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
+| `GET /api/v1/sessions/{id}` | token | `{session}` |
+| `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
+| `GET /api/v1/sessions/{id}/conversation` | token | `ConversationSnapshotResponse`: turns, messages, activities (the whole conversation; no paging yet) |
+| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice |
+| `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
+| `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
+|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-AO-Event-After` |
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -82,6 +92,67 @@ emits two of its own so every window stays current:
 A stream ends when the daemon shuts down, so it never holds the shutdown open;
 the desktop app reconnects from its last `seq` and replays what it missed.
 
+## Chat
+
+A chat is a session that runs Claude Code over ACP in the project's folder
+(per-session worktrees are Phase 4). The daemon starts one agent process per
+chat and keeps it while the chat is open; turns sent while one runs are queued
+and run in order.
+
+**Launching Claude Code** works like the Go `claudeacp` driver:
+
+1. `AORS_CLAUDE_ACP_COMMAND`: run this program as the ACP agent, as is.
+2. Otherwise the ACP runtime folder (`AORS_ACP_RUNTIME_DIR`, else the one
+   inside an installed Orchestrator app, e.g.
+   `%LOCALAPPDATA%\Programs\agent-orchestrator\resources\acp-runtime` on
+   Windows): its bundled Node runs
+   `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`.
+3. The adapter drives your own Claude Code (`CLAUDE_CODE_EXECUTABLE`):
+   `AORS_CLAUDE_EXECUTABLE`, else `claude` on `PATH`, else
+   `~/.local/bin/claude`. It uses your Claude login; the daemon stores none.
+
+To try the UI without spending tokens, point the daemon at the scripted agent:
+
+```bash
+cd rust && cargo build
+AORS_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix desktop
+```
+
+It answers by prompt: "permission" asks before an edit, "slow" streams until
+stopped, "fail" errors, "exit" crashes mid-turn, anything else thinks, reads a
+file and echoes the prompt.
+
+**What is stored**, in the Go shapes: one conversation per chat (its id is the
+session id) with turns, messages and activities that share one `sequence`;
+in-place changes (streamed text, a tool finishing) bump `revision`. ACP updates
+map as the Go driver maps them: assistant text becomes a streaming message;
+thoughts a `reasoning` activity; tool calls an activity by tool kind
+(`execute` → `command`, `edit`/`delete`/`move` → `file_change`, `think` →
+`reasoning`, everything else `mcp_tool`); plans one `plan` activity per turn;
+`session_info_update` names the chat unless you named it;
+`session/request_permission` a pending `approval` activity with the agent's
+options, answered through the resolve endpoint.
+
+**Events** are the Go ones: `session_created` (`{id, sessionId, projectId}`)
+and `session_updated` (`{id, sessionId, conversationId, activity,
+isTerminated}`) for every change to a chat or its conversation. Streamed text
+is written as it arrives but announced at most every 100 ms; an open chat
+refetches its snapshot on each event (coalesced to one request at a time).
+
+Error codes as in Go: `PROJECT_ID_REQUIRED`, `PROJECT_NOT_FOUND`,
+`UNKNOWN_HARNESS`, `SESSION_NOT_FOUND`, `SESSION_TERMINATED`,
+`CHAT_MESSAGE_EMPTY`, `CHAT_NO_ACTIVE_TURN`, `CHAT_DECISION_REQUIRED`,
+`CHAT_DECISION_NOT_OFFERED`, `CHAT_REQUEST_NOT_PENDING`,
+`CHAT_DRIVER_UNAVAILABLE` (the agent is not running); plus Rust-only
+`MODE_NOT_SUPPORTED` (only `chat`) and `PROJECT_FOLDER_MISSING`.
+
+**Not yet** (later phases): resuming a chat after the daemon restarts (chats
+from before a restart are shown as exited, and their open turns as stopped);
+model, effort and permission-mode pickers; attachments, steering, editing and
+branching turns; conversation paging; other agents. A crashed app can leave
+the agent's own child processes behind on Windows (Phase 3 adds job objects);
+a normal quit ends them.
+
 ## Running it
 
 Requires a stable Rust toolchain (1.89 or newer) and Node 24 or newer.
@@ -103,6 +174,10 @@ cd rust/desktop
 npm ci
 npm start
 ```
+
+The repository's root `.gitignore` ignores every `bin/` folder (Go build output),
+so Rust binaries do not live in `src/bin/`: they are explicit `[[bin]]`
+targets elsewhere (e.g. `crates/ao-daemon/fake-agent/main.rs`).
 
 Checks mirrored in CI (`.github/workflows/rust.yml`):
 
@@ -127,7 +202,7 @@ this one on 3301).
 | --- | --- |
 | `~/.ao/rust/running.json` | `{pid, port, startedAt, version, token}`; owner-only on Unix |
 | `~/.ao/rust/aors.lock` | Single-instance lock, held by the OS while the daemon runs |
-| `~/.ao/rust/data/aors.db` | The SQLite database (WAL mode); schema version in `PRAGMA user_version`. A database from a newer `aors` is refused, not downgraded |
+| `~/.ao/rust/data/aors.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `aors` is refused, not downgraded |
 | `~/.ao/rust/logs/daemon.log` | Daemon stderr, when started by the desktop app |
 | `~/.ao/rust/electron/` | The packaged desktop app's Electron profile |
 | `~/.ao/rust/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
@@ -139,6 +214,9 @@ this one on 3301).
 | `AORS_TOKEN` | random per start | Bearer token for `serve`, at least 32 characters; read from the environment so it never appears on a command line |
 | `AORS_BIN` | cargo build output | Desktop app: the `aors` binary to run |
 | `AORS_DEV_ELECTRON_DIR` | `~/.ao/rust/dev/electron` | Desktop app, development only: the Electron profile |
+| `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
+| `AORS_ACP_RUNTIME_DIR` | the installed Orchestrator app's `acp-runtime` | Where `claude-agent-acp` (and a bundled Node) live |
+| `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the adapter drives |
 | `RUST_LOG` | `info` | Daemon log filter |
 
 `AORS_HOME` deliberately does not reuse `AO_DATA_DIR`, so a shell set up for the

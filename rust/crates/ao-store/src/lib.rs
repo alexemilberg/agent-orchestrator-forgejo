@@ -7,7 +7,9 @@
 //! stream in `seq` order, which the SSE endpoint relies on to drop
 //! duplicates between replay and live delivery.
 
+pub mod conversation;
 mod migrations;
+pub mod sessions;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -124,6 +126,38 @@ impl Store {
         })
         .await
         .context("store task failed")?
+    }
+
+    /// Runs `f` in one transaction. The events it returns are recorded in the
+    /// same transaction and broadcast after the commit, in order.
+    pub async fn write<R, F>(&self, f: F) -> Result<(R, Vec<ChangeEvent>)>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> Result<(R, Vec<NewEvent>)> + Send + 'static,
+    {
+        self.with_conn(move |conn, live| {
+            let tx = conn.transaction()?;
+            let (value, events) = f(&tx)?;
+            let changes = events
+                .into_iter()
+                .map(|event| insert_event(&tx, event))
+                .collect::<Result<Vec<_>>>()?;
+            tx.commit().context("commit")?;
+            for change in &changes {
+                let _ = live.send(change.clone());
+            }
+            Ok((value, changes))
+        })
+        .await
+    }
+
+    /// Runs `f` against the connection, for reads.
+    pub async fn read<R, F>(&self, f: F) -> Result<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> Result<R> + Send + 'static,
+    {
+        self.with_conn(move |conn, _| f(conn)).await
     }
 
     /// Active projects (or archived ones), ordered by id.
@@ -251,7 +285,7 @@ impl Store {
     }
 }
 
-fn insert_event(tx: &rusqlite::Transaction<'_>, event: NewEvent) -> Result<ChangeEvent> {
+fn insert_event(tx: &Connection, event: NewEvent) -> Result<ChangeEvent> {
     // Stored with microsecond precision; truncate here too, so a live event
     // and its replayed copy are identical.
     let created_at = Utc::now().trunc_subsecs(6);
@@ -277,11 +311,11 @@ fn insert_event(tx: &rusqlite::Transaction<'_>, event: NewEvent) -> Result<Chang
     })
 }
 
-fn format_time(t: DateTime<Utc>) -> String {
+pub(crate) fn format_time(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
-fn parse_time(raw: &str) -> rusqlite::Result<DateTime<Utc>> {
+pub(crate) fn parse_time(raw: &str) -> rusqlite::Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw)
         .map(|t| t.with_timezone(&Utc))
         .map_err(|err| {

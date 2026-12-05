@@ -2,23 +2,28 @@ import { useCallback, useEffect, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import type { Project, ProjectSummary } from "../../shared/bridge";
+import type { Project, ProjectSummary, SessionView } from "../../shared/bridge";
 import { api } from "../lib/api";
 import { useDaemonEvents } from "../hooks";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
+import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code" };
 
 export function ProjectPage({
 	summary,
+	sessions,
 	notice,
 	onDismissNotice,
 	onRemoved,
+	onOpenSession,
 }: {
 	summary: ProjectSummary;
+	sessions: SessionView[];
 	notice: Notice | null;
 	onDismissNotice: () => void;
 	onRemoved: () => void;
+	onOpenSession: (id: string) => void;
 }) {
 	const [project, setProject] = useState<Project | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
@@ -79,6 +84,7 @@ export function ProjectPage({
 					</p>
 				) : null}
 			</section>
+			<ChatsSection projectId={id} sessions={sessions} disabled={folderMissing} onOpen={onOpenSession} />
 		</Page>
 	);
 }
@@ -136,5 +142,81 @@ function RemoveProjectButton({ summary, onRemoved }: { summary: ProjectSummary; 
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: string; sessions: SessionView[]; disabled: boolean; onOpen: (id: string) => void }) {
+	const [prompt, setPrompt] = useState("");
+	const [starting, setStarting] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	const start = async () => {
+		const text = prompt.trim();
+		if (!text || starting) return;
+		setStarting(true);
+		setError(null);
+		const res = await api.createSession(projectId, text);
+		setStarting(false);
+		if (res.ok) {
+			setPrompt("");
+			onOpen(res.data.session.id);
+		} else {
+			setError(res.error.message);
+		}
+	};
+
+	return (
+		<section aria-labelledby="chats-heading" className="flex flex-col gap-3">
+			<h2 id="chats-heading" className="m-0 text-subtitle font-semibold">
+				Chats
+			</h2>
+			<div className="flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+				<textarea
+					rows={2}
+					value={prompt}
+					disabled={disabled}
+					onChange={(e) => setPrompt(e.target.value)}
+					onKeyDown={(e) => {
+						if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+							e.preventDefault();
+							void start();
+						}
+					}}
+					aria-label="First message"
+					placeholder={disabled ? "The project's folder is missing." : "What should Claude Code do in this project?"}
+					className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
+				/>
+				<div className="flex items-center justify-between gap-2 pl-1.5">
+					<span className="text-caption text-passive">Runs in the project folder</span>
+					<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
+						{starting ? "Starting…" : "Start chat"}
+					</Button>
+				</div>
+			</div>
+			{error ? (
+				<p role="alert" className="m-0 text-label text-destructive">
+					{error}
+				</p>
+			) : null}
+			{sessions.length === 0 ? (
+				<p className="m-0 text-label text-muted-foreground">No chats yet.</p>
+			) : (
+				<ul className="m-0 flex list-none flex-col p-0">
+					{sessions.map((s) => (
+						<li key={s.id}>
+							<button
+								type="button"
+								onClick={() => onOpen(s.id)}
+								className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-control outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
+							>
+								<SessionGlyph session={s} />
+								<span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
+								<span className="shrink-0 text-caption text-muted-foreground">{s.displayStatus}</span>
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
+		</section>
 	);
 }

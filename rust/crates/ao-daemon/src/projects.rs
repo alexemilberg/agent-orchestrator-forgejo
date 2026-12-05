@@ -354,7 +354,7 @@ fn display_name(row: &ProjectRecord) -> String {
     }
 }
 
-fn is_dir(path: &Path) -> bool {
+pub fn is_dir(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
@@ -472,7 +472,7 @@ pub fn session_prefix(id: &str) -> String {
     }
 }
 
-fn resolve_session_prefix(row: &ProjectRecord) -> String {
+pub fn resolve_session_prefix(row: &ProjectRecord) -> String {
     let explicit = row.session_prefix.trim();
     if explicit.is_empty() {
         session_prefix(&row.id)

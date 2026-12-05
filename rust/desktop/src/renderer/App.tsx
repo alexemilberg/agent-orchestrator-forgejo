@@ -1,14 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { getBridge } from "./bridge";
-import { useDaemonState, useProjects } from "./hooks";
+import { useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
+import { ChatPage } from "./components/ChatPage";
 import { HomePage } from "./components/HomePage";
-import type { Notice } from "./components/PageLayout";
+import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
+import { LoaderCircle } from "lucide-react";
 
-/** A project page remembers which list version was current when it opened. */
-type View = { kind: "home" } | { kind: "project"; id: string; since: number };
+/**
+ * Project and chat pages remember which project-list version was current
+ * when they opened, so a list from before (such as one racing a fresh add)
+ * does not count as the project having gone.
+ */
+type View =
+	| { kind: "home" }
+	| { kind: "project"; id: string; since: number }
+	| { kind: "session"; projectId: string; id: string; since: number };
 
 export function App() {
 	const daemon = useDaemonState();
@@ -17,25 +26,27 @@ export function App() {
 	const [adding, setAdding] = useState(false);
 	const [notice, setNotice] = useState<Notice | null>(null);
 
-	const selected = view.kind === "project" ? projects.find((p) => p.id === view.id) : undefined;
+	const projectId = view.kind === "project" ? view.id : view.kind === "session" ? view.projectId : null;
+	const project = projectId ? projects.find((p) => p.id === projectId) : undefined;
+	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemon);
+	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
-	// Leave a project's page once a list loaded after it opened no longer has
-	// it (removed here or elsewhere). A list from before it opened, such as the
-	// one racing a fresh add, does not count.
+	// Leave a page once a list loaded after it opened no longer has its project
+	// (removed here or elsewhere). Chats are never deleted, only ended.
 	useEffect(() => {
-		if (view.kind === "project" && !loading && !selected && version > view.since) setView({ kind: "home" });
-	}, [view, loading, selected, version]);
+		if (view.kind !== "home" && !loading && !project && version > view.since) setView({ kind: "home" });
+	}, [view, loading, project, version]);
 
-	// Read through a ref: openProject also runs after awaits, when the
-	// render-time value would be stale.
+	// Read through a ref: these also run after awaits, when the render-time
+	// value would be stale.
 	const versionRef = useRef(version);
 	versionRef.current = version;
 	const openProject = (id: string) => setView({ kind: "project", id, since: versionRef.current });
+	const openSession = (projectId: string, id: string) => setView({ kind: "session", projectId, id, since: versionRef.current });
 
-	const navigate = (next: { kind: "home" } | { kind: "project"; id: string }) => {
+	const go = (next: () => void) => {
 		setNotice(null);
-		if (next.kind === "home") setView(next);
-		else openProject(next.id);
+		next();
 	};
 
 	const addProject = async () => {
@@ -60,42 +71,67 @@ export function App() {
 		setNotice({ tone: "error", message, fix, subject: path });
 	};
 
+	let page;
+	if (view.kind === "session" && project) {
+		page = session ? (
+			<ChatPage key={session.id} session={session} daemon={daemon} onEnded={refreshSessions} />
+		) : (
+			<Page title="Chat">
+				<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
+					<LoaderCircle aria-hidden size={14} className="animate-spin motion-reduce:animate-none" />
+					Opening the chat
+				</div>
+			</Page>
+		);
+	} else if (project) {
+		page = (
+			<ProjectPage
+				key={project.id}
+				summary={project}
+				sessions={sessions}
+				notice={notice}
+				onDismissNotice={() => setNotice(null)}
+				onRemoved={() => {
+					void refresh();
+					go(() => setView({ kind: "home" }));
+				}}
+				onOpenSession={(id) => {
+					refreshSessions();
+					go(() => openSession(project.id, id));
+				}}
+			/>
+		);
+	} else {
+		page = (
+			<HomePage
+				daemon={daemon}
+				projectCount={projects.length}
+				loading={loading}
+				adding={adding}
+				notice={notice}
+				onDismissNotice={() => setNotice(null)}
+				onAdd={addProject}
+			/>
+		);
+	}
+
 	return (
 		<div className="flex h-full">
 			<Sidebar
 				daemon={daemon}
 				projects={projects}
 				loading={loading}
-				selectedId={selected?.id ?? null}
+				selectedId={view.kind === "project" ? (project?.id ?? null) : null}
+				expandedId={project?.id ?? null}
+				sessions={sessions}
+				selectedSessionId={view.kind === "session" ? view.id : null}
 				adding={adding}
-				onHome={() => navigate({ kind: "home" })}
-				onSelect={(id) => navigate({ kind: "project", id })}
+				onHome={() => go(() => setView({ kind: "home" }))}
+				onSelect={(id) => go(() => openProject(id))}
+				onSelectSession={(id) => project && go(() => openSession(project.id, id))}
 				onAdd={addProject}
 			/>
-			<main className="flex min-w-0 flex-1 flex-col">
-				{selected ? (
-					<ProjectPage
-						key={selected.id}
-						summary={selected}
-						notice={notice}
-						onDismissNotice={() => setNotice(null)}
-						onRemoved={() => {
-							void refresh();
-							navigate({ kind: "home" });
-						}}
-					/>
-				) : (
-					<HomePage
-						daemon={daemon}
-						projectCount={projects.length}
-						loading={loading}
-						adding={adding}
-						notice={notice}
-						onDismissNotice={() => setNotice(null)}
-						onAdd={addProject}
-					/>
-				)}
-			</main>
+			<main className="flex min-w-0 flex-1 flex-col">{page}</main>
 		</div>
 	);
 }

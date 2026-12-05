@@ -1,0 +1,690 @@
+//! A session's conversation: turns, messages and activities. Use inside
+//! [`crate::Store::write`] / [`crate::Store::read`]. Every new row takes the
+//! session's next `sequence`; in-place changes bump `revision`.
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::Value;
+
+use crate::{format_time, parse_time, sessions};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnRecord {
+    pub id: String,
+    pub session_id: String,
+    pub sequence: i64,
+    /// `queued`, `running`, `completed`, `interrupted`, `failed` or `cancelled`.
+    pub state: String,
+    pub prompt: String,
+    pub requested_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub error_message: String,
+    pub failure_code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRecord {
+    pub id: String,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+    pub sequence: i64,
+    pub revision: i64,
+    /// `user` or `assistant`.
+    pub role: String,
+    /// `human`, `automation`, `daemon` or `provider`.
+    pub origin: String,
+    pub text: String,
+    pub client_message_id: String,
+    pub streaming: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivityRecord {
+    pub id: String,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+    pub sequence: i64,
+    pub revision: i64,
+    /// `command`, `file_change`, `plan`, `reasoning`, `approval`, `error`, `mcp_tool`, ...
+    pub activity_kind: String,
+    /// `running`, `completed`, `failed`, `cancelled`, `pending` or `resolved`.
+    pub status: String,
+    pub summary: String,
+    pub detail: Value,
+    pub request_id: String,
+    pub provider_item_id: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Everything in one session's conversation, each list in `sequence` order.
+#[derive(Debug, Clone, Default)]
+pub struct Conversation {
+    pub turns: Vec<TurnRecord>,
+    pub messages: Vec<MessageRecord>,
+    pub activities: Vec<ActivityRecord>,
+}
+
+// ── Turns ───────────────────────────────────────────────────────────────────
+
+/// A new queued turn with the given id and prompt.
+pub fn insert_turn(
+    conn: &Connection,
+    session_id: &str,
+    id: &str,
+    prompt: &str,
+    now: DateTime<Utc>,
+) -> Result<TurnRecord> {
+    let sequence = sessions::next_sequence(conn, session_id)?;
+    conn.execute(
+        "INSERT INTO conversation_turns (id, session_id, sequence, state, prompt, requested_at)
+         VALUES (?1, ?2, ?3, 'queued', ?4, ?5)",
+        params![id, session_id, sequence, prompt, format_time(now)],
+    )
+    .context("insert turn")?;
+    get_turn(conn, id).map(|t| t.expect("just inserted"))
+}
+
+pub fn get_turn(conn: &Connection, id: &str) -> Result<Option<TurnRecord>> {
+    conn.query_row(
+        "SELECT * FROM conversation_turns WHERE id = ?1",
+        [id],
+        turn_from_row,
+    )
+    .optional()
+    .context("get turn")
+}
+
+pub fn start_turn(conn: &Connection, id: &str, now: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "UPDATE conversation_turns SET state = 'running', started_at = ?2 WHERE id = ?1",
+        params![id, format_time(now)],
+    )
+    .context("start turn")?;
+    Ok(())
+}
+
+/// Ends a turn: `completed`, `interrupted`, `failed` or `cancelled`.
+pub fn finish_turn(
+    conn: &Connection,
+    id: &str,
+    state: &str,
+    error_message: &str,
+    failure_code: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE conversation_turns SET state = ?2, completed_at = ?3, error_message = ?4, failure_code = ?5
+         WHERE id = ?1",
+        params![id, state, format_time(now), error_message, failure_code],
+    )
+    .context("finish turn")?;
+    Ok(())
+}
+
+// ── Messages ────────────────────────────────────────────────────────────────
+
+pub struct NewMessage<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub turn_id: Option<&'a str>,
+    pub role: &'a str,
+    pub origin: &'a str,
+    pub text: &'a str,
+    pub client_message_id: &'a str,
+    pub streaming: bool,
+}
+
+pub fn insert_message(
+    conn: &Connection,
+    m: NewMessage<'_>,
+    now: DateTime<Utc>,
+) -> Result<MessageRecord> {
+    let sequence = sessions::next_sequence(conn, m.session_id)?;
+    let now = format_time(now);
+    conn.execute(
+        "INSERT INTO conversation_messages
+             (id, session_id, turn_id, sequence, role, origin, text, client_message_id, streaming, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        params![m.id, m.session_id, m.turn_id, sequence, m.role, m.origin, m.text, m.client_message_id, m.streaming, now],
+    )
+    .context("insert message")?;
+    get_message(conn, m.id).map(|r| r.expect("just inserted"))
+}
+
+pub fn get_message(conn: &Connection, id: &str) -> Result<Option<MessageRecord>> {
+    conn.query_row(
+        "SELECT * FROM conversation_messages WHERE id = ?1",
+        [id],
+        message_from_row,
+    )
+    .optional()
+    .context("get message")
+}
+
+/// Appends streamed text to a message.
+pub fn append_message_text(
+    conn: &Connection,
+    id: &str,
+    text: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE conversation_messages SET text = text || ?2, revision = revision + 1, updated_at = ?3
+         WHERE id = ?1",
+        params![id, text, format_time(now)],
+    )
+    .context("append message text")?;
+    Ok(())
+}
+
+/// Marks a turn's streaming messages complete.
+pub fn finish_streaming(conn: &Connection, turn_id: &str, now: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "UPDATE conversation_messages SET streaming = 0, revision = revision + 1, updated_at = ?2
+         WHERE turn_id = ?1 AND streaming = 1",
+        params![turn_id, format_time(now)],
+    )
+    .context("finish streaming")?;
+    Ok(())
+}
+
+/// The message a client already sent with this `clientMessageId`, if any.
+pub fn find_by_client_message_id(
+    conn: &Connection,
+    session_id: &str,
+    client_message_id: &str,
+) -> Result<Option<MessageRecord>> {
+    conn.query_row(
+        "SELECT * FROM conversation_messages WHERE session_id = ?1 AND client_message_id = ?2 AND client_message_id != ''",
+        params![session_id, client_message_id],
+        message_from_row,
+    )
+    .optional()
+    .context("find message by client id")
+}
+
+// ── Activities ──────────────────────────────────────────────────────────────
+
+pub struct NewActivity<'a> {
+    pub id: &'a str,
+    pub session_id: &'a str,
+    pub turn_id: Option<&'a str>,
+    pub activity_kind: &'a str,
+    pub status: &'a str,
+    pub summary: &'a str,
+    pub detail: &'a Value,
+    pub request_id: &'a str,
+    pub provider_item_id: &'a str,
+}
+
+pub fn insert_activity(
+    conn: &Connection,
+    a: NewActivity<'_>,
+    now: DateTime<Utc>,
+) -> Result<ActivityRecord> {
+    let sequence = sessions::next_sequence(conn, a.session_id)?;
+    let now = format_time(now);
+    conn.execute(
+        "INSERT INTO conversation_activities
+             (id, session_id, turn_id, sequence, activity_kind, status, summary, detail_json, request_id, provider_item_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+        params![
+            a.id, a.session_id, a.turn_id, sequence, a.activity_kind, a.status, a.summary,
+            a.detail.to_string(), a.request_id, a.provider_item_id, now
+        ],
+    )
+    .context("insert activity")?;
+    get_activity(conn, a.id).map(|r| r.expect("just inserted"))
+}
+
+pub fn get_activity(conn: &Connection, id: &str) -> Result<Option<ActivityRecord>> {
+    conn.query_row(
+        "SELECT * FROM conversation_activities WHERE id = ?1",
+        [id],
+        activity_from_row,
+    )
+    .optional()
+    .context("get activity")
+}
+
+/// Fields to change; `None` leaves a field as it is.
+#[derive(Debug, Clone, Default)]
+pub struct ActivityPatch {
+    pub activity_kind: Option<String>,
+    pub status: Option<String>,
+    pub summary: Option<String>,
+    pub detail: Option<Value>,
+}
+
+pub fn update_activity(
+    conn: &Connection,
+    id: &str,
+    patch: &ActivityPatch,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE conversation_activities SET
+             activity_kind = COALESCE(?2, activity_kind),
+             status        = COALESCE(?3, status),
+             summary       = COALESCE(?4, summary),
+             detail_json   = COALESCE(?5, detail_json),
+             revision      = revision + 1,
+             updated_at    = ?6
+         WHERE id = ?1",
+        params![
+            id,
+            patch.activity_kind,
+            patch.status,
+            patch.summary,
+            patch.detail.as_ref().map(Value::to_string),
+            format_time(now)
+        ],
+    )
+    .context("update activity")?;
+    Ok(())
+}
+
+/// The activity for a provider item (a tool call id) in a session.
+pub fn find_by_provider_item(
+    conn: &Connection,
+    session_id: &str,
+    provider_item_id: &str,
+) -> Result<Option<ActivityRecord>> {
+    conn.query_row(
+        "SELECT * FROM conversation_activities
+         WHERE session_id = ?1 AND provider_item_id = ?2 AND provider_item_id != '' AND activity_kind != 'approval'
+         ORDER BY sequence DESC LIMIT 1",
+        params![session_id, provider_item_id],
+        activity_from_row,
+    )
+    .optional()
+    .context("find activity by provider item")
+}
+
+/// The approval activity for a request id in a session.
+pub fn find_by_request(
+    conn: &Connection,
+    session_id: &str,
+    request_id: &str,
+) -> Result<Option<ActivityRecord>> {
+    conn.query_row(
+        "SELECT * FROM conversation_activities WHERE session_id = ?1 AND request_id = ?2 AND request_id != ''",
+        params![session_id, request_id],
+        activity_from_row,
+    )
+    .optional()
+    .context("find activity by request")
+}
+
+/// Closes a turn's still-open activities: running ones become `status`
+/// (`completed` or `cancelled`), pending approvals become `cancelled`.
+pub fn close_open_activities(
+    conn: &Connection,
+    turn_id: &str,
+    status: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let now = format_time(now);
+    conn.execute(
+        "UPDATE conversation_activities SET status = ?2, revision = revision + 1, updated_at = ?3
+         WHERE turn_id = ?1 AND status = 'running'",
+        params![turn_id, status, now],
+    )
+    .context("close running activities")?;
+    conn.execute(
+        "UPDATE conversation_activities SET status = 'cancelled', revision = revision + 1, updated_at = ?2
+         WHERE turn_id = ?1 AND status = 'pending'",
+        params![turn_id, now],
+    )
+    .context("cancel pending activities")?;
+    Ok(())
+}
+
+// ── Reading ─────────────────────────────────────────────────────────────────
+
+pub fn load(conn: &Connection, session_id: &str) -> Result<Conversation> {
+    let turns = query(
+        conn,
+        "SELECT * FROM conversation_turns WHERE session_id = ?1 ORDER BY sequence",
+        session_id,
+        turn_from_row,
+    )?;
+    let messages = query(
+        conn,
+        "SELECT * FROM conversation_messages WHERE session_id = ?1 ORDER BY sequence",
+        session_id,
+        message_from_row,
+    )?;
+    let activities = query(
+        conn,
+        "SELECT * FROM conversation_activities WHERE session_id = ?1 ORDER BY sequence",
+        session_id,
+        activity_from_row,
+    )?;
+    Ok(Conversation {
+        turns,
+        messages,
+        activities,
+    })
+}
+
+fn query<T>(
+    conn: &Connection,
+    sql: &str,
+    session_id: &str,
+    map: fn(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([session_id], map)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("load conversation")
+}
+
+fn time(row: &Row<'_>, column: &str) -> rusqlite::Result<DateTime<Utc>> {
+    parse_time(&row.get::<_, String>(column)?)
+}
+
+fn optional_time(row: &Row<'_>, column: &str) -> rusqlite::Result<Option<DateTime<Utc>>> {
+    row.get::<_, Option<String>>(column)?
+        .as_deref()
+        .map(parse_time)
+        .transpose()
+}
+
+fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<TurnRecord> {
+    Ok(TurnRecord {
+        id: row.get("id")?,
+        session_id: row.get("session_id")?,
+        sequence: row.get("sequence")?,
+        state: row.get("state")?,
+        prompt: row.get("prompt")?,
+        requested_at: time(row, "requested_at")?,
+        started_at: optional_time(row, "started_at")?,
+        completed_at: optional_time(row, "completed_at")?,
+        error_message: row.get("error_message")?,
+        failure_code: row.get("failure_code")?,
+    })
+}
+
+fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageRecord> {
+    Ok(MessageRecord {
+        id: row.get("id")?,
+        session_id: row.get("session_id")?,
+        turn_id: row.get("turn_id")?,
+        sequence: row.get("sequence")?,
+        revision: row.get("revision")?,
+        role: row.get("role")?,
+        origin: row.get("origin")?,
+        text: row.get("text")?,
+        client_message_id: row.get("client_message_id")?,
+        streaming: row.get("streaming")?,
+        created_at: time(row, "created_at")?,
+        updated_at: time(row, "updated_at")?,
+    })
+}
+
+fn activity_from_row(row: &Row<'_>) -> rusqlite::Result<ActivityRecord> {
+    let detail: String = row.get("detail_json")?;
+    Ok(ActivityRecord {
+        id: row.get("id")?,
+        session_id: row.get("session_id")?,
+        turn_id: row.get("turn_id")?,
+        sequence: row.get("sequence")?,
+        revision: row.get("revision")?,
+        activity_kind: row.get("activity_kind")?,
+        status: row.get("status")?,
+        summary: row.get("summary")?,
+        detail: serde_json::from_str(&detail).unwrap_or(Value::Null),
+        request_id: row.get("request_id")?,
+        provider_item_id: row.get("provider_item_id")?,
+        created_at: time(row, "created_at")?,
+        updated_at: time(row, "updated_at")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::{SessionPatch, SessionRecord, activity};
+    use crate::{NewEvent, Store};
+    use serde_json::json;
+
+    fn session(id: &str, project: &str, number: i64) -> SessionRecord {
+        let now = Utc::now();
+        SessionRecord {
+            id: id.into(),
+            project_id: project.into(),
+            number,
+            display_name: String::new(),
+            display_name_explicit: false,
+            harness: "claude-code".into(),
+            workspace_path: "/repo".into(),
+            activity_state: activity::STARTING.into(),
+            is_terminated: false,
+            provider_session_id: String::new(),
+            provision_error: String::new(),
+            last_turn_error: String::new(),
+            latest_sequence: 0,
+            created_at: now,
+            updated_at: now,
+            last_activity_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conversation_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let (conv, events) = store
+            .write(|c| {
+                assert_eq!(sessions::next_number(c, "p")?, 1);
+                sessions::insert(c, &session("p-1", "p", 1))?;
+                assert_eq!(sessions::next_number(c, "p")?, 2);
+                assert_eq!(sessions::next_number(c, "other")?, 1);
+                let now = Utc::now();
+                let turn = insert_turn(c, "p-1", "t1", "hello", now)?;
+                assert_eq!(turn.sequence, 1);
+                assert_eq!(turn.state, "queued");
+                insert_message(
+                    c,
+                    NewMessage {
+                        id: "m1",
+                        session_id: "p-1",
+                        turn_id: Some("t1"),
+                        role: "user",
+                        origin: "human",
+                        text: "hello",
+                        client_message_id: "c1",
+                        streaming: false,
+                    },
+                    now,
+                )?;
+                start_turn(c, "t1", now)?;
+                let reply = insert_message(
+                    c,
+                    NewMessage {
+                        id: "m2",
+                        session_id: "p-1",
+                        turn_id: Some("t1"),
+                        role: "assistant",
+                        origin: "provider",
+                        text: "Hi",
+                        client_message_id: "",
+                        streaming: true,
+                    },
+                    now,
+                )?;
+                assert_eq!(reply.revision, 1);
+                append_message_text(c, "m2", " there", now)?;
+                insert_activity(
+                    c,
+                    NewActivity {
+                        id: "a1",
+                        session_id: "p-1",
+                        turn_id: Some("t1"),
+                        activity_kind: "command",
+                        status: "running",
+                        summary: "ls",
+                        detail: &json!({}),
+                        request_id: "",
+                        provider_item_id: "tool-1",
+                    },
+                    now,
+                )?;
+                insert_activity(
+                    c,
+                    NewActivity {
+                        id: "a2",
+                        session_id: "p-1",
+                        turn_id: Some("t1"),
+                        activity_kind: "approval",
+                        status: "pending",
+                        summary: "Run ls?",
+                        detail: &json!({"options": []}),
+                        request_id: "req-1",
+                        provider_item_id: "tool-1",
+                    },
+                    now,
+                )?;
+                assert_eq!(
+                    find_by_provider_item(c, "p-1", "tool-1")?.unwrap().id,
+                    "a1",
+                    "approvals are not tool calls"
+                );
+                assert_eq!(find_by_request(c, "p-1", "req-1")?.unwrap().id, "a2");
+                assert!(find_by_client_message_id(c, "p-1", "c1")?.is_some());
+                assert!(find_by_client_message_id(c, "p-1", "")?.is_none());
+                update_activity(
+                    c,
+                    "a1",
+                    &ActivityPatch {
+                        summary: Some("ls -la".into()),
+                        ..Default::default()
+                    },
+                    now,
+                )?;
+                finish_streaming(c, "t1", now)?;
+                close_open_activities(c, "t1", "completed", now)?;
+                finish_turn(c, "t1", "completed", "", "", now)?;
+                let event = NewEvent {
+                    project_id: "p".into(),
+                    session_id: Some("p-1".into()),
+                    event_type: "session_updated",
+                    payload: json!({}),
+                };
+                Ok((load(c, "p-1")?, vec![event]))
+            })
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].session_id.as_deref(), Some("p-1"));
+
+        let seqs: Vec<i64> = conv
+            .turns
+            .iter()
+            .map(|t| t.sequence)
+            .chain(conv.messages.iter().map(|m| m.sequence))
+            .chain(conv.activities.iter().map(|a| a.sequence))
+            .collect();
+        assert_eq!(
+            seqs,
+            vec![1, 2, 3, 4, 5],
+            "one sequence across the conversation"
+        );
+        assert_eq!(conv.turns[0].state, "completed");
+        assert!(conv.turns[0].started_at.is_some() && conv.turns[0].completed_at.is_some());
+        assert_eq!(conv.messages[1].text, "Hi there");
+        assert!(!conv.messages[1].streaming);
+        assert_eq!(conv.messages[1].revision, 3);
+        assert_eq!(conv.activities[0].summary, "ls -la");
+        assert_eq!(conv.activities[0].status, "completed");
+        assert_eq!(
+            conv.activities[1].status, "cancelled",
+            "an unanswered approval is cancelled"
+        );
+        assert_eq!(conv.activities[1].detail, json!({"options": []}));
+    }
+
+    #[tokio::test]
+    async fn sessions_list_update_and_restart_close_out() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .write(|c| {
+                sessions::insert(c, &session("p-1", "p", 1))?;
+                sessions::insert(c, &session("p-2", "p", 2))?;
+                sessions::insert(c, &session("q-1", "q", 1))?;
+                let now = Utc::now();
+                insert_turn(c, "p-2", "t1", "x", now)?;
+                start_turn(c, "t1", now)?;
+                insert_message(
+                    c,
+                    NewMessage {
+                        id: "m1",
+                        session_id: "p-2",
+                        turn_id: Some("t1"),
+                        role: "assistant",
+                        origin: "provider",
+                        text: "…",
+                        client_message_id: "",
+                        streaming: true,
+                    },
+                    now,
+                )?;
+                let updated = sessions::update(
+                    c,
+                    "p-1",
+                    &SessionPatch {
+                        is_terminated: Some(true),
+                        activity_state: Some(activity::EXITED.into()),
+                        ..Default::default()
+                    },
+                    now,
+                )?
+                .unwrap();
+                assert!(updated.is_terminated);
+                sessions::update(
+                    c,
+                    "p-2",
+                    &SessionPatch {
+                        activity_state: Some(activity::ACTIVE.into()),
+                        display_name: Some("Fix".into()),
+                        ..Default::default()
+                    },
+                    now,
+                )?;
+                Ok(((), vec![]))
+            })
+            .await
+            .unwrap();
+
+        let (p, all) = store
+            .read(|c| Ok((sessions::list(c, Some("p"))?, sessions::list(c, None)?)))
+            .await
+            .unwrap();
+        assert_eq!(
+            p.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["p-2", "p-1"],
+            "newest first"
+        );
+        assert_eq!(all.len(), 3);
+        assert_eq!(p[0].display_name, "Fix");
+
+        let (closed, _) = store
+            .write(|c| Ok((sessions::close_out_after_restart(c, Utc::now())?, vec![])))
+            .await
+            .unwrap();
+        let mut ids: Vec<_> = closed.iter().map(|s| s.id.clone()).collect();
+        ids.sort();
+        assert_eq!(ids, ["p-2", "q-1"], "terminated sessions are left alone");
+        assert!(closed.iter().all(|s| s.activity_state == activity::EXITED));
+
+        let conv = store.read(|c| load(c, "p-2")).await.unwrap();
+        assert_eq!(conv.turns[0].state, "interrupted");
+        assert_eq!(conv.turns[0].failure_code, "DAEMON_RESTARTED");
+        assert!(!conv.messages[0].streaming);
+    }
+}

@@ -29,6 +29,8 @@ pub struct ServeOptions {
     /// spawns the daemon passes its own so it knows the token without reading
     /// the run file.
     pub token: Option<String>,
+    /// How chat sessions start their agent.
+    pub agents: crate::agent::AgentSettings,
 }
 
 /// Runs the daemon until `shutdown` resolves. `on_ready` is called once the
@@ -43,6 +45,8 @@ pub async fn serve(
     let _lock = acquire_instance_lock(paths)?;
     // Opened only once the lock is held: one daemon per database.
     let store = ao_store::Store::open(&paths.data_dir.join("aors.db"))?;
+    let sessions = crate::sessions::Sessions::new(store.clone(), opts.agents.clone());
+    sessions.recover().await?;
 
     let token = match opts.token {
         Some(t) if t.len() >= MIN_TOKEN_LEN => t,
@@ -82,6 +86,7 @@ pub async fn serve(
         },
         Arc::from(token),
         store,
+        sessions,
         router::Stopping(stopping_rx),
     );
 
@@ -304,6 +309,7 @@ mod tests {
         let opts = ServeOptions {
             port: 0,
             token: Some("short".into()),
+            ..Default::default()
         };
         let err = serve(&paths, opts, |_| {}, async {}).await.unwrap_err();
         assert!(err.to_string().contains("at least"), "{err:#}");
@@ -318,6 +324,7 @@ mod tests {
         let opts = ServeOptions {
             port: 0,
             token: Some(token.clone()),
+            ..Default::default()
         };
         let paths2 = paths.clone();
         let task = tokio::spawn(async move {

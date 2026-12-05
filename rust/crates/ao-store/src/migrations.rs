@@ -32,6 +32,81 @@ const MIGRATIONS: &[&str] = &[
         created_at  TEXT NOT NULL
     );
     "#,
+    // 2: chat sessions and their conversation (one conversation per session,
+    // its id is the session id). `sequence` orders a session's turns,
+    // messages and activities together; `revision` counts in-place changes
+    // such as streamed text.
+    r#"
+    CREATE TABLE sessions (
+        id                    TEXT PRIMARY KEY,
+        project_id            TEXT NOT NULL,
+        -- The per-project counter behind the id (<sessionPrefix>-<number>).
+        number                INTEGER NOT NULL,
+        display_name          TEXT NOT NULL DEFAULT '',
+        display_name_explicit INTEGER NOT NULL DEFAULT 0,
+        harness               TEXT NOT NULL,
+        workspace_path        TEXT NOT NULL,
+        -- starting | active | idle | waiting_input | exited
+        activity_state        TEXT NOT NULL,
+        is_terminated         INTEGER NOT NULL DEFAULT 0,
+        provider_session_id   TEXT NOT NULL DEFAULT '',
+        provision_error       TEXT NOT NULL DEFAULT '',
+        last_turn_error       TEXT NOT NULL DEFAULT '',
+        latest_sequence       INTEGER NOT NULL DEFAULT 0,
+        created_at            TEXT NOT NULL,
+        updated_at            TEXT NOT NULL,
+        last_activity_at      TEXT NOT NULL
+    );
+    CREATE INDEX sessions_by_project ON sessions (project_id, number);
+
+    CREATE TABLE conversation_turns (
+        id            TEXT PRIMARY KEY,
+        session_id    TEXT NOT NULL REFERENCES sessions (id),
+        sequence      INTEGER NOT NULL,
+        -- queued | running | completed | interrupted | failed | cancelled
+        state         TEXT NOT NULL,
+        prompt        TEXT NOT NULL,
+        requested_at  TEXT NOT NULL,
+        started_at    TEXT,
+        completed_at  TEXT,
+        error_message TEXT NOT NULL DEFAULT '',
+        failure_code  TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX conversation_turns_by_session ON conversation_turns (session_id, sequence);
+
+    CREATE TABLE conversation_messages (
+        id                TEXT PRIMARY KEY,
+        session_id        TEXT NOT NULL REFERENCES sessions (id),
+        turn_id           TEXT,
+        sequence          INTEGER NOT NULL,
+        revision          INTEGER NOT NULL DEFAULT 1,
+        role              TEXT NOT NULL,
+        origin            TEXT NOT NULL,
+        text              TEXT NOT NULL,
+        client_message_id TEXT NOT NULL DEFAULT '',
+        streaming         INTEGER NOT NULL DEFAULT 0,
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL
+    );
+    CREATE INDEX conversation_messages_by_session ON conversation_messages (session_id, sequence);
+
+    CREATE TABLE conversation_activities (
+        id               TEXT PRIMARY KEY,
+        session_id       TEXT NOT NULL REFERENCES sessions (id),
+        turn_id          TEXT,
+        sequence         INTEGER NOT NULL,
+        revision         INTEGER NOT NULL DEFAULT 1,
+        activity_kind    TEXT NOT NULL,
+        status           TEXT NOT NULL,
+        summary          TEXT NOT NULL,
+        detail_json      TEXT NOT NULL DEFAULT '{}',
+        request_id       TEXT NOT NULL DEFAULT '',
+        provider_item_id TEXT NOT NULL DEFAULT '',
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL
+    );
+    CREATE INDEX conversation_activities_by_session ON conversation_activities (session_id, sequence);
+    "#,
 ];
 
 /// The schema version this build writes.
