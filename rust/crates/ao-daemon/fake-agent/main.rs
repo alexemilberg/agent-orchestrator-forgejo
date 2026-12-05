@@ -1,0 +1,208 @@
+//! A scripted ACP agent for tests and demos. It costs no tokens and needs no
+//! login. Point the daemon at it with `AORS_CLAUDE_ACP_COMMAND=<path to this
+//! binary>`. What a turn does depends on the prompt:
+//!
+//! - contains "permission": asks before an edit, then reports the outcome;
+//! - contains "slow": streams "tick" every 50 ms until cancelled (10 s max);
+//! - contains "fail": answers the prompt with a JSON-RPC error;
+//! - contains "exit": exits mid-turn, as a crashed agent would;
+//! - anything else: a thought, a file read, then streamed text echoing the prompt.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, oneshot};
+
+#[derive(Clone, Default)]
+struct Agent {
+    out: Arc<Mutex<Option<tokio::io::Stdout>>>,
+    waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    cancelled: Arc<AtomicBool>,
+    counter: Arc<AtomicU64>,
+}
+
+impl Agent {
+    async fn send(&self, message: Value) {
+        let mut line = serde_json::to_vec(&message).expect("json");
+        line.push(b'\n');
+        let mut out = self.out.lock().await;
+        let out = out.get_or_insert_with(tokio::io::stdout);
+        let _ = out.write_all(&line).await;
+        let _ = out.flush().await;
+    }
+
+    async fn answer(&self, id: &Value, result: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            .await;
+    }
+
+    async fn update(&self, session: &str, update: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }))
+            .await;
+    }
+
+    async fn text(&self, session: &str, kind: &str, text: &str) {
+        self.update(
+            session,
+            json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } }),
+        )
+        .await;
+    }
+
+    fn next(&self) -> u64 {
+        self.counter.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    async fn turn(&self, id: Value, session: String, prompt: String) {
+        self.cancelled.store(false, Ordering::SeqCst);
+        if prompt.contains("fail") {
+            self.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "The fake agent failed on purpose" } }))
+                .await;
+            return;
+        }
+        if prompt.contains("exit") {
+            self.text(&session, "agent_message_chunk", "Exiting now.")
+                .await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::process::exit(3);
+        }
+        if prompt.contains("slow") {
+            for _ in 0..200 {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    self.answer(&id, json!({ "stopReason": "cancelled" })).await;
+                    return;
+                }
+                self.text(&session, "agent_message_chunk", "tick ").await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("permission") {
+            let tool = format!("tool-{}", self.next());
+            self.update(&session, json!({ "sessionUpdate": "tool_call", "toolCallId": tool, "title": "Edit README.md", "kind": "edit", "status": "pending" }))
+                .await;
+            let request_id = format!("perm-{}", self.next());
+            let (tx, rx) = oneshot::channel();
+            self.waiting.lock().await.insert(request_id.clone(), tx);
+            self.send(json!({
+                "jsonrpc": "2.0", "id": request_id, "method": "session/request_permission",
+                "params": {
+                    "sessionId": session,
+                    "toolCall": { "toolCallId": tool, "title": "Edit README.md", "kind": "edit" },
+                    "options": [
+                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+                    ]
+                }
+            }))
+            .await;
+            let answer = rx.await.unwrap_or(Value::Null);
+            let outcome = &answer["outcome"];
+            if outcome["outcome"] == "cancelled" {
+                self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "failed" }))
+                    .await;
+                self.answer(&id, json!({ "stopReason": "cancelled" })).await;
+                return;
+            }
+            if outcome["optionId"] == "allow" {
+                self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
+                    .await;
+                self.text(&session, "agent_message_chunk", "Edited README.md.")
+                    .await;
+            } else {
+                self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "failed" }))
+                    .await;
+                self.text(&session, "agent_message_chunk", "Skipped the edit.")
+                    .await;
+            }
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+
+        self.text(&session, "agent_thought_chunk", "Thinking about it")
+            .await;
+        let tool = format!("tool-{}", self.next());
+        self.update(&session, json!({
+            "sessionUpdate": "tool_call", "toolCallId": tool, "title": "Read README.md", "kind": "read",
+            "status": "pending", "locations": [{ "path": "README.md" }]
+        }))
+        .await;
+        self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
+            .await;
+        for chunk in ["You said: ", prompt.as_str(), "."] {
+            self.text(&session, "agent_message_chunk", chunk).await;
+        }
+        let title: String = prompt
+            .split_whitespace()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.update(
+            &session,
+            json!({ "sessionUpdate": "session_info_update", "title": format!("Fake: {title}") }),
+        )
+        .await;
+        self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let agent = Agent::default();
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let id = message.get("id").cloned().filter(|v| !v.is_null());
+        match (message["method"].as_str(), id) {
+            (Some("initialize"), Some(id)) => {
+                agent
+                    .answer(&id, json!({
+                        "protocolVersion": 1,
+                        "agentCapabilities": { "loadSession": false },
+                        "agentInfo": { "name": "fake-acp-agent", "version": env!("CARGO_PKG_VERSION") }
+                    }))
+                    .await;
+            }
+            (Some("session/new"), Some(id)) => {
+                let session = format!("fake-session-{}", agent.next());
+                agent.answer(&id, json!({ "sessionId": session })).await;
+            }
+            (Some("session/prompt"), Some(id)) => {
+                let session = message["params"]["sessionId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let prompt = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let agent = agent.clone();
+                tokio::spawn(async move { agent.turn(id, session, prompt).await });
+            }
+            (Some("session/cancel"), None) => agent.cancelled.store(true, Ordering::SeqCst),
+            (Some(_), Some(id)) => {
+                agent
+                    .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }))
+                    .await;
+            }
+            // An answer to one of our requests (a permission decision).
+            (None, Some(id)) => {
+                let key = id
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| id.to_string());
+                if let Some(tx) = agent.waiting.lock().await.remove(&key) {
+                    let _ = tx.send(message.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+            _ => {}
+        }
+    }
+}

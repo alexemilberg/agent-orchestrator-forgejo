@@ -175,6 +175,10 @@ npm ci
 npm start
 ```
 
+The repository's root `.gitignore` ignores every `bin/` folder (Go build output),
+so Rust binaries do not live in `src/bin/`: they are explicit `[[bin]]`
+targets elsewhere (e.g. `crates/ao-daemon/fake-agent/main.rs`).
+
 Checks mirrored in CI (`.github/workflows/rust.yml`):
 
 ```bash

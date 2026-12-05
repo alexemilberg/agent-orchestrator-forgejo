@@ -30,3 +30,9 @@ tower.workspace = true
 
 [lints]
 workspace = true
+
+# A scripted ACP agent for the end-to-end tests and token-free demos. Not in
+# src/bin/: the repository's root .gitignore ignores every `bin/` folder.
+[[bin]]
+name = "fake-acp-agent"
+path = "fake-agent/main.rs"
