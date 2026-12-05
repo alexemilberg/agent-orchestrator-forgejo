@@ -64,7 +64,7 @@ import { useLastVerifiedConfig } from "../useLastVerifiedConfig";
 import { SessionStartupStatus } from "./SessionStartup";
 import type { TimelineStartup } from "./ChatTimeline";
 import { newestSequence, type SendAnchor } from "./timelineScroll";
-import { errorIdLabel, sessionStartupView, startupVisible } from "../session/sessionStartup";
+import { sessionStartupView, startupVisible } from "../session/sessionStartup";
 import { startSerialPoll } from "../session/serialPoll";
 import { STARTUP_POLL_MS } from "../session/startupPoll";
 import { useStartupSession } from "../session/useStartupSession";
@@ -96,6 +96,7 @@ import { useChangeSummary } from "../files/useChangeSummary";
 import { sessionLink } from "./automationMessages";
 import { readSession } from "./sessionLookup";
 import { rememberChatSkills } from "./rememberedSkills";
+import { orchestratorEmptyHeading, orchestratorIdlePlaceholder } from "./orchestratorChatCopy";
 
 type MobileChatSession = DashboardSession | OrchestratorLink;
 
@@ -233,8 +234,7 @@ export function ChatSessionScreen({ session: boardSession }: { session: MobileCh
 	const recoverable = !terminated || restorable;
 	const failedStart = "projectName" in session || session.provisionState !== "failed"
 		? undefined
-		// The error ID, when the daemon sent one, goes on its own line under the reason.
-		: [session.provisionError || "The session did not finish starting.", errorIdLabel(session.provisionErrorId)].filter(Boolean).join("\n");
+		: session.provisionError || "The session did not finish starting.";
 	const interfaceTransitionActive = mobileInterfaceTransitionIsActive(interfaceSwitch.transition);
 	// The switch has finished but the route still shows Chat until the board's
 	// next poll; the card stays up through that gap instead of showing the
@@ -994,6 +994,10 @@ export function ChatSessionScreen({ session: boardSession }: { session: MobileCh
 
 	const snapshot = conversation.snapshot;
 	const active = snapshot.turns.some((turn) => turn.state === "running" || turn.state === "queued");
+	// An orchestrator's chat speaks of the workers it starts, not as a worker's would.
+	// The store lists workers apart from orchestrators, so any session on the project is one.
+	const emptyHeading = orchestratorEmptyHeading(isOrchestrator ? { hasWorkers: sessions.some((worker) => worker.projectId === session.projectId) } : undefined);
+	const idlePlaceholder = orchestratorIdlePlaceholder(isOrchestrator, !snapshot.items.some((item) => item.kind === "message"));
 	const brokenServers = brokenMcpServers(snapshot);
 	// Once per run of the session, like the desktop: a restart starts its tool servers again.
 	const noticeKey = mcpNoticeKey(currentHostId, session.id, "createdAt" in session ? session.createdAt : undefined);
@@ -1131,6 +1135,7 @@ export function ChatSessionScreen({ session: boardSession }: { session: MobileCh
 					composerGrowth={composerFieldGrowth}
 					jumpHidden={composerOpen}
 					sendAnchor={sendAnchor}
+					emptyHeading={emptyHeading}
 				/> : null}
 				</TurnRecoveryContext.Provider>
 				</TurnArtifactsContext.Provider>
@@ -1238,6 +1243,7 @@ export function ChatSessionScreen({ session: boardSession }: { session: MobileCh
 					dockRiseOverride={chatKeyboard.dockRiseOverride}
 					openingTurnId={startupView?.openingTurnId}
 					startingAgentName={startupShown && !startupView?.failed ? startupView?.agentName : undefined}
+					idlePlaceholder={idlePlaceholder}
 				/>
 			</View>
 		</KeyboardFollower>
