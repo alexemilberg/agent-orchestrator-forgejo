@@ -156,6 +156,17 @@ downloads the desktop app from upstream (`backend/internal/cli/start.go`
 script (`backend/internal/hostupdate/hostupdate.go`). Install fork builds from
 this repository's Releases instead.
 
+## Rust port (experimental)
+
+`rust/` holds a fork-only, phase-by-phase port of the daemon to Rust and a
+slim Electron app for it (`rust/desktop`). See [`rust/README.md`](rust/README.md)
+for the phases, how to run it and where it keeps state (`~/.ao/rust`, apart
+from the Go daemon's). It touches no upstream file, so it never conflicts with
+an upstream sync. Its CI is the fork-only `.github/workflows/rust.yml`, which
+runs only when `rust/` (or the shared `frontend/src/styles/tokens.css`)
+changes; it is not part of `ci-ok`. A merge to `main` that changes only
+`rust/` still triggers a fork release of the unchanged desktop app.
+
 ## Windows test baseline
 
 On Windows, upstream `main` (`60294cf`, 2026-12-03) already fails 365

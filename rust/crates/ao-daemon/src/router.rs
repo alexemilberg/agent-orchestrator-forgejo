@@ -1,0 +1,205 @@
+//! HTTP routes.
+//!
+//! `/healthz` and `/readyz` match the Go daemon's probes (`status`,
+//! `service`, `pid`) and need no token, so a supervisor can poll them before
+//! it has one. Everything under `/api/v1` goes through [`auth::require_token`].
+//! Later phases add the projects, sessions and conversation routes here, with
+//! the paths and JSON shapes of `backend/internal/httpd/apispec/openapi.yaml`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::routing::get;
+use axum::{Json, Router, middleware};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::auth::{self, Token};
+use crate::envelope::ApiError;
+
+/// Service name reported by the probes; the Go daemon reports its own.
+pub const SERVICE_NAME: &str = "aors";
+
+/// Facts about this daemon process, fixed at start.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonInfo {
+    pub service: &'static str,
+    pub version: &'static str,
+    pub pid: u32,
+    pub started_at: DateTime<Utc>,
+    pub home: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Clone)]
+struct AppState {
+    info: Arc<DaemonInfo>,
+}
+
+pub fn build(info: DaemonInfo, token: Arc<str>) -> Router {
+    let state = AppState {
+        info: Arc::new(info),
+    };
+
+    let api = Router::new()
+        .route("/daemon", get(daemon_info))
+        .fallback(|| async { ApiError::route_not_found() })
+        // `layer`, not `route_layer`: the guard must also cover the fallback,
+        // so an unauthenticated caller cannot probe which routes exist.
+        .layer(middleware::from_fn_with_state(
+            Token(token),
+            auth::require_token,
+        ));
+
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .nest("/api/v1", api)
+        .fallback(|| async { ApiError::route_not_found() })
+        .with_state(state)
+}
+
+fn probe(status: &str, info: &DaemonInfo) -> Json<Value> {
+    Json(json!({
+        "status": status,
+        "service": info.service,
+        "pid": info.pid,
+        "version": info.version,
+    }))
+}
+
+async fn healthz(State(state): State<AppState>) -> Json<Value> {
+    probe("ok", &state.info)
+}
+
+async fn readyz(State(state): State<AppState>) -> Json<Value> {
+    probe("ready", &state.info)
+}
+
+async fn daemon_info(State(state): State<AppState>) -> Json<DaemonInfo> {
+    Json((*state.info).clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    fn app() -> Router {
+        let info = DaemonInfo {
+            service: SERVICE_NAME,
+            version: "0.0.0-test",
+            pid: 99,
+            started_at: Utc::now(),
+            home: PathBuf::from("/tmp/aors"),
+            data_dir: PathBuf::from("/tmp/aors/data"),
+        };
+        build(info, Arc::from(TOKEN))
+    }
+
+    async fn call(req: Request<Body>) -> (StatusCode, Value) {
+        let res = app().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, body)
+    }
+
+    fn get(path: &str) -> axum::http::request::Builder {
+        Request::builder().method("GET").uri(path)
+    }
+
+    #[tokio::test]
+    async fn probes_need_no_token() {
+        for (path, status) in [("/healthz", "ok"), ("/readyz", "ready")] {
+            let (code, body) = call(get(path).body(Body::empty()).unwrap()).await;
+            assert_eq!(code, StatusCode::OK, "{path}");
+            assert_eq!(body["status"], status);
+            assert_eq!(body["service"], SERVICE_NAME);
+            assert_eq!(body["pid"], 99);
+        }
+    }
+
+    #[tokio::test]
+    async fn api_requires_token() {
+        let (code, body) = call(get("/api/v1/daemon").body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"], "unauthorized");
+        assert_eq!(body["code"], "UNAUTHORIZED");
+        assert!(body["requestId"].as_str().is_some_and(|id| !id.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn api_rejects_wrong_token() {
+        let req = get("/api/v1/daemon")
+            .header(header::AUTHORIZATION, "Bearer nope")
+            .body(Body::empty())
+            .unwrap();
+        let (code, _) = call(req).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn api_rejects_browser_origin_even_with_token() {
+        let req = get("/api/v1/daemon")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        let (code, body) = call(req).await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "ORIGIN_NOT_ALLOWED");
+    }
+
+    #[tokio::test]
+    async fn daemon_info_with_token() {
+        let req = get("/api/v1/daemon")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let (code, body) = call(req).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(body["service"], SERVICE_NAME);
+        assert_eq!(body["version"], "0.0.0-test");
+        assert!(body["startedAt"].is_string());
+        assert!(body["dataDir"].is_string());
+    }
+
+    #[tokio::test]
+    async fn unknown_api_route_is_unauthorized_without_token() {
+        // The fallback sits behind the guard, so route names do not leak.
+        let (code, _) = call(get("/api/v1/nope").body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn unknown_api_route_is_404_envelope_with_token() {
+        let req = get("/api/v1/nope")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let (code, body) = call(req).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], "ROUTE_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn unknown_top_level_route_is_404() {
+        let (code, body) = call(get("/nope").body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "not_found");
+    }
+}
