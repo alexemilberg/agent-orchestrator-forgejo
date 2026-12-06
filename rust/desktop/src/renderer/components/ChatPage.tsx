@@ -171,7 +171,7 @@ function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
 			return item.message.role === "user" ? (
 				<div className="max-w-[85%] self-end rounded-lg bg-card px-3 py-2 text-body whitespace-pre-wrap">{item.message.text}</div>
 			) : (
-				<ChatMarkdown text={item.message.text} />
+				<ChatMarkdown text={item.message.text} streaming={item.message.streaming} />
 			);
 		case "turn-end":
 			return <TurnEnd turn={item.turn} />;
