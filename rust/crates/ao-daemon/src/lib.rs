@@ -17,6 +17,7 @@ pub mod router;
 pub mod runfile;
 pub mod server;
 pub mod sessions;
+pub mod worktree;
 
 /// This build's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

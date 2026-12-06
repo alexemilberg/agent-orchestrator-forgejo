@@ -84,6 +84,20 @@ export interface SessionView {
 	lastTurnError?: string;
 	/** Set while the agent is stopped but the conversation can be resumed (after a restart). */
 	hibernatedAt?: string;
+	/** `orchestrator/<session id>`, once the worktree's branch exists. */
+	branch?: string;
+	workspacePath?: string;
+	/**
+	 * Rust-only. `state` is `preparing`, `ready`, `removed` or `kept`.
+	 * `note` explains a preparing worktree, uncommitted changes, or a kept branch.
+	 */
+	workspace?: {
+		kind: string;
+		path?: string;
+		base?: { ref: string; sha: string };
+		state: string;
+		note?: string;
+	};
 	createdAt: string;
 	updatedAt: string;
 }
@@ -170,6 +184,8 @@ export interface AorsBridge {
 	onDaemonEvent(listener: (event: ChangeEvent) => void): () => void;
 	/** The native folder picker; `null` when cancelled. */
 	pickFolder(): Promise<string | null>;
+	/** Opens a folder in the system file manager. */
+	openPath(path: string): Promise<{ ok: boolean; message?: string }>;
 }
 
 export const IPC = {
@@ -179,4 +195,5 @@ export const IPC = {
 	request: "aors:daemon:request",
 	event: "aors:daemon:event",
 	pickFolder: "aors:dialog:pick-folder",
+	openPath: "aors:shell:open-path",
 } as const;

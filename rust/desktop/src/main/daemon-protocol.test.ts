@@ -10,6 +10,7 @@ import {
 	resolveDaemonHome,
 	resolveUserDataDir,
 	validateDaemonRequest,
+	validateOpenPath,
 	type BinaryLookup,
 } from "./daemon-protocol";
 
@@ -129,6 +130,21 @@ describe("validateDaemonRequest", () => {
 		expect(validateDaemonRequest({ method: "GET", path: "/healthz" }).ok).toBe(false);
 		expect(validateDaemonRequest(null).ok).toBe(false);
 		expect(validateDaemonRequest("GET /api/v1/x").ok).toBe(false);
+	});
+});
+
+describe("validateOpenPath", () => {
+	it("accepts an absolute path", () => {
+		const abs = path.resolve("worktrees");
+		expect(validateOpenPath(abs)).toEqual({ ok: true, path: abs });
+	});
+
+	it("rejects a relative, empty, or broken path", () => {
+		expect(validateOpenPath("worktrees").ok).toBe(false);
+		expect(validateOpenPath("").ok).toBe(false);
+		expect(validateOpenPath("  ").ok).toBe(false);
+		expect(validateOpenPath(path.resolve("a") + "\0").ok).toBe(false);
+		expect(validateOpenPath(12).ok).toBe(false);
 	});
 });
 

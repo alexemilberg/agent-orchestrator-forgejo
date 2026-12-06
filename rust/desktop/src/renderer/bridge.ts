@@ -61,6 +61,7 @@ function previewBridge(): AorsBridge {
 			// Every third pick is a folder with no commits, to show that error.
 			return picks % 3 === 0 ? "/home/me/code/empty-folder" : `/home/me/code/new-project-${picks}`;
 		},
+		openPath: async () => ({ ok: false, message: "Opening a folder needs the desktop app." }),
 		request: async <T,>(req: DaemonRequest): Promise<DaemonResponse<T>> => {
 			await new Promise((r) => setTimeout(r, 120));
 			const chat = chats.handle(req);

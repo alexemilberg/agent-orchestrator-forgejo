@@ -25,7 +25,9 @@ import { cn } from "@/lib/utils";
 import type { ConversationActivity, ConversationTurn, DaemonState, SessionView } from "../../shared/bridge";
 import { useConversation } from "../hooks";
 import { buildTimeline, type TimelineItem } from "../lib/timeline";
+import { getBridge } from "../bridge";
 import { api } from "../lib/api";
+import { worktreeOutcome } from "../lib/workspace";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
@@ -61,13 +63,19 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 	return (
 		<>
 			<header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2 pl-4">
-				<div className="flex min-w-0 items-center gap-2">
+				<div className="flex min-w-0 flex-1 items-center gap-2">
 					<SessionGlyph session={session} />
-					<span className="truncate text-control font-medium">{sessionTitle(session)}</span>
+					<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
+					{session.branch ? (
+						<span className="min-w-0 max-w-[45%] shrink-0 truncate font-mono text-caption text-muted-foreground" title={session.branch}>
+							{session.branch}
+						</span>
+					) : null}
 					<span className="shrink-0 text-caption text-muted-foreground">{session.displayStatus}</span>
 				</div>
 				{!session.isTerminated ? <EndChatButton sessionId={session.id} onEnded={onEnded} /> : null}
 			</header>
+			<WorktreeNote session={session} />
 
 			<div
 				ref={scroller}
@@ -94,6 +102,36 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 
 			<Composer sessionId={session.id} busy={busy} disabledReason={disabledReason} placeholder={placeholder} />
 		</>
+	);
+}
+
+function WorktreeNote({ session }: { session: SessionView }) {
+	const outcome = worktreeOutcome(session);
+	const [error, setError] = useState<string | null>(null);
+	if (!outcome) return null;
+	const open = async () => {
+		if (!outcome.folder) return;
+		setError(null);
+		const res = await getBridge().openPath(outcome.folder);
+		if (!res.ok) setError(res.message ?? "Could not open the folder.");
+	};
+	return (
+		<div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-4">
+			<Banner tone="info" title={outcome.message}>
+				{outcome.folder ? (
+					<div className="flex flex-col items-start gap-1.5 pl-6">
+						<Button variant="secondary" size="sm" onClick={() => void open()}>
+							Open folder
+						</Button>
+						{error ? (
+							<p role="alert" className="m-0 text-label text-destructive">
+								{error}
+							</p>
+						) : null}
+					</div>
+				) : null}
+			</Banner>
+		</div>
 	);
 }
 

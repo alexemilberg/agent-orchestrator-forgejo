@@ -202,7 +202,11 @@ mod tests {
             info,
             Arc::from(TOKEN),
             store.clone(),
-            Sessions::new(store, crate::agent::AgentSettings::default()),
+            Sessions::new(
+                store,
+                crate::agent::AgentSettings::default(),
+                PathBuf::from("/tmp/aors/data/worktrees"),
+            ),
             Stopping::never(),
         )
     }
