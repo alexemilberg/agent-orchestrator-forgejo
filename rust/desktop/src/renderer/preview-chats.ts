@@ -39,6 +39,10 @@ const REPLY = [
 	"1. The parser returns early on empty input.\n",
 	"2. Errors are wrapped with `anyhow::Context`.\n\n",
 	"```rust\nfn parse(input: &str) -> Result<Ast> {\n    if input.is_empty() {\n        return Ok(Ast::default());\n    }\n    todo!()\n}\n```\n\n",
+	"To run only the parser tests:\n\n",
+	'```bash\n# from the repo root\nexport RUST_LOG=debug\ncargo test -p parser -- --nocapture "empty"\n```\n\n',
+	"Or in PowerShell:\n\n",
+	'```powershell\n$env:RUST_LOG = "debug"\ncargo test -p parser -- --nocapture "empty"\n```\n\n',
 	"I can add a test for the empty case if you like.",
 ];
 

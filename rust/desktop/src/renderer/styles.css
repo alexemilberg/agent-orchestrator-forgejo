@@ -631,6 +631,57 @@ body {
 	padding: 0;
 	background: none;
 	color: inherit;
+	/* Go and Makefiles arrive tab-indented; 8 columns waste half this panel. */
+	tab-size: 4;
+}
+
+/*
+ * Syntax colours for highlighted code (lib/code-highlight.ts). Copied from the
+ * main app's chat/code-theme.css: highlight.js classes onto the shared terminal
+ * palette from tokens.css, which has light variants, so a theme switch
+ * repaints without re-highlighting. Scoped to code blocks in replies.
+ */
+.chat-markdown pre :is(.hljs-comment, .hljs-quote) {
+	/* Comments are content: the muted text role, not the near-invisible passive one. */
+	color: var(--color-text-muted);
+	font-style: italic;
+}
+
+.chat-markdown pre :is(.hljs-keyword, .hljs-literal, .hljs-doctag, .hljs-section, .hljs-name, .hljs-tag, .hljs-selector-tag) {
+	color: var(--color-term-magenta);
+}
+
+.chat-markdown pre :is(.hljs-string, .hljs-regexp, .hljs-char.escape_, .hljs-addition, .hljs-template-tag) {
+	color: var(--color-term-green);
+}
+
+.chat-markdown pre :is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link) {
+	color: var(--color-term-yellow);
+}
+
+.chat-markdown pre :is(.hljs-title, .hljs-title.function_, .hljs-function .hljs-title) {
+	color: var(--color-term-blue);
+}
+
+.chat-markdown pre :is(.hljs-type, .hljs-title.class_, .hljs-class .hljs-title, .hljs-built_in, .hljs-formula) {
+	color: var(--color-term-cyan);
+}
+
+.chat-markdown pre :is(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo, .hljs-deletion) {
+	color: var(--color-term-red);
+}
+
+/* Shell prompts, pragmas, shebangs: present but not worth a colour of their own. */
+.chat-markdown pre :is(.hljs-meta, .hljs-meta .hljs-keyword, .hljs-punctuation, .hljs-operator, .hljs-params) {
+	color: var(--color-text-muted);
+}
+
+.chat-markdown pre .hljs-emphasis {
+	font-style: italic;
+}
+
+.chat-markdown pre .hljs-strong {
+	font-weight: 600;
 }
 
 .chat-markdown a {
