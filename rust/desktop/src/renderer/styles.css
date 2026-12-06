@@ -763,3 +763,28 @@ body {
 		scale: 0.98;
 	}
 }
+
+/* ── Streaming replies (lib/stream-fade) ──
+   Each word, and inline code, fades in once as it arrives, over the main
+   app's stream fade (MOTION_MS.slow). Words already shown keep their
+   elements, so only new text animates. */
+@keyframes stream-word-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+.chat-markdown .stream-word,
+.chat-markdown[data-streaming] :not(pre) > code {
+	animation: stream-word-in var(--duration-slow) var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.chat-markdown .stream-word,
+	.chat-markdown[data-streaming] :not(pre) > code {
+		animation: none;
+	}
+}
