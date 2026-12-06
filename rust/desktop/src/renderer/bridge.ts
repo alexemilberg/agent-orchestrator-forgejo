@@ -62,6 +62,7 @@ function previewBridge(): AorsBridge {
 			return picks % 3 === 0 ? "/home/me/code/empty-folder" : `/home/me/code/new-project-${picks}`;
 		},
 		openPath: async () => ({ ok: false, message: "Opening a folder needs the desktop app." }),
+		copyText: (text) => navigator.clipboard.writeText(text).then(() => true, () => false),
 		request: async <T,>(req: DaemonRequest): Promise<DaemonResponse<T>> => {
 			await new Promise((r) => setTimeout(r, 120));
 			const chat = chats.handle(req);

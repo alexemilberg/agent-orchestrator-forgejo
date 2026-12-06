@@ -11,6 +11,8 @@ import {
 	resolveUserDataDir,
 	validateDaemonRequest,
 	validateOpenPath,
+	validateClipboardText,
+	MAX_CLIPBOARD_CHARS,
 	type BinaryLookup,
 } from "./daemon-protocol";
 
@@ -145,6 +147,19 @@ describe("validateOpenPath", () => {
 		expect(validateOpenPath("  ").ok).toBe(false);
 		expect(validateOpenPath(path.resolve("a") + "\0").ok).toBe(false);
 		expect(validateOpenPath(12).ok).toBe(false);
+	});
+});
+
+describe("validateClipboardText", () => {
+	it("accepts any string, including empty and multi-line", () => {
+		expect(validateClipboardText("")).toEqual({ ok: true, text: "" });
+		expect(validateClipboardText("a\r\nb")).toEqual({ ok: true, text: "a\r\nb" });
+	});
+
+	it("rejects non-strings and oversized text", () => {
+		expect(validateClipboardText(12).ok).toBe(false);
+		expect(validateClipboardText(null).ok).toBe(false);
+		expect(validateClipboardText("x".repeat(MAX_CLIPBOARD_CHARS + 1)).ok).toBe(false);
 	});
 });
 

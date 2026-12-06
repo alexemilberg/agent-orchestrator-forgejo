@@ -39,6 +39,24 @@ function codeLength(node: Element): number {
 	return length;
 }
 
+/**
+ * A fenced block's label and source, read from its `<pre>` node: the fence's
+ * own language name (as written, e.g. "ps1"), and the code without the
+ * newline markdown leaves at the end. Works on highlighted trees too, since
+ * highlighting only wraps the text in spans.
+ */
+export function codeBlockInfo(pre: Element | undefined): { language?: string; code: string } {
+	const code = pre?.children.find((child): child is Element => child.type === "element" && child.tagName === "code");
+	if (!code) return { code: "" };
+	const classes = Array.isArray(code.properties.className) ? code.properties.className : [];
+	const language = classes.map(String).find((name) => name.startsWith("language-"))?.slice("language-".length);
+	let text = "";
+	visit(code, "text", (node) => {
+		text += node.value;
+	});
+	return { language: language || undefined, code: text.replace(/\n$/, "") };
+}
+
 /** Marks oversized blocks `no-highlight`, which rehype-highlight skips. */
 function skipOversized() {
 	return (tree: Root) => {

@@ -21,6 +21,7 @@ const bridge: AorsBridge = {
 	},
 	pickFolder: () => ipcRenderer.invoke(IPC.pickFolder),
 	openPath: (folder: string) => ipcRenderer.invoke(IPC.openPath, folder),
+	copyText: (text: string) => ipcRenderer.invoke(IPC.copyText, text),
 };
 
 contextBridge.exposeInMainWorld("aors", bridge);

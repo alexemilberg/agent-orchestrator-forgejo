@@ -118,6 +118,16 @@ export function validateOpenPath(value: unknown): { ok: true; path: string } | {
 	return { ok: true, path: value };
 }
 
+/** Largest text the renderer may put on the clipboard (characters). */
+export const MAX_CLIPBOARD_CHARS = 10_000_000;
+
+/** Text the renderer asked to copy: a string, within a size bound. */
+export function validateClipboardText(value: unknown): { ok: true; text: string } | { ok: false; reason: string } {
+	if (typeof value !== "string") return { ok: false, reason: "text must be a string" };
+	if (value.length > MAX_CLIPBOARD_CHARS) return { ok: false, reason: "text is too large" };
+	return { ok: true, text: value };
+}
+
 export function isAllowedApiPath(p: string): boolean {
 	if (!p.startsWith("/api/v1/")) return false;
 	if (p.includes("\\") || p.includes("://")) return false;

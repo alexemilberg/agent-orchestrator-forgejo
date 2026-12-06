@@ -186,6 +186,8 @@ export interface AorsBridge {
 	pickFolder(): Promise<string | null>;
 	/** Opens a folder in the system file manager. */
 	openPath(path: string): Promise<{ ok: boolean; message?: string }>;
+	/** Puts text on the system clipboard; false when it could not. */
+	copyText(text: string): Promise<boolean>;
 }
 
 export const IPC = {
@@ -196,4 +198,5 @@ export const IPC = {
 	event: "aors:daemon:event",
 	pickFolder: "aors:dialog:pick-folder",
 	openPath: "aors:shell:open-path",
+	copyText: "aors:clipboard:write-text",
 } as const;
