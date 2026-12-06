@@ -1,11 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { IPC, type ChangeEvent, type DaemonState } from "./shared/bridge";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
-import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
+import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
@@ -84,6 +84,16 @@ ipcMain.handle(IPC.openPath, async (event, raw: unknown) => {
 	if (!checked.ok) return { ok: false, message: checked.reason };
 	const error = await shell.openPath(checked.path);
 	return error ? { ok: false, message: error } : { ok: true };
+});
+
+// The native clipboard, not `navigator.clipboard`: that needs the document
+// focused and a permission the renderer cannot prompt for.
+ipcMain.handle(IPC.copyText, (event, raw: unknown) => {
+	if (!fromMainWindow(event)) throw new Error("forbidden");
+	const checked = validateClipboardText(raw);
+	if (!checked.ok) return false;
+	clipboard.writeText(checked.text);
+	return true;
 });
 
 function devServerUrl(): string | undefined {

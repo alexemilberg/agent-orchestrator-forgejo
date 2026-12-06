@@ -584,7 +584,7 @@ body {
 	margin-bottom: 0;
 }
 
-.chat-markdown :is(p, ul, ol, pre, table, blockquote) {
+.chat-markdown :is(p, ul, ol, table, blockquote) {
 	margin: 0 0 var(--space-3);
 }
 
@@ -620,17 +620,33 @@ body {
 	font-size: 0.9em;
 }
 
-.chat-markdown pre {
-	padding: var(--space-3);
+/* A code block's body inside its CodeBlock frame: it scrolls on its own and
+   never widens the reply; the scrollbar stays hidden, as in the main app. */
+.chat-markdown .chat-code pre {
+	margin: 0;
+	padding: var(--space-1) var(--space-3) var(--space-3);
 	overflow-x: auto;
-	border-radius: var(--radius-md);
-	background: var(--color-bg-secondary);
+	overflow-wrap: normal;
+	scrollbar-width: none;
+}
+
+.chat-markdown .chat-code pre::-webkit-scrollbar {
+	width: 0;
+	height: 0;
+}
+
+/* The header's wrap toggle opts one block into wrapping. */
+.chat-markdown .chat-code[data-wrap="true"] pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 
 .chat-markdown pre code {
 	padding: 0;
 	background: none;
-	color: inherit;
+	color: var(--color-text-primary);
+	font-size: var(--font-size-sm);
+	line-height: 1.6;
 	/* Go and Makefiles arrive tab-indented; 8 columns waste half this panel. */
 	tab-size: 4;
 }

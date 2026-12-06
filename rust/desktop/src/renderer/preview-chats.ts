@@ -40,7 +40,7 @@ const REPLY = [
 	"2. Errors are wrapped with `anyhow::Context`.\n\n",
 	"```rust\nfn parse(input: &str) -> Result<Ast> {\n    if input.is_empty() {\n        return Ok(Ast::default());\n    }\n    todo!()\n}\n```\n\n",
 	"To run only the parser tests:\n\n",
-	'```bash\n# from the repo root\nexport RUST_LOG=debug\ncargo test -p parser -- --nocapture "empty"\n```\n\n',
+	'```bash\n# from the repo root\nexport RUST_LOG=debug\ncargo test -p parser -- --nocapture "empty"\ncargo test -p parser --features "fuzz serde" -- --nocapture --test-threads=1 parse_empty_input_returns_default parse_whitespace_only_returns_default\n```\n\n',
 	"Or in PowerShell:\n\n",
 	'```powershell\n$env:RUST_LOG = "debug"\ncargo test -p parser -- --nocapture "empty"\n```\n\n',
 	"I can add a test for the empty case if you like.",
