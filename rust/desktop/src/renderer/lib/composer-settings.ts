@@ -23,34 +23,65 @@ export const FALLBACK_PERMISSION_MODES: PermissionModeChoice[] = [
 ];
 
 /**
- * A permission choice's label, in sentence case (DESIGN.md). Claude Code
- * calls its default "Manual"; the main app says what it does instead.
+ * A permission choice's label, as the main app shows it: the agent's own
+ * name, except its default ("Manual" in Claude Code), which says what it does.
  */
 export function permissionLabel(choice: Pick<PermissionModeChoice, "approvalMode" | "planMode" | "name">): string {
 	if (!choice.planMode && choice.approvalMode === "default") return "Ask for approval";
-	const name = choice.name.trim();
-	return name ? name.charAt(0).toUpperCase() + name.slice(1).toLowerCase() : choice.approvalMode;
+	return choice.name.trim() || choice.approvalMode;
 }
 
-/** A stable key for a choice, for radio values. */
-export function permissionKey(choice: Pick<PermissionModeChoice, "approvalMode" | "planMode">): string {
-	return choice.planMode ? "plan" : choice.approvalMode;
+/**
+ * The permission picker's rows: the approval modes. Plan mode is not one of
+ * them; as in the main app it is a switch of its own (a "Plan" pill while on).
+ */
+export function approvalChoices(choices: PermissionModeChoice[]): PermissionModeChoice[] {
+	return choices.filter((c) => !c.planMode);
 }
 
-/** The key of what `settings` selects (no approval mode is the agent's default). */
-export function selectedPermissionKey(settings: TurnSettings): string {
-	return settings.planMode ? "plan" : (settings.approvalMode ?? "default");
+/** Whether the agent offers plan mode. */
+export function offersPlan(choices: PermissionModeChoice[]): boolean {
+	return choices.some((c) => c.planMode);
 }
 
-/** The settings change for picking a permission choice. */
-export function permissionChange(choice: PermissionModeChoice): TurnSettings {
-	return { approvalMode: choice.approvalMode, planMode: choice.planMode };
+/** The approval mode `settings` selects (none is the agent's default). */
+export function selectedApproval(settings: TurnSettings): string {
+	return settings.approvalMode ?? "default";
 }
 
-/** The model picker's label: the model's name, else its id, else the default. */
+/** The settings change for picking an approval mode: it leaves plan mode. */
+export function approvalChange(approvalMode: string): TurnSettings {
+	return { approvalMode, planMode: false };
+}
+
+/** The settings change for switching plan mode. */
+export function planChange(settings: TurnSettings, on: boolean): TurnSettings {
+	return { approvalMode: selectedApproval(settings), planMode: on };
+}
+
+/**
+ * The model a default choice stands for, from its description ("Opus 5.5 ·
+ * Best for everyday, complex tasks" → "Opus 5.5"), if it says.
+ */
+export function defaultResolvesTo(model: ChatModel | undefined): string | undefined {
+	const lead = model?.description?.split(" · ")[0]?.trim();
+	return lead || undefined;
+}
+
+/** A model row's name: the default row reads "Default", the others their name. */
+export function modelRowLabel(model: ChatModel): string {
+	return model.default ? "Default" : model.displayName;
+}
+
+/**
+ * The model picker's label: the model chosen, by name. The default shows the
+ * model it stands for where the agent says ("Opus 5.5"), as the main app does.
+ */
 export function modelLabel(models: ChatModel[], selected: string | undefined): string {
-	if (!selected) return models.find((m) => m.default)?.displayName ?? "Default model";
-	return models.find((m) => m.id === selected)?.displayName ?? selected;
+	const chosen = selected ? models.find((m) => m.id === selected) : models.find((m) => m.default);
+	if (!chosen) return selected ?? "Default model";
+	if (chosen.default) return defaultResolvesTo(chosen) ?? chosen.displayName;
+	return chosen.displayName;
 }
 
 /** What a new chat sends from the picker's settings (the spawn request's names). */

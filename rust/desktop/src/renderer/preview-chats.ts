@@ -18,10 +18,13 @@ import type {
 const CATALOG: Omit<ModelsResponse, "selected"> = {
 	models: [
 		{ id: "default", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", default: true },
-		{ id: "sonnet", displayName: "Sonnet", description: "Sonnet 5.5 · Fast and capable", default: false },
-		{ id: "haiku", displayName: "Haiku", description: "Haiku 5.5 · Fastest for quick answers", default: false },
+		{ id: "opus", displayName: "Opus 5.5", default: false },
+		{ id: "sonnet", displayName: "Sonnet 5.5", default: false },
+		{ id: "fable", displayName: "Fable 5.2", default: false },
+		{ id: "haiku", displayName: "Haiku 5.5", default: false },
 	],
 	permissionModes: [
+		{ approvalMode: "auto", planMode: false, name: "Auto", description: "Approves routine actions and asks about risky ones" },
 		{ approvalMode: "default", planMode: false, name: "Manual", description: "Asks before edits and commands" },
 		{ approvalMode: "accept-edits", planMode: false, name: "Accept Edits", description: "File edits apply without asking" },
 		{ approvalMode: "default", planMode: true, name: "Plan Mode", description: "Plans without making changes" },

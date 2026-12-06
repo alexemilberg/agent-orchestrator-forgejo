@@ -721,3 +721,45 @@ body {
 	border: 1px solid var(--color-border);
 	text-align: left;
 }
+
+/* ── Option menus (copied from frontend/src/renderer/styles.css) ──
+   The panel the main app's composer pickers and Settings selects share. */
+@utility settings-menu-surface {
+	display: flex;
+	width: max-content;
+	max-width: min(var(--size-settings-menu-width), calc(100vw - 2rem));
+	min-width: var(--size-settings-menu-min-width);
+	max-height: var(--size-select-menu-max);
+	flex-direction: column;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	border-radius: var(--radius-settings-panel);
+	border: 1px solid var(--color-border-settings-menu);
+	background-color: var(--color-bg-settings-menu);
+	padding: var(--space-1);
+	gap: 1px;
+	box-shadow: var(--shadow-popover);
+}
+
+@keyframes popover-in {
+	from {
+		opacity: 0;
+		scale: 0.98;
+	}
+	to {
+		opacity: 1;
+		scale: 1;
+	}
+}
+
+@keyframes popover-out {
+	from {
+		opacity: 1;
+		scale: 1;
+	}
+	to {
+		opacity: 0;
+		scale: 0.98;
+	}
+}

@@ -6,7 +6,7 @@ import type { Project, ProjectSummary, SessionView, TurnSettings } from "../../s
 import { api } from "../lib/api";
 import { useDaemonEvents, useModels } from "../hooks";
 import { startSettings } from "../lib/composer-settings";
-import { ComposerSettings } from "./ComposerSettings";
+import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
@@ -155,6 +155,7 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 	const [settings, setSettings] = useState<TurnSettings>({});
 	// What the agent offered last; refreshed after each chat starts.
 	const catalog = useModels(null, String(sessions.length), true);
+	const changeSettings = (change: TurnSettings) => setSettings((s) => ({ ...s, ...change }));
 
 	const start = async () => {
 		const text = prompt.trim();
@@ -192,18 +193,22 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 					placeholder={disabled ? "The project's folder is missing." : "What should Claude Code do in this project?"}
 					className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 				/>
-				<div className="flex items-center justify-between gap-2">
-					<ComposerSettings
+				<div className="flex h-7 items-center justify-between gap-2">
+					<AgentModelPicker
 						harness={harness}
 						onHarnessChange={setHarness}
 						catalog={catalog}
 						settings={settings}
-						onChange={(change) => setSettings((s) => ({ ...s, ...change }))}
+						onChange={changeSettings}
 						disabled={disabled || starting}
 					/>
-					<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
-						{starting ? "Starting…" : "Start chat"}
-					</Button>
+					<div className="flex shrink-0 items-center gap-1">
+						<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+						<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+						<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
+							{starting ? "Starting…" : "Start chat"}
+						</Button>
+					</div>
 				</div>
 				<span className="pl-1.5 text-caption text-passive">Each chat works on its own branch</span>
 			</div>

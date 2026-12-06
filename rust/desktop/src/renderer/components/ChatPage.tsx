@@ -29,7 +29,7 @@ import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { ComposerSettings } from "./ComposerSettings";
+import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
@@ -431,13 +431,19 @@ function Composer({
 						placeholder={disabledReason ?? placeholder}
 						className="max-h-[200px] min-h-8 resize-none bg-transparent px-1.5 py-1.5 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 					/>
-					<div className="flex items-center justify-between gap-2">
+					<div className="flex h-7 items-center justify-between gap-2">
 						{disabledReason === null ? (
-							<ComposerSettings catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+							<AgentModelPicker catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
 						) : (
 							<span />
 						)}
-						<div className="flex shrink-0 items-center gap-1.5">
+						<div className="flex shrink-0 items-center gap-1">
+							{disabledReason === null ? (
+								<>
+									<PermissionPicker catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+									<PlanPill settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+								</>
+							) : null}
 							<ContextMeter usage={conversation?.usage} />
 							{busy ? (
 								<Button variant="secondary" size="icon-sm" aria-label="Stop" title="Stop" onClick={() => void stop()} disabled={stopping}>

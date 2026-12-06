@@ -2,13 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
 	FALLBACK_PERMISSION_MODES,
 	HARNESSES,
+	approvalChange,
+	approvalChoices,
 	contextReading,
+	defaultResolvesTo,
 	formatTokens,
 	modelLabel,
-	permissionChange,
-	permissionKey,
+	modelRowLabel,
+	offersPlan,
 	permissionLabel,
-	selectedPermissionKey,
+	planChange,
+	selectedApproval,
 	startSettings,
 } from "./composer-settings";
 
@@ -19,35 +23,42 @@ describe("harnesses", () => {
 });
 
 describe("permission choices", () => {
-	it("labels them in sentence case and names the default by what it does", () => {
-		expect(FALLBACK_PERMISSION_MODES.map(permissionLabel)).toEqual(["Ask for approval", "Accept edits", "Plan mode", "Bypass permissions"]);
+	it("uses the agent's names, and names the default by what it does", () => {
+		expect(FALLBACK_PERMISSION_MODES.map(permissionLabel)).toEqual(["Ask for approval", "Accept Edits", "Plan Mode", "Bypass Permissions"]);
 		expect(permissionLabel({ approvalMode: "auto", planMode: false, name: "" })).toBe("auto");
 	});
 
-	it("matches the chat's settings to one choice", () => {
-		expect(FALLBACK_PERMISSION_MODES.map(permissionKey)).toEqual(["default", "accept-edits", "plan", "bypass-permissions"]);
-		expect(selectedPermissionKey({})).toBe("default");
-		expect(selectedPermissionKey({ approvalMode: "accept-edits" })).toBe("accept-edits");
-		expect(selectedPermissionKey({ approvalMode: "default", planMode: true })).toBe("plan");
+	it("lists approval modes as rows and plan mode as its own switch", () => {
+		expect(approvalChoices(FALLBACK_PERMISSION_MODES).map((c) => c.approvalMode)).toEqual(["default", "accept-edits", "bypass-permissions"]);
+		expect(offersPlan(FALLBACK_PERMISSION_MODES)).toBe(true);
+		expect(offersPlan(approvalChoices(FALLBACK_PERMISSION_MODES))).toBe(false);
 	});
 
-	it("sends both fields, so picking a mode leaves plan mode", () => {
-		expect(permissionChange(FALLBACK_PERMISSION_MODES[1])).toEqual({ approvalMode: "accept-edits", planMode: false });
-		expect(permissionChange(FALLBACK_PERMISSION_MODES[2])).toEqual({ approvalMode: "default", planMode: true });
+	it("picks an approval mode out of plan mode, and switches plan on its current mode", () => {
+		expect(selectedApproval({})).toBe("default");
+		expect(selectedApproval({ approvalMode: "accept-edits", planMode: true })).toBe("accept-edits");
+		expect(approvalChange("accept-edits")).toEqual({ approvalMode: "accept-edits", planMode: false });
+		expect(planChange({ approvalMode: "accept-edits" }, true)).toEqual({ approvalMode: "accept-edits", planMode: true });
+		expect(planChange({}, false)).toEqual({ approvalMode: "default", planMode: false });
 	});
 });
 
 describe("models", () => {
 	const models = [
-		{ id: "default", displayName: "Default (recommended)", default: true },
-		{ id: "opus", displayName: "Opus", default: false },
+		{ id: "default", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", default: true },
+		{ id: "opus", displayName: "Opus 5.5", default: false },
 	];
 
-	it("labels the selected model", () => {
-		expect(modelLabel(models, "opus")).toBe("Opus");
-		expect(modelLabel(models, undefined)).toBe("Default (recommended)");
+	it("shows the model the default stands for", () => {
+		expect(defaultResolvesTo(models[0])).toBe("Opus 5.5");
+		expect(defaultResolvesTo(models[1])).toBeUndefined();
+		expect(modelLabel(models, undefined)).toBe("Opus 5.5");
+		expect(modelLabel(models, "default")).toBe("Opus 5.5");
+		expect(modelLabel(models, "opus")).toBe("Opus 5.5");
 		expect(modelLabel(models, "sonnet[1m]")).toBe("sonnet[1m]");
+		expect(modelLabel([{ id: "default", displayName: "Default", default: true }], undefined)).toBe("Default");
 		expect(modelLabel([], undefined)).toBe("Default model");
+		expect(models.map(modelRowLabel)).toEqual(["Default", "Opus 5.5"]);
 	});
 
 	it("starts a chat with the spawn request's names", () => {
@@ -72,16 +83,6 @@ describe("context reading", () => {
 	});
 
 	it("formats token counts for a glance", () => {
-		expect([0, 950, 1000, 1250, 12_400, 200_000, 1_000_000, 1_250_000, 12_000_000].map(formatTokens)).toEqual([
-			"0",
-			"950",
-			"1k",
-			"1.3k",
-			"12k",
-			"200k",
-			"1M",
-			"1.3M",
-			"12M",
-		]);
+		expect([0, 950, 1000, 1250, 12_400, 200_000, 1_000_000, 1_250_000, 12_000_000].map(formatTokens)).toEqual(["0", "950", "1k", "1.3k", "12k", "200k", "1M", "1.3M", "12M"]);
 	});
 });
