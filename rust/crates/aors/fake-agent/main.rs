@@ -8,7 +8,14 @@
 //! - contains "exit": exits mid-turn, as a crashed agent would;
 //! - contains "child": starts a long-lived child process (this binary with
 //!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
-//! - anything else: a thought, a file read, then streamed text echoing the prompt.
+//! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
+//!   and `config_option_update` to `default`), as Claude Code does;
+//! - anything else: a thought, a file read, then streamed text echoing the
+//!   prompt, and a `usage_update` (12,000 more tokens of a 200,000 window).
+//!
+//! Like Claude Code it offers `mode` and `model` settings (`configOptions` on
+//! `session/new`, `session/resume` and `session/load`), changed with
+//! `session/set_config_option`; an unknown option or value is an error.
 //!
 //! Sessions it creates are remembered under the temp directory, keyed by the
 //! working folder, so a later process can `session/resume` or `session/load`
@@ -37,9 +44,83 @@ struct Agent {
     /// Sessions this process reopened (`session/resume` or `session/load`);
     /// replies in them start with "(resumed) ".
     resumed: Arc<Mutex<HashSet<String>>>,
+    /// Each session's model, mode and tokens used.
+    settings: Arc<Mutex<HashMap<String, Settings>>>,
+}
+
+struct Settings {
+    model: String,
+    mode: String,
+    used: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            model: "default".into(),
+            mode: "default".into(),
+            used: 0,
+        }
+    }
+}
+
+const MODES: &[(&str, &str)] = &[
+    ("default", "Manual"),
+    ("acceptEdits", "Accept Edits"),
+    ("plan", "Plan Mode"),
+    ("bypassPermissions", "Bypass Permissions"),
+];
+const MODELS: &[(&str, &str)] = &[
+    ("default", "Default (recommended)"),
+    ("opus", "Opus"),
+    ("haiku", "Haiku"),
+];
+const CONTEXT_WINDOW: u64 = 200_000;
+
+fn choices(list: &[(&str, &str)]) -> Value {
+    list.iter()
+        .map(|(value, name)| json!({ "value": value, "name": name }))
+        .collect()
+}
+
+/// The `configOptions` for a session's settings.
+fn catalog(s: &Settings) -> Value {
+    json!([
+        { "id": "mode", "name": "Mode", "description": "Session permission mode", "category": "mode",
+          "type": "select", "currentValue": s.mode, "options": choices(MODES) },
+        { "id": "model", "name": "Model", "description": "AI model to use", "category": "model",
+          "type": "select", "currentValue": s.model, "options": choices(MODELS) },
+    ])
 }
 
 impl Agent {
+    /// Runs `f` on the session's settings (created at their defaults).
+    async fn with_settings<T>(&self, session: &str, f: impl FnOnce(&mut Settings) -> T) -> T {
+        f(self
+            .settings
+            .lock()
+            .await
+            .entry(session.to_string())
+            .or_default())
+    }
+
+    /// `session/set_config_option`: the new catalog, or why not.
+    async fn set_option(&self, params: &Value) -> Result<Value, String> {
+        let session = params["sessionId"].as_str().unwrap_or("");
+        let value = params["value"].as_str().unwrap_or("").to_string();
+        let id = params["configId"].as_str().unwrap_or("").to_string();
+        self.with_settings(session, |s| {
+            match id.as_str() {
+                "model" if MODELS.iter().any(|(v, _)| *v == value) => s.model = value,
+                "mode" if MODES.iter().any(|(v, _)| *v == value) => s.mode = value,
+                "model" | "mode" => return Err(format!("Invalid value for {id}: {value}")),
+                _ => return Err(format!("Unknown config option: {id}")),
+            }
+            Ok(catalog(s))
+        })
+        .await
+    }
+
     async fn send(&self, message: Value) {
         let mut line = serde_json::to_vec(&message).expect("json");
         line.push(b'\n');
@@ -81,6 +162,28 @@ impl Agent {
                 .map(|c| c.id().to_string())
                 .unwrap_or_else(|e| format!("failed: {e}"));
             self.text(&session, "agent_message_chunk", &format!("child {pid}"))
+                .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("exitplan") {
+            let options = self
+                .with_settings(&session, |s| {
+                    s.mode = "default".into();
+                    catalog(s)
+                })
+                .await;
+            self.update(
+                &session,
+                json!({ "sessionUpdate": "current_mode_update", "currentModeId": "default" }),
+            )
+            .await;
+            self.update(
+                &session,
+                json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+            )
+            .await;
+            self.text(&session, "agent_message_chunk", "Left plan mode.")
                 .await;
             self.answer(&id, json!({ "stopReason": "end_turn" })).await;
             return;
@@ -178,6 +281,17 @@ impl Agent {
             json!({ "sessionUpdate": "session_info_update", "title": format!("Fake: {title}") }),
         )
         .await;
+        let used = self
+            .with_settings(&session, |s| {
+                s.used += 12_000;
+                s.used
+            })
+            .await;
+        self.update(
+            &session,
+            json!({ "sessionUpdate": "usage_update", "used": used, "size": CONTEXT_WINDOW }),
+        )
+        .await;
         self.answer(&id, json!({ "stopReason": "end_turn" })).await;
     }
 }
@@ -261,7 +375,13 @@ async fn serve() {
             (Some("session/new"), Some(id)) => {
                 let session = format!("fake-session-{}-{}", std::process::id(), agent.next());
                 remember(&session);
-                agent.answer(&id, json!({ "sessionId": session })).await;
+                let options = agent.with_settings(&session, |s| catalog(s)).await;
+                agent
+                    .answer(
+                        &id,
+                        json!({ "sessionId": session, "configOptions": options }),
+                    )
+                    .await;
             }
             (Some(method @ ("session/resume" | "session/load")), Some(id)) => {
                 let session = message["params"]["sessionId"]
@@ -278,8 +398,9 @@ async fn serve() {
                             .text(&session, "agent_message_chunk", "REPLAYED")
                             .await;
                     }
-                    agent.resumed.lock().await.insert(session);
-                    agent.answer(&id, json!({})).await;
+                    agent.resumed.lock().await.insert(session.clone());
+                    let options = agent.with_settings(&session, |s| catalog(s)).await;
+                    agent.answer(&id, json!({ "configOptions": options })).await;
                 }
             }
             (Some("session/prompt"), Some(id)) => {
@@ -293,6 +414,16 @@ async fn serve() {
                     .to_string();
                 let agent = agent.clone();
                 tokio::spawn(async move { agent.turn(id, session, prompt).await });
+            }
+            (Some("session/set_config_option"), Some(id)) => {
+                match agent.set_option(&message["params"]).await {
+                    Ok(options) => agent.answer(&id, json!({ "configOptions": options })).await,
+                    Err(message) => {
+                        agent
+                            .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": message } }))
+                            .await;
+                    }
+                }
             }
             (Some("session/cancel"), None) => agent.cancelled.store(true, Ordering::SeqCst),
             (Some(_), Some(id)) => {

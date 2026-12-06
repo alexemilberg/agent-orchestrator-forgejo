@@ -17,6 +17,7 @@ pub mod router;
 pub mod runfile;
 pub mod server;
 pub mod sessions;
+pub mod settings;
 pub mod worktree;
 
 /// This build's version.

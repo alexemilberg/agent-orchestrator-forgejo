@@ -172,6 +172,47 @@ export interface ConversationSnapshot {
 	turns: ConversationTurn[];
 	messages: ConversationMessage[];
 	activities: ConversationActivity[];
+	/** The model and permission mode the chat runs with. */
+	settings?: TurnSettings;
+	/** How full the context window is; null until the agent reports it. */
+	usage?: ConversationUsage | null;
+}
+
+/** `ConversationTurnSettingsPayload` (the parts this port uses). */
+export interface TurnSettings {
+	/** The agent's model id (`opus`, ...); absent for its default. */
+	model?: string;
+	/** `default`, `accept-edits`, `auto` or `bypass-permissions`. */
+	approvalMode?: string;
+	planMode?: boolean;
+}
+
+export interface ConversationUsage {
+	contextUsed: number;
+	contextWindow: number;
+}
+
+export interface ChatModel {
+	id: string;
+	displayName: string;
+	description?: string;
+	default: boolean;
+}
+
+/** One permission mode the agent offers, in the Go API's terms. */
+export interface PermissionModeChoice {
+	approvalMode: string;
+	planMode: boolean;
+	/** The agent's own name for it ("Manual", "Accept Edits", ...). */
+	name: string;
+	description?: string;
+}
+
+/** `GET .../conversation/models` and `GET /api/v1/agents/{agent}/models`. */
+export interface ModelsResponse {
+	models: ChatModel[];
+	selected: TurnSettings;
+	permissionModes: PermissionModeChoice[];
 }
 
 export interface AorsBridge {

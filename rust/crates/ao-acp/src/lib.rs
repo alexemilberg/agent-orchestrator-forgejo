@@ -175,49 +175,75 @@ impl Client {
         })
     }
 
-    /// `session/resume`: reopens an earlier session without replaying it.
-    /// Only when [`InitializeResult::resume_session`].
+    /// `session/resume`: reopens an earlier session without replaying it, and
+    /// returns its settings catalog. Only when [`InitializeResult::resume_session`].
     pub async fn resume_session(
         &self,
         session_id: &str,
         cwd: &std::path::Path,
-    ) -> Result<(), AcpError> {
+    ) -> Result<Vec<ConfigOption>, AcpError> {
         self.request(
             "session/resume",
             json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
         )
         .await
-        .map(|_| ())
+        .map(|result| parse_config_options(&result))
     }
 
-    /// `session/load`: reopens an earlier session. The agent replays its
-    /// history as `session/update`s before answering; a caller that keeps its
-    /// own history drops those. Only when [`InitializeResult::load_session`].
+    /// `session/load`: reopens an earlier session and returns its settings
+    /// catalog. The agent replays its history as `session/update`s before
+    /// answering; a caller that keeps its own history drops those. Only when
+    /// [`InitializeResult::load_session`].
     pub async fn load_session(
         &self,
         session_id: &str,
         cwd: &std::path::Path,
-    ) -> Result<(), AcpError> {
+    ) -> Result<Vec<ConfigOption>, AcpError> {
         self.request(
             "session/load",
             json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
         )
         .await
-        .map(|_| ())
+        .map(|result| parse_config_options(&result))
     }
 
-    /// `session/new` in `cwd`; returns the agent's session id.
-    pub async fn new_session(&self, cwd: &std::path::Path) -> Result<String, AcpError> {
+    /// `session/new` in `cwd`: the agent's session id and settings catalog.
+    pub async fn new_session(&self, cwd: &std::path::Path) -> Result<NewSession, AcpError> {
         let result = self
             .request(
                 "session/new",
                 json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
             )
             .await?;
-        result["sessionId"]
+        let session_id = result["sessionId"]
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| AcpError::Protocol("session/new returned no sessionId".into()))
+            .ok_or_else(|| AcpError::Protocol("session/new returned no sessionId".into()))?;
+        Ok(NewSession {
+            session_id,
+            config_options: parse_config_options(&result),
+        })
+    }
+
+    /// `session/set_config_option`: sets one setting (a select's value as a
+    /// string, a switch as a bool). Returns the catalog the agent answered
+    /// with, which can change other options too (a model switch rebuilds the
+    /// effort choices); `None` when the answer carried no catalog.
+    pub async fn set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: Value,
+    ) -> Result<Option<Vec<ConfigOption>>, AcpError> {
+        let result = self
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": session_id, "configId": config_id, "value": value }),
+            )
+            .await?;
+        Ok(result["configOptions"]
+            .is_array()
+            .then(|| parse_config_options(&result)))
     }
 
     /// `session/prompt` with one text block; resolves when the turn ends.

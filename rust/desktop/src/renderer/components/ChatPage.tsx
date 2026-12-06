@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
 	ArrowUp,
 	Ban,
@@ -22,13 +22,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import type { ConversationActivity, ConversationTurn, DaemonState, SessionView } from "../../shared/bridge";
-import { useConversation } from "../hooks";
+import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
+import { useConversation, useModels } from "../hooks";
 import { buildTimeline, type TimelineItem } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { ComposerSettings } from "./ComposerSettings";
+import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
 type Item = TimelineItem;
@@ -100,7 +102,14 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 				</div>
 			</div>
 
-			<Composer sessionId={session.id} busy={busy} disabledReason={disabledReason} placeholder={placeholder} />
+			<Composer
+				sessionId={session.id}
+				busy={busy}
+				disabledReason={disabledReason}
+				placeholder={placeholder}
+				conversation={conversation}
+				online={daemon.phase === "ready"}
+			/>
 		</>
 	);
 }
@@ -341,17 +350,39 @@ function Composer({
 	busy,
 	disabledReason,
 	placeholder,
+	conversation,
+	online,
 }: {
 	sessionId: string;
 	busy: boolean;
 	disabledReason: string | null;
 	placeholder: string;
+	conversation: ConversationSnapshot | null;
+	online: boolean;
 }) {
 	const [text, setText] = useState("");
 	const [sending, setSending] = useState(false);
 	const [stopping, setStopping] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const area = useRef<HTMLTextAreaElement>(null);
+
+	// The settings as the daemon reports them; a pick shows at once, until the
+	// next snapshot (or a failure) replaces it.
+	const reported = conversation?.settings ?? {};
+	const [pending, setPending] = useState<TurnSettings | null>(null);
+	const settings = pending ?? reported;
+	const reportedKey = JSON.stringify(reported);
+	useEffect(() => setPending(null), [reportedKey]);
+	const catalog = useModels(sessionId, `${conversation?.controller ?? ""}|${reportedKey}`, online);
+	const changeSettings = async (change: TurnSettings) => {
+		setPending({ ...settings, ...change });
+		setError(null);
+		const res = await api.setSessionSettings(sessionId, change);
+		if (!res.ok) {
+			setPending(null);
+			setError(res.error.message);
+		}
+	};
 
 	useLayoutEffect(() => {
 		const el = area.current;
@@ -388,7 +419,7 @@ function Composer({
 	return (
 		<div className="shrink-0 border-t border-border px-6 py-3">
 			<div className="mx-auto flex w-full max-w-[720px] flex-col gap-1.5">
-				<div className="flex items-end gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+				<div className="flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
 					<textarea
 						ref={area}
 						rows={1}
@@ -398,22 +429,32 @@ function Composer({
 						onKeyDown={onKeyDown}
 						aria-label="Message"
 						placeholder={disabledReason ?? placeholder}
-						className="max-h-[200px] min-h-8 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
+						className="max-h-[200px] min-h-8 resize-none bg-transparent px-1.5 py-1.5 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 					/>
-					{busy ? (
-						<Button variant="secondary" size="icon-sm" aria-label="Stop" title="Stop" onClick={() => void stop()} disabled={stopping}>
-							<Square className="size-3" />
-						</Button>
-					) : null}
-					<Button
-						size="icon-sm"
-						aria-label="Send"
-						title="Send (Enter)"
-						onClick={() => void send()}
-						disabled={!text.trim() || sending || disabledReason !== null}
-					>
-						{sending ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <ArrowUp />}
-					</Button>
+					<div className="flex items-center justify-between gap-2">
+						{disabledReason === null ? (
+							<ComposerSettings catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+						) : (
+							<span />
+						)}
+						<div className="flex shrink-0 items-center gap-1.5">
+							<ContextMeter usage={conversation?.usage} />
+							{busy ? (
+								<Button variant="secondary" size="icon-sm" aria-label="Stop" title="Stop" onClick={() => void stop()} disabled={stopping}>
+									<Square className="size-3" />
+								</Button>
+							) : null}
+							<Button
+								size="icon-sm"
+								aria-label="Send"
+								title="Send (Enter)"
+								onClick={() => void send()}
+								disabled={!text.trim() || sending || disabledReason !== null}
+							>
+								{sending ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <ArrowUp />}
+							</Button>
+						</div>
+					</div>
 				</div>
 				{error ? (
 					<p role="alert" className="m-0 text-label text-destructive">

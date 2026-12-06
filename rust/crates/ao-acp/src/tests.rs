@@ -105,7 +105,9 @@ async fn handshake_session_and_a_streamed_turn() {
     assert_eq!(req["params"]["cwd"], "/repo");
     assert_eq!(req["params"]["mcpServers"], json!([]));
     agent.answer(&req, json!({ "sessionId": "s1" })).await;
-    assert_eq!(session.await.unwrap().unwrap(), "s1");
+    let opened = session.await.unwrap().unwrap();
+    assert_eq!(opened.session_id, "s1");
+    assert!(opened.config_options.is_empty(), "none advertised");
 
     let turn = tokio::spawn({
         let client = client.clone();
@@ -361,4 +363,131 @@ async fn reopening_sessions() {
     let err = load.await.unwrap().unwrap_err();
     assert!(err.is_resource_not_found(), "{err:?}");
     assert!(!AcpError::Closed("x".into()).is_resource_not_found());
+}
+
+#[tokio::test]
+async fn config_options_settings_and_usage() {
+    let (client, mut events, mut agent) = connect();
+
+    let session = tokio::spawn({
+        let client = client.clone();
+        async move { client.new_session(std::path::Path::new("/repo")).await }
+    });
+    let req = agent.recv().await;
+    agent
+        .answer(
+            &req,
+            json!({
+                "sessionId": "s1",
+                "configOptions": [
+                    { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+                      "options": [
+                        { "value": "default", "name": "Manual", "description": "Asks first" },
+                        { "value": "plan", "name": "Plan Mode" }
+                      ] },
+                    { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus",
+                      "options": [
+                        { "group": "latest", "name": "Latest", "options": [{ "value": "opus", "name": "Opus" }] },
+                        { "value": "haiku" }
+                      ] },
+                    { "id": "fast", "name": "Fast mode", "type": "boolean", "currentValue": true },
+                    { "id": "future", "name": "Something new", "type": "slider", "currentValue": 3 }
+                ]
+            }),
+        )
+        .await;
+    let opened = session.await.unwrap().unwrap();
+    let ids: Vec<&str> = opened
+        .config_options
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(ids, ["mode", "model", "fast"], "an unknown type is skipped");
+    let mode = &opened.config_options[0];
+    assert_eq!(mode.category.as_deref(), Some("mode"));
+    assert_eq!(mode.current(), Some("default"));
+    assert_eq!(mode.choices()[0].description.as_deref(), Some("Asks first"));
+    let model = &opened.config_options[1];
+    let values: Vec<&str> = model.choices().iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(values, ["opus", "haiku"], "groups are flattened");
+    assert_eq!(
+        model.choices()[1].name,
+        "haiku",
+        "a nameless choice is named by its value"
+    );
+    assert_eq!(opened.config_options[2].value, ConfigValue::Boolean(true));
+    // The wire shape round-trips (flat).
+    assert_eq!(
+        ConfigOption::from_wire(&model.to_wire()).as_ref(),
+        Some(model)
+    );
+
+    // Setting a value returns the agent's whole new catalog.
+    let set = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client
+                .set_config_option("s1", "model", json!("haiku"))
+                .await
+        }
+    });
+    let req = agent.recv().await;
+    assert_eq!(req["method"], "session/set_config_option");
+    assert_eq!(
+        req["params"],
+        json!({ "sessionId": "s1", "configId": "model", "value": "haiku" })
+    );
+    agent
+        .answer(&req, json!({ "configOptions": [
+            { "id": "model", "name": "Model", "type": "select", "currentValue": "haiku", "options": [{ "value": "haiku", "name": "Haiku" }] }
+        ] }))
+        .await;
+    let catalog = set.await.unwrap().unwrap().expect("a catalog");
+    assert_eq!(catalog[0].current(), Some("haiku"));
+
+    // An answer without a catalog says nothing about the others.
+    let set = tokio::spawn({
+        let client = client.clone();
+        async move { client.set_config_option("s1", "fast", json!(false)).await }
+    });
+    let req = agent.recv().await;
+    assert_eq!(req["params"]["value"], json!(false));
+    agent.answer(&req, json!({})).await;
+    assert_eq!(set.await.unwrap().unwrap(), None);
+
+    agent
+        .update(json!({ "sessionUpdate": "config_option_update", "configOptions": [
+            { "id": "mode", "name": "Mode", "type": "select", "currentValue": "plan", "options": [{ "value": "plan", "name": "Plan Mode" }] }
+        ] }))
+        .await;
+    agent
+        .update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "acceptEdits" }))
+        .await;
+    agent
+        .update(json!({ "sessionUpdate": "usage_update", "used": 52000, "size": 200000, "cost": { "amount": 0.4, "currency": "USD" } }))
+        .await;
+    let mut updates = Vec::new();
+    for _ in 0..3 {
+        match next(&mut events).await {
+            Incoming::Update { update, .. } => updates.push(update),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let SessionUpdate::ConfigOptions(options) = &updates[0] else {
+        panic!("{:?}", updates[0])
+    };
+    assert_eq!(options[0].current(), Some("plan"));
+    assert_eq!(
+        updates[1],
+        SessionUpdate::CurrentMode {
+            mode_id: "acceptEdits".into()
+        }
+    );
+    assert_eq!(
+        updates[2],
+        SessionUpdate::Usage {
+            used: 52000,
+            size: 200000
+        }
+    );
 }

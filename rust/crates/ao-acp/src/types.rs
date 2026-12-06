@@ -74,6 +74,18 @@ pub enum SessionUpdate {
     SessionInfo {
         title: Option<String>,
     },
+    /// The session's settings catalog, in full (`config_option_update`).
+    ConfigOptions(Vec<ConfigOption>),
+    /// The permission mode changed (`current_mode_update`), e.g. when the
+    /// agent leaves plan mode on its own.
+    CurrentMode {
+        mode_id: String,
+    },
+    /// How much of the context window the conversation fills (`usage_update`).
+    Usage {
+        used: u64,
+        size: u64,
+    },
     /// Any other update (`user_message_chunk`, `available_commands_update`, ...).
     Other {
         kind: String,
@@ -107,11 +119,153 @@ impl SessionUpdate {
             "session_info_update" => Self::SessionInfo {
                 title: update["title"].as_str().map(str::to_string),
             },
+            "config_option_update" => Self::ConfigOptions(parse_config_options(update)),
+            "current_mode_update" => match update["currentModeId"].as_str() {
+                Some(mode) => Self::CurrentMode {
+                    mode_id: mode.to_string(),
+                },
+                None => Self::Other { kind: kind.into() },
+            },
+            "usage_update" => Self::Usage {
+                used: update["used"].as_u64().unwrap_or(0),
+                size: update["size"].as_u64().unwrap_or(0),
+            },
             other => Self::Other {
                 kind: other.to_string(),
             },
         }
     }
+}
+
+/// One session setting the agent offers in `configOptions`: a choice from a
+/// list (model, permission mode, effort, ...) or an on/off switch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// `mode`, `model`, `thought_level`, `model_config`, ... when given.
+    pub category: Option<String>,
+    pub value: ConfigValue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigValue {
+    Select {
+        current: String,
+        choices: Vec<ConfigChoice>,
+    },
+    Boolean(bool),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigChoice {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+impl ConfigOption {
+    /// Parses one option; `None` for a type this client does not know.
+    pub fn from_wire(v: &Value) -> Option<Self> {
+        let value = match v["type"].as_str()? {
+            "select" => ConfigValue::Select {
+                current: v["currentValue"].as_str().unwrap_or("").to_string(),
+                choices: select_choices(&v["options"]),
+            },
+            "boolean" => ConfigValue::Boolean(v["currentValue"].as_bool().unwrap_or(false)),
+            _ => return None,
+        };
+        Some(Self {
+            id: v["id"].as_str()?.to_string(),
+            name: v["name"].as_str().unwrap_or("").to_string(),
+            description: v["description"].as_str().map(str::to_string),
+            category: v["category"].as_str().map(str::to_string),
+            value,
+        })
+    }
+
+    /// The option in the wire shape (grouped choices come back flat).
+    pub fn to_wire(&self) -> Value {
+        let mut v = json!({ "id": self.id, "name": self.name });
+        if let Some(d) = &self.description {
+            v["description"] = json!(d);
+        }
+        if let Some(c) = &self.category {
+            v["category"] = json!(c);
+        }
+        match &self.value {
+            ConfigValue::Select { current, choices } => {
+                v["type"] = json!("select");
+                v["currentValue"] = json!(current);
+                v["options"] = choices
+                    .iter()
+                    .map(|c| {
+                        let mut o = json!({ "value": c.value, "name": c.name });
+                        if let Some(d) = &c.description {
+                            o["description"] = json!(d);
+                        }
+                        o
+                    })
+                    .collect();
+            }
+            ConfigValue::Boolean(on) => {
+                v["type"] = json!("boolean");
+                v["currentValue"] = json!(on);
+            }
+        }
+        v
+    }
+
+    /// The current choice of a select option.
+    pub fn current(&self) -> Option<&str> {
+        match &self.value {
+            ConfigValue::Select { current, .. } => Some(current),
+            ConfigValue::Boolean(_) => None,
+        }
+    }
+
+    /// The choices of a select option (empty for a switch).
+    pub fn choices(&self) -> &[ConfigChoice] {
+        match &self.value {
+            ConfigValue::Select { choices, .. } => choices,
+            ConfigValue::Boolean(_) => &[],
+        }
+    }
+}
+
+/// A select's choices, with groups (`{group, name, options}`) flattened.
+fn select_choices(options: &Value) -> Vec<ConfigChoice> {
+    let mut out = Vec::new();
+    for o in options.as_array().into_iter().flatten() {
+        if o["options"].is_array() {
+            out.extend(select_choices(&o["options"]));
+        } else if let Some(value) = o["value"].as_str() {
+            out.push(ConfigChoice {
+                value: value.to_string(),
+                name: o["name"].as_str().unwrap_or(value).to_string(),
+                description: o["description"].as_str().map(str::to_string),
+            });
+        }
+    }
+    out
+}
+
+/// The `configOptions` of a response or update; unknown types are skipped.
+pub fn parse_config_options(container: &Value) -> Vec<ConfigOption> {
+    container["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(ConfigOption::from_wire)
+        .collect()
+}
+
+/// What `session/new` answered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewSession {
+    pub session_id: String,
+    pub config_options: Vec<ConfigOption>,
 }
 
 /// The text of a content block (`{"type":"text","text":...}`); empty otherwise.

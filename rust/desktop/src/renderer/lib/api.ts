@@ -1,9 +1,16 @@
-import type { ApiErrorBody, ConversationSnapshot, Project, ProjectSummary, SessionView } from "../../shared/bridge";
+import type { ApiErrorBody, ConversationSnapshot, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
 
-async function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<ApiResult<T>> {
+/** What a new chat starts with (the Go spawn request's names). */
+export interface StartSettings {
+	model?: string;
+	permissionMode?: string;
+	planMode?: boolean;
+}
+
+async function call<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<ApiResult<T>> {
 	const res = await getBridge().request<T | ApiErrorBody>({ method, path, body });
 	if (res.ok) return { ok: true, data: (res.body ?? {}) as T };
 	const error = (res.body as ApiErrorBody | null) ?? {
@@ -25,8 +32,11 @@ export const api = {
 
 	listSessions: (projectId: string) => call<{ sessions: SessionView[] }>("GET", `/api/v1/sessions?project=${encodeURIComponent(projectId)}`),
 	getSession: (id: string) => call<{ session: SessionView }>("GET", sessionPath(id)),
-	createSession: (projectId: string, prompt: string) =>
-		call<{ session: SessionView }>("POST", "/api/v1/sessions", { projectId, prompt, harness: "claude-code", mode: "chat" }),
+	createSession: (projectId: string, prompt: string, settings: StartSettings = {}, harness = "claude-code") =>
+		call<{ session: SessionView }>("POST", "/api/v1/sessions", { projectId, prompt, harness, mode: "chat", ...settings }),
+	getAgentModels: (agent: string) => call<ModelsResponse>("GET", `/api/v1/agents/${encodeURIComponent(agent)}/models`),
+	getSessionModels: (id: string) => call<ModelsResponse>("GET", `${sessionPath(id)}/conversation/models`),
+	setSessionSettings: (id: string, settings: TurnSettings) => call<TurnSettings>("PATCH", `${sessionPath(id)}/conversation/settings`, settings),
 	endSession: (id: string) => call<{ ok: boolean; sessionId: string }>("DELETE", sessionPath(id)),
 	getConversation: (id: string) => call<ConversationSnapshot>("GET", `${sessionPath(id)}/conversation`),
 	sendMessage: (id: string, text: string, clientMessageId: string) =>

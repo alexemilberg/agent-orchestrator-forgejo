@@ -1549,3 +1549,177 @@ async fn a_killed_daemon_takes_its_agents_with_it() {
         "the agent's child {pid} outlived a killed daemon"
     );
 }
+
+async fn patch_settings(d: &Daemon, sid: &str, body: Value) -> (StatusCode, Value) {
+    d.json(
+        reqwest::Method::PATCH,
+        format!("/sessions/{sid}/conversation/settings"),
+        Some(body),
+    )
+    .await
+}
+
+fn model_ids(models: &Value) -> Vec<String> {
+    models["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn chat_settings_and_context_usage() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), fake_agent()).await;
+    let project_id = project(&d, work.path(), "settings").await;
+
+    // Before any chat: no models known yet, Claude Code's usual permission modes.
+    let (status, agent) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/models", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{agent}");
+    assert_eq!(agent["agentId"], "claude-code");
+    assert_eq!(agent["models"], json!([]));
+    assert_eq!(agent["permissionModes"].as_array().unwrap().len(), 4);
+    let (status, body) = d
+        .json(reqwest::Method::GET, "/agents/codex/models", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "UNKNOWN_HARNESS");
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hi", "permissionMode": "sometimes" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "INVALID_APPROVAL_MODE");
+
+    // A chat that starts with a model and permission mode: the agent gets both.
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({
+                "projectId": project_id, "prompt": "hello",
+                "model": "haiku", "permissionMode": "accept-edits"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| {
+        all_done(c, 1) && c["usage"].is_object()
+    })
+    .await;
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "accept-edits" })
+    );
+    assert_eq!(conv["usage"]["contextUsed"], 12_000);
+    assert_eq!(conv["usage"]["contextWindow"], 200_000);
+
+    let (status, models) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/models"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(model_ids(&models), ["default", "opus", "haiku"]);
+    assert_eq!(models["models"][0]["default"], true);
+    assert_eq!(models["selected"]["model"], "haiku");
+    let names: Vec<&str> = models["permissionModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["Manual", "Accept Edits", "Plan Mode", "Bypass Permissions"]
+    );
+    // A new chat now sees the models this agent offered.
+    let (_, agent) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/models", None)
+        .await;
+    assert_eq!(model_ids(&agent), ["default", "opus", "haiku"]);
+
+    // Changing settings on the running agent.
+    let (status, selected) = patch_settings(&d, &sid, json!({ "planMode": true })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(
+        selected,
+        json!({ "model": "haiku", "approvalMode": "default", "planMode": true })
+    );
+    let (status, body) = patch_settings(&d, &sid, json!({ "model": "gpt" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "MODEL_NOT_OFFERED");
+    let (status, body) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "PERMISSION_MODE_NOT_OFFERED");
+
+    // The agent leaving plan mode on its own is recorded.
+    send(&d, &sid, "exitplan").await;
+    let conv = wait_for(&d, &sid, "plan mode to end", |c| {
+        all_done(c, 2) && c["settings"].get("planMode").is_none()
+    })
+    .await;
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "default" })
+    );
+    send(&d, &sid, "hello again").await;
+    let conv = wait_for(&d, &sid, "more usage", |c| {
+        all_done(c, 3) && c["usage"]["contextUsed"] == 24_000
+    })
+    .await;
+    assert_eq!(conv["usage"]["contextWindow"], 200_000);
+
+    // After a restart the agent is stopped: a change is stored, and the
+    // resumed agent (a new process, back at its defaults) gets the chat's
+    // model and mode again.
+    d.stop().await;
+    let d = Daemon::start_in(home.path().join("aors"), fake_agent()).await;
+    let conv = conversation(&d, &sid).await;
+    assert_eq!(conv["controller"], "hibernated");
+    assert_eq!(
+        conv["usage"]["contextUsed"], 24_000,
+        "kept across the restart"
+    );
+    let (status, selected) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(
+        selected,
+        json!({ "model": "haiku", "approvalMode": "bypass-permissions" })
+    );
+    send(&d, &sid, "are you back?").await;
+    let conv = wait_for(&d, &sid, "the resumed turn", |c| {
+        all_done(c, 4) && c["usage"]["contextUsed"] == 12_000
+    })
+    .await;
+    assert_eq!(
+        texts(&conv, "assistant").last().map(String::as_str),
+        Some("(resumed) You said: are you back?.")
+    );
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "bypass-permissions" }),
+        "re-applied to the new agent, not reset to its defaults"
+    );
+
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = patch_settings(&d, &sid, json!({ "model": "opus" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "SESSION_TERMINATED");
+    d.stop().await;
+}

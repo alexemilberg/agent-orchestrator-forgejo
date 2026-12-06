@@ -480,7 +480,66 @@ mod tests {
             updated_at: now,
             last_activity_at: now,
             hibernated_at: None,
+            model: String::new(),
+            permission_mode: String::new(),
+            config_options: String::new(),
+            context_used: 0,
+            context_window: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn settings_catalog_and_usage_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .write(|c| {
+                let mut first = session("p-1", "p", 1);
+                first.model = "opus".into();
+                first.permission_mode = "plan".into();
+                sessions::insert(c, &first)?;
+                sessions::insert(c, &session("p-2", "p", 2))?;
+                let got = sessions::get(c, "p-1")?.unwrap();
+                assert_eq!(
+                    (got.model.as_str(), got.permission_mode.as_str()),
+                    ("opus", "plan")
+                );
+                assert_eq!(sessions::latest_config_options(c, "claude-code")?, None);
+
+                let later = Utc::now() + chrono::Duration::seconds(5);
+                sessions::update(
+                    c,
+                    "p-1",
+                    &SessionPatch {
+                        config_options: Some(r#"[{"id":"model"}]"#.into()),
+                        context_used: Some(52_000),
+                        context_window: Some(200_000),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                sessions::update(
+                    c,
+                    "p-2",
+                    &SessionPatch {
+                        config_options: Some(r#"[{"id":"newer"}]"#.into()),
+                        model: Some("haiku".into()),
+                        ..Default::default()
+                    },
+                    later,
+                )?;
+                let got = sessions::get(c, "p-1")?.unwrap();
+                assert_eq!((got.context_used, got.context_window), (52_000, 200_000));
+                assert_eq!(got.model, "opus", "untouched by another chat");
+                assert_eq!(
+                    sessions::latest_config_options(c, "claude-code")?.as_deref(),
+                    Some(r#"[{"id":"newer"}]"#),
+                    "the most recently updated chat's catalog"
+                );
+                assert_eq!(sessions::latest_config_options(c, "codex")?, None);
+                Ok(((), Vec::<NewEvent>::new()))
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

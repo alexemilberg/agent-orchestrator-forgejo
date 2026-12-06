@@ -13,6 +13,12 @@
 //! - `session_info_update` → the session's name, unless the user named it.
 //! - `session/request_permission` → a pending `approval` activity; the
 //!   session waits for input until the user picks one of the offered options.
+//! - `config_option_update` / `current_mode_update` → the chat's settings
+//!   catalog, model and permission mode (see `settings`).
+//! - `usage_update` → how full the context window is.
+//!
+//! When the agent starts (new or reopened) it gets the chat's model and
+//! permission mode, if they differ from its own and it offers them.
 //!
 //! Every change is written with a `session_updated` event (the Go payload:
 //! `id`, `sessionId`, `conversationId`, `activity`, `isTerminated`).
@@ -22,8 +28,8 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use ao_acp::{
-    AcpError, AgentProcess, Client, Incoming, LaunchSpec, PermissionOutcome, PermissionResponder,
-    SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    AcpError, AgentProcess, Client, ConfigOption, Incoming, LaunchSpec, PermissionOutcome,
+    PermissionResponder, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
 };
 use ao_store::conversation::{self, ActivityPatch, NewActivity, NewMessage};
 use ao_store::sessions::{self, SessionPatch, activity};
@@ -35,6 +41,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::envelope::ApiError;
+use crate::settings::{self, Change};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -49,6 +56,12 @@ pub enum Command {
     Resolve {
         request_id: String,
         option_id: String,
+        reply: oneshot::Sender<Result<(), ApiError>>,
+    },
+    /// Changes the model and/or permission mode now (the running turn may
+    /// already use the new mode; the model applies from the next request).
+    Settings {
+        change: Change,
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
     Terminate {
@@ -108,6 +121,7 @@ pub fn spawn(
         provider_session: String::new(),
         running: None,
         approvals: HashMap::new(),
+        catalog: Vec::new(),
         dirty: false,
     };
     tokio::spawn(actor.run(launch, commands, on_exit));
@@ -138,6 +152,8 @@ struct Actor {
     provider_session: String,
     running: Option<Running>,
     approvals: HashMap<String, Approval>,
+    /// The agent's settings catalog, as it last reported it.
+    catalog: Vec<ConfigOption>,
     /// Written but not yet announced.
     dirty: bool,
 }
@@ -243,7 +259,7 @@ impl Actor {
                     }
                 }
                 match reopen {
-                    Ok(()) => Some(earlier),
+                    Ok(catalog) => Some((earlier, catalog)),
                     Err(e) if e.is_resource_not_found() => {
                         lost = true;
                         None
@@ -262,17 +278,22 @@ impl Actor {
             }
             None => None,
         };
-        let provider_session = match reopened {
-            Some(id) => id,
-            None => process
-                .client
-                .new_session(&spec.cwd)
-                .await
-                .map_err(|e| format!("The agent could not open a session: {}", explain(e)))?,
+        let (provider_session, catalog) = match reopened {
+            Some(reopened) => reopened,
+            None => {
+                let opened =
+                    process.client.new_session(&spec.cwd).await.map_err(|e| {
+                        format!("The agent could not open a session: {}", explain(e))
+                    })?;
+                (opened.session_id, opened.config_options)
+            }
         };
 
         self.client = Some(process.client.clone());
         self.provider_session = provider_session.clone();
+        self.catalog = catalog;
+        self.apply_stored_settings().await;
+        let (stored, model, mode) = self.settings_row();
         let id = self.session_id.clone();
         self.commit(move |c| {
             let now = Utc::now();
@@ -302,6 +323,9 @@ impl Actor {
                     activity_state: Some(activity::IDLE.into()),
                     provision_error: Some(String::new()),
                     hibernated: Some(false),
+                    config_options: stored,
+                    model,
+                    permission_mode: mode,
                     ..Default::default()
                 },
                 now,
@@ -476,7 +500,7 @@ impl Actor {
             Command::Interrupt { reply } => {
                 let _ = reply.send(Err(driver_unavailable()));
             }
-            Command::Resolve { reply, .. } => {
+            Command::Resolve { reply, .. } | Command::Settings { reply, .. } => {
                 let _ = reply.send(Err(driver_unavailable()));
             }
             Command::Terminate { reply } => {
@@ -498,6 +522,132 @@ impl Actor {
                 let _ = reply.send(());
             }
         }
+    }
+
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    /// The catalog, model and mode to store, from what the agent reported.
+    /// Without a catalog the stored (wanted) values stay as they are.
+    fn settings_row(&self) -> (Option<String>, Option<String>, Option<String>) {
+        if self.catalog.is_empty() {
+            return (None, None, None);
+        }
+        let current = |kind| settings::current(&self.catalog, kind).map(str::to_string);
+        (
+            Some(settings::to_stored(&self.catalog)),
+            current("model"),
+            current("mode"),
+        )
+    }
+
+    async fn save_settings(&mut self) {
+        let (stored, model, mode) = self.settings_row();
+        let id = self.session_id.clone();
+        self.commit(move |c| {
+            sessions::update(
+                c,
+                &id,
+                &SessionPatch {
+                    config_options: stored,
+                    model,
+                    permission_mode: mode,
+                    ..Default::default()
+                },
+                Utc::now(),
+            )
+            .map(|_| ())
+        })
+        .await;
+    }
+
+    /// Gives a freshly opened agent the chat's model and mode, where they
+    /// differ from its own and it offers them. A value it does not offer is
+    /// dropped: the chat then shows what the agent actually runs.
+    async fn apply_stored_settings(&mut self) {
+        let id = self.session_id.clone();
+        let wanted = match self
+            .store
+            .read(move |c| Ok(sessions::get(c, &id)?.map(|s| (s.model, s.permission_mode))))
+            .await
+        {
+            Ok(Some(wanted)) => wanted,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(session = %self.session_id, error = %format!("{err:#}"), "could not read the chat's settings");
+                return;
+            }
+        };
+        for (kind, value) in [("model", wanted.0), ("mode", wanted.1)] {
+            if value.is_empty()
+                || settings::current(&self.catalog, kind) == Some(value.as_str())
+                || !settings::offers(&self.catalog, kind, &value)
+            {
+                continue;
+            }
+            if let Err(err) = self.set_option(kind, &value).await {
+                tracing::warn!(session = %self.session_id, setting = kind, %value, error = %err, "the agent did not take the chat's setting");
+            }
+        }
+    }
+
+    /// Sets the agent's `kind` option (`model` or `mode`) and records the
+    /// catalog it answers. `Ok(false)` when the agent has no such option.
+    async fn set_option(&mut self, kind: &str, value: &str) -> Result<bool, AcpError> {
+        let Some(option_id) = settings::find(&self.catalog, kind).map(|o| o.id.clone()) else {
+            return Ok(false);
+        };
+        let Some(client) = self.client.clone() else {
+            return Err(AcpError::Closed("the agent is not running".into()));
+        };
+        match client
+            .set_config_option(&self.provider_session, &option_id, json!(value))
+            .await?
+        {
+            Some(catalog) => self.catalog = catalog,
+            None => settings::set_current(&mut self.catalog, kind, value),
+        }
+        Ok(true)
+    }
+
+    async fn change_settings(&mut self, change: Change) -> Result<(), ApiError> {
+        let failed = |e: AcpError| {
+            ApiError::conflict(
+                "CHAT_SETTINGS_FAILED",
+                format!("The agent did not accept the setting: {e}"),
+            )
+        };
+        let mut result = Ok(());
+        for (kind, value) in [("model", &change.model), ("mode", &change.mode)] {
+            let Some(value) = value else { continue };
+            if !settings::offers(&self.catalog, kind, value) {
+                result = Err(ApiError::bad_request(
+                    if kind == "model" {
+                        "MODEL_NOT_OFFERED"
+                    } else {
+                        "PERMISSION_MODE_NOT_OFFERED"
+                    },
+                    format!("This agent does not offer {value:?} right now."),
+                ));
+                break;
+            }
+            match self.set_option(kind, value).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    result = Err(ApiError::bad_request(
+                        "CHAT_SETTING_UNSUPPORTED",
+                        format!("This agent has no {kind} setting."),
+                    ));
+                    break;
+                }
+                Err(e) => {
+                    result = Err(failed(e));
+                    break;
+                }
+            }
+        }
+        // Record what did apply, including a first change before a failure.
+        self.save_settings().await;
+        result
     }
 
     // ── Commands ────────────────────────────────────────────────────────────
@@ -532,6 +682,9 @@ impl Actor {
                 reply,
             } => {
                 let _ = reply.send(self.resolve(&request_id, &option_id).await);
+            }
+            Command::Settings { change, reply } => {
+                let _ = reply.send(self.change_settings(change).await);
             }
             Command::Terminate { reply } => {
                 // Handled in `serve`, which owns the process.
@@ -764,6 +917,42 @@ impl Actor {
             }
             return;
         }
+        // Settings and usage can change between turns too.
+        match update {
+            SessionUpdate::ConfigOptions(catalog) => {
+                self.catalog = catalog;
+                self.save_settings().await;
+                return;
+            }
+            SessionUpdate::CurrentMode { mode_id } => {
+                settings::set_current(&mut self.catalog, "mode", &mode_id);
+                self.save_settings().await;
+                return;
+            }
+            SessionUpdate::Usage { used, size } => {
+                let id = self.session_id.clone();
+                let (used, size) = (
+                    i64::try_from(used).unwrap_or(i64::MAX),
+                    i64::try_from(size).unwrap_or(i64::MAX),
+                );
+                self.quiet(move |c| {
+                    sessions::update(
+                        c,
+                        &id,
+                        &SessionPatch {
+                            context_used: Some(used),
+                            context_window: Some(size),
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )
+                    .map(|_| ())
+                })
+                .await;
+                return;
+            }
+            _ => {}
+        }
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -930,7 +1119,11 @@ impl Actor {
                     }
                 }
             }
-            SessionUpdate::SessionInfo { .. } | SessionUpdate::Other { .. } => {}
+            SessionUpdate::SessionInfo { .. }
+            | SessionUpdate::ConfigOptions(_)
+            | SessionUpdate::CurrentMode { .. }
+            | SessionUpdate::Usage { .. }
+            | SessionUpdate::Other { .. } => {}
         }
     }
 

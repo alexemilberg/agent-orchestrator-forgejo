@@ -1,7 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, ConversationSnapshot, DaemonState, ProjectSummary, SessionView } from "../shared/bridge";
+import type { ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView } from "../shared/bridge";
 import { api } from "./lib/api";
 import { getBridge } from "./bridge";
+
+/**
+ * The models and permission modes to offer: a chat's (`sessionId`), or what
+ * a new chat can start with. Loaded again whenever `key` changes, so a
+ * chat's list follows its agent starting and its settings changing.
+ */
+export function useModels(sessionId: string | null, key: string, enabled: boolean): ModelsResponse | null {
+	const [models, setModels] = useState<ModelsResponse | null>(null);
+	useEffect(() => {
+		if (!enabled) return;
+		let current = true;
+		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels("claude-code")).then((res) => {
+			if (current && res.ok) setModels(res.data);
+		});
+		return () => {
+			current = false;
+		};
+	}, [sessionId, key, enabled]);
+	return models;
+}
 
 export function useDaemonState(): DaemonState {
 	const [state, setState] = useState<DaemonState>({ phase: "starting" });
