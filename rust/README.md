@@ -35,7 +35,8 @@ Crates for later phases are added when they are needed.
   `session/load`). Agent process trees end with the chat, and on Windows with
   the daemon however it ends (job objects). See [Chat](#chat) and
   [Process lifecycle](#process-lifecycle).
-- [ ] **4. Worktrees.** A git worktree and branch per session.
+- [x] **4. Worktrees.** A git worktree and branch per session. See
+  [Worktrees](#worktrees).
 
 Later, roughly in order: Codex (app-server protocol), model and permission
 pickers, terminals, PR tracking (GitHub and Forgejo).
@@ -97,10 +98,9 @@ the desktop app reconnects from its last `seq` and replays what it missed.
 
 ## Chat
 
-A chat is a session that runs Claude Code over ACP in the project's folder
-(per-session worktrees are Phase 4). The daemon starts one agent process per
-chat and keeps it while the chat is open; turns sent while one runs are queued
-and run in order.
+A chat is a session that runs Claude Code over ACP in its own git worktree.
+The daemon starts one agent process per chat and keeps it while the chat is
+open; turns sent while one runs are queued and run in order.
 
 **Launching Claude Code** works like the Go `claudeacp` driver:
 
@@ -125,6 +125,8 @@ It answers by prompt: "permission" asks before an edit, "slow" streams until
 stopped, "fail" errors, "exit" crashes mid-turn, "child" starts a long-lived
 child process (to test cleanup), anything else thinks, reads a file and
 echoes the prompt; in a resumed conversation replies start with "(resumed)".
+Its session bookkeeping lives in the temp directory, outside the chat's
+worktree, so it is not uncommitted work.
 
 **What is stored**, in the Go shapes: one conversation per chat (its id is the
 session id) with turns, messages and activities that share one `sequence`;
@@ -148,7 +150,10 @@ Error codes as in Go: `PROJECT_ID_REQUIRED`, `PROJECT_NOT_FOUND`,
 `CHAT_MESSAGE_EMPTY`, `CHAT_NO_ACTIVE_TURN`, `CHAT_DECISION_REQUIRED`,
 `CHAT_DECISION_NOT_OFFERED`, `CHAT_REQUEST_NOT_PENDING`,
 `CHAT_DRIVER_UNAVAILABLE` (the agent is not running); plus Rust-only
-`MODE_NOT_SUPPORTED` (only `chat`) and `PROJECT_FOLDER_MISSING`.
+`MODE_NOT_SUPPORTED` (only `chat`) and `PROJECT_FOLDER_MISSING`. Creating a
+chat fails with `WORKTREE_CREATE_FAILED` when its worktree cannot be made;
+resuming one whose folder and branch are both gone fails with
+`WORKTREE_MISSING`.
 
 **Resuming.** A chat without a running agent (the daemon restarted, the
 agent crashed or never started) that has not been ended accepts messages: the
@@ -166,6 +171,34 @@ shown idle and hibernated (`hibernatedAt`, snapshot controller
 **Not yet** (later phases): model, effort and permission-mode pickers;
 attachments, steering, editing and branching turns; conversation paging;
 hibernating idle chats on purpose; other agents.
+
+## Worktrees
+
+Each chat works in `<data>/worktrees/<project id>/<session id>`, on a new
+branch `orchestrator/<session id>` (`-2`, `-3`, ... when that name is taken).
+The branch starts from the repository's default: the cached `origin/HEAD`, or
+`origin`'s HEAD when nothing is cached, fetched first so the chat starts from
+the latest commit. A repository with no remote starts from the project's
+current branch (or commit). The project folder itself is never checked out
+onto the session branch.
+
+While the worktree is created the session's `displayStatus` is "Preparing the
+worktree" and its `workspace` is `{kind: "worktree", state: "preparing", note:
+"Preparing the worktree"}`. Once it is ready, `workspace.state` is `ready` and
+the session also reports Go's `branch`, `workspacePath`, `diffBaseRef` and
+`diffBaseSha` (`workspace.base` is `{ref, sha}`). A chat from before worktrees
+reports `workspace.kind` `project`.
+
+Sending a message after the worktree folder was deleted checks the branch out
+again. Ending a chat removes the worktree and stores the result on
+`workspace`: `state` `removed`, or `kept` with note `uncommitted changes` when
+modified or untracked files were left. The branch is deleted only when it
+still points at `diffBaseSha`; commits on it stay, and the note is then "The
+branch was kept". The slim app shows the branch beside the chat title, and
+after a chat ends it says whether the worktree was removed or kept, with an
+Open folder button when the folder is still there. A worktree that cannot be
+created leaves the chat exited, with the git error in `provisionError` and
+`workspace.note`, and the spawn answers `WORKTREE_CREATE_FAILED`.
 
 ## Running it
 
@@ -217,6 +250,7 @@ this one on 3301).
 | `~/.ao/rust/running.json` | `{pid, port, startedAt, version, token}`; owner-only on Unix |
 | `~/.ao/rust/aors.lock` | Single-instance lock, held by the OS while the daemon runs |
 | `~/.ao/rust/data/aors.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `aors` is refused, not downgraded |
+| `~/.ao/rust/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
 | `~/.ao/rust/logs/daemon.log` | Daemon stderr, when started by the desktop app |
 | `~/.ao/rust/electron/` | The packaged desktop app's Electron profile |
 | `~/.ao/rust/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |

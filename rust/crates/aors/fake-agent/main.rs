@@ -10,13 +10,14 @@
 //!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
 //! - anything else: a thought, a file read, then streamed text echoing the prompt.
 //!
-//! Sessions it creates are remembered in `.fake-acp-sessions` in its working
-//! folder (the project), so a later process can `session/resume` or
-//! `session/load` them; an unknown id is "resource not found" (-32002), as
-//! when an agent has lost a conversation. `session/load` replays one update
-//! ("REPLAYED") before answering. If `.fake-acp-no-resume` exists there, it
-//! advertises only `loadSession`, not `sessionCapabilities.resume`. Replies in a
-//! reopened session start with "(resumed) ".
+//! Sessions it creates are remembered under the temp directory, keyed by the
+//! working folder, so a later process can `session/resume` or `session/load`
+//! them and the files are not uncommitted work in the chat's worktree. An
+//! unknown id is "resource not found" (-32002), as when an agent has lost a
+//! conversation. `session/load` replays one update ("REPLAYED") before
+//! answering. If `no-resume` exists in that bookkeeping folder, it advertises
+//! only `loadSession`, not `sessionCapabilities.resume`. Replies in a reopened
+//! session start with "(resumed) ".
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -181,22 +182,45 @@ impl Agent {
     }
 }
 
-const SESSIONS_FILE: &str = ".fake-acp-sessions";
-const NO_RESUME_FILE: &str = ".fake-acp-no-resume";
+/// Bookkeeping for the process's working folder: `<temp>/aors-fake-acp/<fnv of
+/// the canonical path>/`, holding `sessions` and an optional `no-resume`.
+/// The key must match `fake_bookkeeping` in `tests/api.rs`.
+fn bookkeeping_dir() -> std::path::PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let abs = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    let key = format!("{:016x}", fnv1a(abs.as_os_str().as_encoded_bytes()));
+    let dir = std::env::temp_dir().join("aors-fake-acp").join(key);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
 
 fn remember(session: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(SESSIONS_FILE)
+        .open(bookkeeping_dir().join("sessions"))
     {
         let _ = writeln!(f, "{session}");
     }
 }
 
 fn known(session: &str) -> bool {
-    std::fs::read_to_string(SESSIONS_FILE).is_ok_and(|all| all.lines().any(|l| l == session))
+    std::fs::read_to_string(bookkeeping_dir().join("sessions"))
+        .is_ok_and(|all| all.lines().any(|l| l == session))
+}
+
+fn resume_disabled() -> bool {
+    bookkeeping_dir().join("no-resume").is_file()
 }
 
 fn main() {
@@ -225,7 +249,7 @@ async fn serve() {
                 agent
                     .answer(&id, json!({
                         "protocolVersion": 1,
-                        "agentCapabilities": if std::path::Path::new(NO_RESUME_FILE).exists() {
+                        "agentCapabilities": if resume_disabled() {
                             json!({ "loadSession": true })
                         } else {
                             json!({ "loadSession": true, "sessionCapabilities": { "resume": {} } })

@@ -187,7 +187,7 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 					className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 				/>
 				<div className="flex items-center justify-between gap-2 pl-1.5">
-					<span className="text-caption text-passive">Runs in the project folder</span>
+					<span className="text-caption text-passive">Each chat works on its own branch</span>
 					<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
 						{starting ? "Starting…" : "Start chat"}
 					</Button>

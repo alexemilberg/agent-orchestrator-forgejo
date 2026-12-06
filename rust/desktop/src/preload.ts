@@ -20,6 +20,7 @@ const bridge: AorsBridge = {
 		};
 	},
 	pickFolder: () => ipcRenderer.invoke(IPC.pickFolder),
+	openPath: (folder: string) => ipcRenderer.invoke(IPC.openPath, folder),
 };
 
 contextBridge.exposeInMainWorld("aors", bridge);

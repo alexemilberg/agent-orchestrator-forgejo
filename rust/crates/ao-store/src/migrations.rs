@@ -111,6 +111,20 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN hibernated_at TEXT;
     "#,
+    // 4: the git worktree a chat works in, and the commit its branch started from.
+    r#"
+    ALTER TABLE sessions ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN base_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN base_sha TEXT NOT NULL DEFAULT '';
+    "#,
+    // 5: what the chat's workspace is, and what removing it did.
+    // state: preparing | ready | removed | kept. note explains preparing,
+    // a kept worktree, or a branch that was left behind.
+    r#"
+    ALTER TABLE sessions ADD COLUMN workspace_kind TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN workspace_state TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN workspace_note TEXT NOT NULL DEFAULT '';
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -152,6 +166,12 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, LATEST);
+        conn.execute(
+            "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note
+             FROM sessions",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

@@ -108,8 +108,8 @@ impl Daemon {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+fn git_cmd(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
         .arg("-C")
         .arg(dir)
         .args([
@@ -121,9 +121,56 @@ fn git(dir: &Path, args: &[&str]) {
             "commit.gpgsign=false",
         ])
         .args(args)
-        .status()
-        .expect("git is installed");
-    assert!(status.success(), "git {args:?} failed");
+        .output()
+        .expect("git is installed")
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = git_cmd(dir, args);
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = git_cmd(dir, args);
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn branch_exists(repo: &Path, branch: &str) -> bool {
+    git_cmd(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .status
+    .success()
+}
+
+/// The fake agent's bookkeeping folder for a worktree. Must match
+/// `bookkeeping_dir` in `fake-agent/main.rs`: the temp dir, keyed by FNV-1a of
+/// the canonical path, so those files are not uncommitted work.
+fn fake_bookkeeping(workspace: &Path) -> PathBuf {
+    let abs = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in abs.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    std::env::temp_dir()
+        .join("aors-fake-acp")
+        .join(format!("{hash:016x}"))
 }
 
 /// A repository at `parent/name`, with one commit unless `unborn`.
@@ -1118,7 +1165,7 @@ async fn crashes_start_failures_and_bad_requests() {
 
 /// A chat that was streaming when the daemon stopped, seen by a new daemon on
 /// the same home. `prepare` runs between the two (to change what the fake
-/// agent will find in the project folder).
+/// agent will find in the chat's worktree).
 async fn restarted_chat(
     name: &str,
     prepare: impl FnOnce(&Path),
@@ -1132,8 +1179,12 @@ async fn restarted_chat(
         texts(c, "assistant").iter().any(|t| t.contains("tick"))
     })
     .await;
+    let workspace = session(&d, &sid).await["workspacePath"]
+        .as_str()
+        .expect("the chat's worktree")
+        .to_string();
     d.stop().await;
-    prepare(&work.path().join(name));
+    prepare(Path::new(&workspace));
     let d = Daemon::start_in(home.path().join("aors"), fake_agent()).await;
     (d, project_id, sid, home, work)
 }
@@ -1203,10 +1254,118 @@ async fn a_restart_hibernates_chats_and_a_message_resumes_them() {
 }
 
 #[tokio::test]
+async fn a_chat_works_on_its_own_branch() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let dir = repo(work.path(), "branched", false);
+    let (status, body) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let project_id = body["project"]["id"].as_str().unwrap().to_string();
+    let project_branch = git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let project_head = git_out(&dir, &["rev-parse", "HEAD"]);
+
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first chat", |c| all_done(c, 1)).await;
+    let s = session(&d, &sid).await;
+    let branch = format!("orchestrator/{sid}");
+    assert_eq!(s["branch"], branch);
+    assert_eq!(s["diffBaseSha"], project_head);
+    assert_eq!(s["diffBaseRef"], format!("refs/heads/{project_branch}"));
+    assert_eq!(s["workspace"]["kind"], "worktree");
+    assert_eq!(s["workspace"]["state"], "ready");
+    assert_eq!(s["workspace"]["path"], s["workspacePath"]);
+    assert_eq!(s["workspace"]["base"]["ref"], s["diffBaseRef"]);
+    assert_eq!(s["workspace"]["base"]["sha"], project_head);
+    assert!(s["workspace"].get("note").is_none(), "{s}");
+    let wt = PathBuf::from(s["workspacePath"].as_str().unwrap());
+    assert!(
+        wt.ends_with(Path::new(&project_id).join(&sid)),
+        "{}",
+        wt.display()
+    );
+    assert_eq!(git_out(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+    assert_eq!(
+        git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        project_branch,
+        "the project folder stays on its own branch"
+    );
+
+    // Uncommitted work is kept: ending the chat does not delete the folder.
+    std::fs::write(wt.join("draft.txt"), "unsaved").unwrap();
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(wt.join("draft.txt").is_file(), "the draft survives");
+    assert!(branch_exists(&dir, &branch));
+    let ended = session(&d, &sid).await;
+    assert_eq!(ended["workspace"]["state"], "kept");
+    assert_eq!(ended["workspace"]["note"], "uncommitted changes");
+
+    // A commit belongs to the user: the folder goes, the branch stays.
+    let committed = spawn_chat(&d, &project_id, "hello again").await;
+    wait_for(&d, &committed, "the committing chat", |c| all_done(c, 1)).await;
+    let committed_session = session(&d, &committed).await;
+    let committed_branch = committed_session["branch"].as_str().unwrap().to_string();
+    let committed_wt = PathBuf::from(committed_session["workspacePath"].as_str().unwrap());
+    std::fs::write(committed_wt.join("work.txt"), "saved").unwrap();
+    git(&committed_wt, &["add", "work.txt"]);
+    git(&committed_wt, &["commit", "-q", "-m", "work"]);
+    let (status, _) = d
+        .json(
+            reqwest::Method::DELETE,
+            format!("/sessions/{committed}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!committed_wt.exists(), "a clean worktree is removed");
+    assert!(
+        branch_exists(&dir, &committed_branch),
+        "commits stay on {committed_branch}"
+    );
+    assert_eq!(
+        session(&d, &committed).await["workspace"]["state"],
+        "removed"
+    );
+    assert_eq!(
+        session(&d, &committed).await["workspace"]["note"],
+        "The branch was kept"
+    );
+
+    // Nothing of the user's is left: the folder and the unused branch go.
+    let clean = spawn_chat(&d, &project_id, "and once more").await;
+    wait_for(&d, &clean, "the clean chat", |c| all_done(c, 1)).await;
+    let clean_session = session(&d, &clean).await;
+    let clean_branch = clean_session["branch"].as_str().unwrap().to_string();
+    let clean_wt = PathBuf::from(clean_session["workspacePath"].as_str().unwrap());
+    assert!(
+        !clean_wt.join(".fake-acp-sessions").exists(),
+        "the fake agent's bookkeeping stays out of the worktree"
+    );
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{clean}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!clean_wt.exists());
+    assert!(!branch_exists(&dir, &clean_branch));
+    let ended = session(&d, &clean).await;
+    assert_eq!(ended["workspace"]["state"], "removed");
+    assert!(ended["workspace"].get("note").is_none(), "{ended}");
+    assert_eq!(
+        git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        project_branch
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn resuming_through_session_load_drops_the_replay() {
     // This agent advertises session/load but not session/resume.
     let (d, _project, sid, _home, _work) = restarted_chat("loady", |repo| {
-        std::fs::write(repo.join(".fake-acp-no-resume"), "").unwrap()
+        let dir = fake_bookkeeping(repo);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("no-resume"), "").unwrap();
     })
     .await;
     send(&d, &sid, "remember me?").await;
@@ -1224,7 +1383,7 @@ async fn resuming_through_session_load_drops_the_replay() {
 async fn a_forgotten_conversation_starts_over_and_says_so() {
     // The agent no longer knows the conversation (resume answers -32002).
     let (d, _project, sid, _home, _work) = restarted_chat("forgetful", |repo| {
-        std::fs::remove_file(repo.join(".fake-acp-sessions")).unwrap()
+        std::fs::remove_file(fake_bookkeeping(repo).join("sessions")).unwrap()
     })
     .await;
     send(&d, &sid, "who are you?").await;

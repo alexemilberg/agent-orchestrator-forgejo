@@ -45,7 +45,11 @@ pub async fn serve(
     let _lock = acquire_instance_lock(paths)?;
     // Opened only once the lock is held: one daemon per database.
     let store = ao_store::Store::open(&paths.data_dir.join("aors.db"))?;
-    let sessions = crate::sessions::Sessions::new(store.clone(), opts.agents.clone());
+    let sessions = crate::sessions::Sessions::new(
+        store.clone(),
+        opts.agents.clone(),
+        paths.data_dir.join("worktrees"),
+    );
     sessions.recover().await?;
 
     let token = match opts.token {

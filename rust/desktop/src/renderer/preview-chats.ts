@@ -22,6 +22,13 @@ function view(id: string, projectId: string, displayName: string, status = "idle
 		activity: { state: status === "working" ? "active" : status === "needs_input" ? "waiting_input" : "idle", lastActivityAt: now() },
 		isTerminated: status === "terminated",
 		provisionState: "ready",
+		branch: `orchestrator/${id}`,
+		workspace: {
+			kind: "worktree",
+			path: `/home/me/.ao/rust/dev/data/worktrees/${projectId}/${id}`,
+			base: { ref: "refs/heads/main", sha: "0123abcd" },
+			state: "ready",
+		},
 		createdAt: now(),
 		updatedAt: now(),
 	};
@@ -141,6 +148,12 @@ export function createPreviewChats(emit: Emit) {
 				for (const t of chat.conv.turns) if (t.state === "running") t.state = "cancelled";
 				for (const m of chat.conv.messages) m.streaming = false;
 				touch(chat, "terminated");
+				chat.view.workspace = {
+					kind: "worktree",
+					path: chat.view.workspace?.path,
+					state: "kept",
+					note: "uncommitted changes",
+				};
 				return ok(200, { ok: true, sessionId: chat.view.id });
 			}
 			if (parts[2] !== "conversation") return notFound();

@@ -9,11 +9,12 @@
 //!
 //! Paths, JSON shapes and error codes follow the Go daemon's OpenAPI spec
 //! (`ControllersSessionView`, `ConversationSnapshotResponse`, ...), filled in
-//! as far as this port has the facts. Sessions run Claude Code over ACP in
-//! the project's folder; one task per session owns its agent ([`crate::chat`]).
+//! as far as this port has the facts. Each chat runs Claude Code over ACP in
+//! its own git worktree ([`crate::worktree`]); one task per session owns its
+//! agent ([`crate::chat`]).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -33,10 +34,25 @@ use crate::agent::{AgentSettings, HARNESS_CLAUDE_CODE};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
+use crate::worktree::{Removal, Worktrees};
+
+/// What a chat's `workspace` object reports.
+mod workspace {
+    pub const KIND_WORKTREE: &str = "worktree";
+    pub const KIND_PROJECT: &str = "project";
+    pub const PREPARING: &str = "preparing";
+    pub const READY: &str = "ready";
+    pub const REMOVED: &str = "removed";
+    pub const KEPT: &str = "kept";
+    pub const NOTE_PREPARING: &str = "Preparing the worktree";
+    pub const NOTE_UNCOMMITTED: &str = "uncommitted changes";
+    pub const NOTE_BRANCH_KEPT: &str = "The branch was kept";
+}
 
 pub struct Sessions {
     store: Store,
     agents: AgentSettings,
+    worktrees: Worktrees,
     /// Sessions whose agent task is alive.
     /// Each entry carries the generation it was registered with, so an agent
     /// that exits late cannot unregister the one that replaced it.
@@ -95,10 +111,11 @@ fn internal(e: anyhow::Error) -> ApiError {
 }
 
 impl Sessions {
-    pub fn new(store: Store, agents: AgentSettings) -> Arc<Self> {
+    pub fn new(store: Store, agents: AgentSettings, worktrees_root: PathBuf) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             store,
             agents,
+            worktrees: Worktrees::new(worktrees_root),
             live: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
             me: me.clone(),
@@ -240,25 +257,35 @@ impl Sessions {
         }
 
         let prefix = projects::resolve_session_prefix(&project);
-        let workspace = project.path.clone();
-        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
-        let turn_for_write = first_turn.clone();
+        let repo = PathBuf::from(&project.path);
         let explicit = display_name.is_some();
         let name = display_name.unwrap_or_default();
-        let project_for_write = project_id.clone();
-        let (session, _) = self
+        let project_for_id = project_id.clone();
+        let managed_root = self.worktrees.managed_root().to_path_buf();
+        // The id names the branch and the folder, so it is reserved first.
+        // The chat is announced while the worktree is still being prepared;
+        // a failure leaves the chat recorded with the error.
+        let (session_id, _) = self
             .store
             .write(move |c| {
                 let now = Utc::now();
-                let number = sessions::next_number(c, &project_for_write)?;
+                let number = sessions::next_number(c, &project_for_id)?;
+                let id = format!("{prefix}-{number}");
+                let path = managed_root.join(&project_for_id).join(&id);
                 let record = SessionRecord {
-                    id: format!("{prefix}-{number}"),
-                    project_id: project_for_write.clone(),
+                    id: id.clone(),
+                    project_id: project_for_id.clone(),
                     number,
                     display_name: name,
                     display_name_explicit: explicit,
                     harness: HARNESS_CLAUDE_CODE.into(),
-                    workspace_path: workspace,
+                    workspace_path: path.display().to_string(),
+                    branch: String::new(),
+                    base_ref: String::new(),
+                    base_sha: String::new(),
+                    workspace_kind: workspace::KIND_WORKTREE.into(),
+                    workspace_state: workspace::PREPARING.into(),
+                    workspace_note: workspace::NOTE_PREPARING.into(),
                     activity_state: activity::STARTING.into(),
                     is_terminated: false,
                     provider_session_id: String::new(),
@@ -271,24 +298,98 @@ impl Sessions {
                     hibernated_at: None,
                 };
                 sessions::insert(c, &record)?;
-                if let Some((turn, prompt)) = &turn_for_write {
-                    add_user_turn(c, &record.id, turn, prompt, "")?;
-                }
                 let created = NewEvent {
-                    project_id: project_for_write,
-                    session_id: Some(record.id.clone()),
+                    project_id: project_for_id.clone(),
+                    session_id: Some(id.clone()),
                     event_type: "session_created",
-                    payload: json!({ "id": record.id, "sessionId": record.id, "projectId": record.project_id }),
+                    payload: json!({
+                        "id": &id,
+                        "sessionId": &id,
+                        "projectId": &project_for_id,
+                    }),
                 };
-                let session = sessions::get(c, &record.id)?.expect("just inserted");
-                Ok((session, vec![created]))
+                Ok((record.id, vec![created]))
+            })
+            .await
+            .map_err(internal)?;
+
+        let worktree = match self.worktrees.create(&repo, &project_id, &session_id).await {
+            Ok(worktree) => worktree,
+            Err(err) => {
+                let id = session_id.clone();
+                let message = err.clone();
+                if let Err(store_err) = self
+                    .store
+                    .write(move |c| {
+                        sessions::update(
+                            c,
+                            &id,
+                            &SessionPatch {
+                                activity_state: Some(activity::EXITED.into()),
+                                provision_error: Some(message.clone()),
+                                workspace_state: Some(String::new()),
+                                workspace_note: Some(message),
+                                ..Default::default()
+                            },
+                            Utc::now(),
+                        )?;
+                        Ok(((), updated_event(c, &id)?))
+                    })
+                    .await
+                {
+                    tracing::warn!(
+                        session = %session_id,
+                        error = %format!("{store_err:#}"),
+                        "could not record the worktree failure"
+                    );
+                }
+                return Err(ApiError::conflict("WORKTREE_CREATE_FAILED", err));
+            }
+        };
+
+        let workspace = worktree.path.display().to_string();
+        let branch = worktree.branch.clone();
+        let base_ref = worktree.base_ref.clone();
+        let base_sha = worktree.base_sha.clone();
+        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
+        let turn_for_write = first_turn.clone();
+        let id_for_write = session_id.clone();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                sessions::update(
+                    c,
+                    &id_for_write,
+                    &SessionPatch {
+                        workspace_path: Some(workspace),
+                        branch: Some(branch),
+                        base_ref: Some(base_ref),
+                        base_sha: Some(base_sha),
+                        workspace_kind: Some(workspace::KIND_WORKTREE.into()),
+                        workspace_state: Some(workspace::READY.into()),
+                        workspace_note: Some(String::new()),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                if let Some((turn, prompt)) = &turn_for_write {
+                    add_user_turn(c, &id_for_write, turn, prompt, "")?;
+                }
+                let session = sessions::get(c, &id_for_write)?.expect("just inserted");
+                Ok((session, updated_event(c, &id_for_write)?))
             })
             .await
             .map_err(internal)?;
 
         {
             let mut live = self.live.lock().expect("live lock");
-            self.start_agent(&mut live, &session.id, &project.path, None, first_turn);
+            self.start_agent(
+                &mut live,
+                &session.id,
+                &session.workspace_path,
+                None,
+                first_turn,
+            );
         }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
@@ -314,6 +415,7 @@ impl Sessions {
             let (reply, done) = oneshot::channel();
             if sender.send(Command::Terminate { reply }).is_ok() {
                 let _ = done.await;
+                self.retire_worktree(&session).await;
                 return Ok(());
             }
         }
@@ -336,6 +438,7 @@ impl Sessions {
                 .await
                 .map_err(internal)?;
         }
+        self.retire_worktree(&session).await;
         Ok(())
     }
 
@@ -415,8 +518,12 @@ impl Sessions {
         }
         // A chat whose agent is not running (the daemon restarted, the agent
         // crashed or never started) is started again by the message, resuming
-        // its conversation where the agent still has it.
+        // its conversation where the agent still has it. Recreate the worktree
+        // first when its folder was removed, before the turn is recorded.
         let restart = self.sender(id).is_none();
+        if restart {
+            self.prepare_workspace(&session).await?;
+        }
         let turn_id = new_id("turn");
         let (sid, turn, text, cid) = (
             id.to_string(),
@@ -508,6 +615,141 @@ impl Sessions {
         })
         .await
     }
+
+    /// The project's repository, where this chat's worktree is registered.
+    async fn project_repo(&self, project_id: &str) -> Result<PathBuf, ApiError> {
+        let id = project_id.to_string();
+        let project = self
+            .store
+            .get_project(&id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| ApiError::not_found("PROJECT_NOT_FOUND", "Unknown project"))?;
+        Ok(PathBuf::from(project.path))
+    }
+
+    /// Makes sure the folder the agent will run in is there. Chats from before
+    /// worktrees keep using the project folder.
+    async fn prepare_workspace(&self, session: &SessionRecord) -> Result<(), ApiError> {
+        let path = PathBuf::from(&session.workspace_path);
+        if path.as_os_str().is_empty() {
+            return Err(ApiError::conflict(
+                "WORKTREE_MISSING",
+                "This chat has no worktree.",
+            ));
+        }
+        if !self.worktrees.manages(&path) {
+            if projects::is_dir(&path) {
+                return Ok(());
+            }
+            return Err(ApiError::conflict(
+                "PROJECT_FOLDER_MISSING",
+                "The project's folder is missing.",
+            ));
+        }
+        let repo = self.project_repo(&session.project_id).await?;
+        self.worktrees
+            .ensure(&repo, &path, &session.branch)
+            .await
+            .map_err(|err| ApiError::conflict("WORKTREE_MISSING", err))
+    }
+
+    /// Removes the chat's worktree once its agent has stopped. A worktree with
+    /// uncommitted changes is kept, and so is a branch that has commits.
+    async fn retire_worktree(&self, session: &SessionRecord) {
+        let path = PathBuf::from(&session.workspace_path);
+        if !self.worktrees.manages(&path) {
+            return;
+        }
+        let Ok(repo) = self.project_repo(&session.project_id).await else {
+            tracing::warn!(
+                session = %session.id,
+                "could not find the project to remove its worktree"
+            );
+            return;
+        };
+        let (state, note) = match self
+            .worktrees
+            .remove(&repo, &path, &session.branch, &session.base_sha)
+            .await
+        {
+            Ok(Removal::KeptDirty) => {
+                tracing::info!(
+                    session = %session.id,
+                    path = %path.display(),
+                    "kept the worktree; it has uncommitted changes"
+                );
+                (workspace::KEPT, workspace::NOTE_UNCOMMITTED.to_string())
+            }
+            Ok(Removal::Removed { branch_deleted }) => {
+                tracing::info!(session = %session.id, branch_deleted, "removed the worktree");
+                let note = if branch_deleted {
+                    String::new()
+                } else {
+                    workspace::NOTE_BRANCH_KEPT.to_string()
+                };
+                (workspace::REMOVED, note)
+            }
+            Err(err) => {
+                tracing::warn!(session = %session.id, error = %err, "could not remove the worktree");
+                return;
+            }
+        };
+        let id = session.id.clone();
+        if let Err(err) = self
+            .store
+            .write(move |c| {
+                sessions::update(
+                    c,
+                    &id,
+                    &SessionPatch {
+                        workspace_state: Some(state.into()),
+                        workspace_note: Some(note),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                Ok(((), updated_event(c, &id)?))
+            })
+            .await
+        {
+            tracing::warn!(
+                session = %session.id,
+                error = %format!("{err:#}"),
+                "could not record what happened to the worktree"
+            );
+        }
+    }
+}
+
+/// The Rust-only `workspace` object: kind, path, base, state and note.
+fn workspace_view(s: &SessionRecord) -> Option<Value> {
+    if s.workspace_kind.is_empty() && s.workspace_path.is_empty() {
+        return None;
+    }
+    let kind = if !s.workspace_kind.is_empty() {
+        s.workspace_kind.as_str()
+    } else {
+        workspace::KIND_PROJECT
+    };
+    let state = if !s.workspace_state.is_empty() {
+        s.workspace_state.as_str()
+    } else if !s.provision_error.is_empty() {
+        "failed"
+    } else {
+        workspace::READY
+    };
+    let mut view = json!({ "kind": kind, "state": state });
+    if !s.workspace_path.is_empty() {
+        view["path"] = json!(s.workspace_path);
+    }
+    if !s.base_ref.is_empty() || !s.base_sha.is_empty() {
+        view["base"] = json!({ "ref": s.base_ref, "sha": s.base_sha });
+    }
+    if !s.workspace_note.is_empty() {
+        view["note"] = json!(s.workspace_note);
+    }
+    Some(view)
 }
 
 /// A queued turn and the user's message that asked for it.
@@ -543,6 +785,8 @@ fn add_user_turn(
 pub fn session_view(s: &SessionRecord) -> Value {
     let (status, display_status) = if s.is_terminated {
         ("terminated", "Terminated")
+    } else if s.workspace_state == workspace::PREPARING {
+        ("working", workspace::NOTE_PREPARING)
     } else {
         match s.activity_state.as_str() {
             activity::WAITING_INPUT => ("needs_input", "Needs input"),
@@ -596,6 +840,21 @@ pub fn session_view(s: &SessionRecord) -> Value {
     }
     if let Some(at) = s.hibernated_at {
         view["hibernatedAt"] = json!(at);
+    }
+    if !s.branch.is_empty() {
+        view["branch"] = json!(s.branch);
+    }
+    if !s.workspace_path.is_empty() {
+        view["workspacePath"] = json!(s.workspace_path);
+    }
+    if !s.base_sha.is_empty() {
+        view["diffBaseSha"] = json!(s.base_sha);
+    }
+    if !s.base_ref.is_empty() {
+        view["diffBaseRef"] = json!(s.base_ref);
+    }
+    if let Some(workspace) = workspace_view(s) {
+        view["workspace"] = workspace;
     }
     if !s.last_turn_error.is_empty() {
         view["lastTurnError"] = json!(s.last_turn_error);
@@ -795,4 +1054,91 @@ pub async fn remove_project_handler(
     projects.remove(&id).await?;
     s.terminate_project(&id).await;
     Ok(Json(json!({ "projectId": id, "removedStorageDir": false })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ao_store::sessions::activity;
+
+    fn record() -> SessionRecord {
+        let now = Utc::now();
+        SessionRecord {
+            id: "app-1".into(),
+            project_id: "app".into(),
+            number: 1,
+            display_name: String::new(),
+            display_name_explicit: false,
+            harness: "claude-code".into(),
+            workspace_path: "C:/worktrees/app/app-1".into(),
+            branch: String::new(),
+            base_ref: String::new(),
+            base_sha: String::new(),
+            workspace_kind: workspace::KIND_WORKTREE.into(),
+            workspace_state: workspace::PREPARING.into(),
+            workspace_note: workspace::NOTE_PREPARING.into(),
+            activity_state: activity::STARTING.into(),
+            is_terminated: false,
+            provider_session_id: String::new(),
+            provision_error: String::new(),
+            last_turn_error: String::new(),
+            latest_sequence: 0,
+            created_at: now,
+            updated_at: now,
+            last_activity_at: now,
+            hibernated_at: None,
+        }
+    }
+
+    #[test]
+    fn preparing_a_worktree_is_reported_on_the_session() {
+        let view = session_view(&record());
+        assert_eq!(view["displayStatus"], "Preparing the worktree");
+        assert_eq!(view["provisionState"], "provisioning");
+        assert_eq!(view["workspace"]["kind"], "worktree");
+        assert_eq!(view["workspace"]["state"], "preparing");
+        assert_eq!(view["workspace"]["note"], "Preparing the worktree");
+        assert_eq!(view["workspace"]["path"], "C:/worktrees/app/app-1");
+        assert!(view["workspace"].get("base").is_none());
+    }
+
+    #[test]
+    fn a_kept_or_removed_worktree_keeps_its_result() {
+        let mut kept = record();
+        kept.workspace_state = workspace::KEPT.into();
+        kept.workspace_note = workspace::NOTE_UNCOMMITTED.into();
+        kept.is_terminated = true;
+        kept.branch = "orchestrator/app-1".into();
+        kept.base_ref = "refs/heads/trunk".into();
+        kept.base_sha = "abc".into();
+        let view = session_view(&kept);
+        assert_eq!(view["status"], "terminated");
+        assert_eq!(view["workspace"]["state"], "kept");
+        assert_eq!(view["workspace"]["note"], "uncommitted changes");
+        assert_eq!(
+            view["workspace"]["base"],
+            json!({ "ref": "refs/heads/trunk", "sha": "abc" })
+        );
+
+        let mut removed = kept;
+        removed.workspace_state = workspace::REMOVED.into();
+        removed.workspace_note = workspace::NOTE_BRANCH_KEPT.into();
+        let view = session_view(&removed);
+        assert_eq!(view["workspace"]["state"], "removed");
+        assert_eq!(view["workspace"]["note"], "The branch was kept");
+    }
+
+    #[test]
+    fn an_older_chat_reports_the_project_folder() {
+        let mut s = record();
+        s.workspace_kind.clear();
+        s.workspace_state.clear();
+        s.workspace_note.clear();
+        s.workspace_path = "/repo".into();
+        s.activity_state = activity::IDLE.into();
+        let view = session_view(&s);
+        assert_eq!(view["workspace"]["kind"], "project");
+        assert_eq!(view["workspace"]["state"], "ready");
+        assert!(view["workspace"].get("note").is_none());
+    }
 }

@@ -5,7 +5,7 @@ import path from "node:path";
 import { IPC, type ChangeEvent, type DaemonState } from "./shared/bridge";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
-import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateDaemonRequest } from "./main/daemon-protocol";
+import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
@@ -76,6 +76,14 @@ ipcMain.handle(IPC.pickFolder, async (event) => {
 	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
 	const result = await dialog.showOpenDialog(mainWindow, { title: "Add project", properties: ["openDirectory"] });
 	return result.canceled ? null : (result.filePaths[0] ?? null);
+});
+
+ipcMain.handle(IPC.openPath, async (event, raw: unknown) => {
+	if (!fromMainWindow(event)) throw new Error("forbidden");
+	const checked = validateOpenPath(raw);
+	if (!checked.ok) return { ok: false, message: checked.reason };
+	const error = await shell.openPath(checked.path);
+	return error ? { ok: false, message: error } : { ok: true };
 });
 
 function devServerUrl(): string | undefined {

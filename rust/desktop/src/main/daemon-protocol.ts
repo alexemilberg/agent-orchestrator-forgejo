@@ -106,6 +106,18 @@ export function validateDaemonRequest(req: unknown): { ok: true; req: DaemonRequ
 	return { ok: true, req: { method: r.method as HttpMethod, path: r.path, body: r.body } };
 }
 
+/**
+ * A folder the renderer asked to reveal. Absolute only: the main process
+ * opens it with the system file manager, and a relative path would depend on
+ * wherever the app was launched.
+ */
+export function validateOpenPath(value: unknown): { ok: true; path: string } | { ok: false; reason: string } {
+	if (typeof value !== "string" || value.trim() === "") return { ok: false, reason: "path is required" };
+	if (value.includes("\0")) return { ok: false, reason: "path is invalid" };
+	if (!path.isAbsolute(value)) return { ok: false, reason: "path must be absolute" };
+	return { ok: true, path: value };
+}
+
 export function isAllowedApiPath(p: string): boolean {
 	if (!p.startsWith("/api/v1/")) return false;
 	if (p.includes("\\") || p.includes("://")) return false;

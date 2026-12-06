@@ -25,7 +25,23 @@ pub struct SessionRecord {
     /// The user named the session; an agent-suggested title does not replace it.
     pub display_name_explicit: bool,
     pub harness: String,
+    /// The chat's git worktree, or the project folder for a chat from before
+    /// worktrees. Set to the intended path while the worktree is prepared.
     pub workspace_path: String,
+    /// `worktree`, or empty when this chat runs in the project folder.
+    pub workspace_kind: String,
+    /// `preparing`, `ready`, `removed` or `kept`.
+    pub workspace_state: String,
+    /// Why the state is what it is: "Preparing the worktree", "uncommitted
+    /// changes", "The branch was kept", or a creation error.
+    pub workspace_note: String,
+    /// `orchestrator/<session id>`, or empty when this chat has no worktree.
+    pub branch: String,
+    /// The ref the branch started from (`refs/remotes/origin/...` or `refs/heads/...`).
+    pub base_ref: String,
+    /// The commit `branch` started from. The branch is deleted on cleanup only
+    /// while it still points here.
+    pub base_sha: String,
     pub activity_state: String,
     pub is_terminated: bool,
     pub provider_session_id: String,
@@ -52,14 +68,23 @@ pub struct SessionPatch {
     pub last_turn_error: Option<String>,
     /// `Some(true)` marks the chat hibernated now, `Some(false)` clears it.
     pub hibernated: Option<bool>,
+    pub workspace_path: Option<String>,
+    pub branch: Option<String>,
+    pub base_ref: Option<String>,
+    pub base_sha: Option<String>,
+    pub workspace_kind: Option<String>,
+    pub workspace_state: Option<String>,
+    pub workspace_note: Option<String>,
 }
 
 pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
     conn.execute(
         "INSERT INTO sessions (id, project_id, number, display_name, display_name_explicit, harness,
-             workspace_path, activity_state, is_terminated, provider_session_id, provision_error,
+             workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
+             workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
              last_turn_error, latest_sequence, created_at, updated_at, last_activity_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19, ?20, ?21, ?22)",
         params![
             s.id,
             s.project_id,
@@ -68,6 +93,12 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
             s.display_name_explicit,
             s.harness,
             s.workspace_path,
+            s.branch,
+            s.base_ref,
+            s.base_sha,
+            s.workspace_kind,
+            s.workspace_state,
+            s.workspace_note,
             s.activity_state,
             s.is_terminated,
             s.provider_session_id,
@@ -128,6 +159,13 @@ pub fn update(
              provision_error     = COALESCE(?6, provision_error),
              last_turn_error     = COALESCE(?7, last_turn_error),
              hibernated_at       = CASE WHEN ?9 IS NULL THEN hibernated_at WHEN ?9 THEN ?8 ELSE NULL END,
+             workspace_path      = COALESCE(?10, workspace_path),
+             branch              = COALESCE(?11, branch),
+             base_ref            = COALESCE(?12, base_ref),
+             base_sha            = COALESCE(?13, base_sha),
+             workspace_kind      = COALESCE(?14, workspace_kind),
+             workspace_state     = COALESCE(?15, workspace_state),
+             workspace_note      = COALESCE(?16, workspace_note),
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -141,6 +179,13 @@ pub fn update(
             patch.last_turn_error,
             now,
             patch.hibernated,
+            patch.workspace_path,
+            patch.branch,
+            patch.base_ref,
+            patch.base_sha,
+            patch.workspace_kind,
+            patch.workspace_state,
+            patch.workspace_note,
         ],
     )
     .context("update session")?;
@@ -212,6 +257,12 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         display_name_explicit: row.get("display_name_explicit")?,
         harness: row.get("harness")?,
         workspace_path: row.get("workspace_path")?,
+        branch: row.get("branch")?,
+        base_ref: row.get("base_ref")?,
+        base_sha: row.get("base_sha")?,
+        workspace_kind: row.get("workspace_kind")?,
+        workspace_state: row.get("workspace_state")?,
+        workspace_note: row.get("workspace_note")?,
         activity_state: row.get("activity_state")?,
         is_terminated: row.get("is_terminated")?,
         provider_session_id: row.get("provider_session_id")?,
