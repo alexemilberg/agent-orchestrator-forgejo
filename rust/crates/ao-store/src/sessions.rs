@@ -36,6 +36,9 @@ pub struct SessionRecord {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_activity_at: DateTime<Utc>,
+    /// Set while the chat's agent is stopped but the conversation can be
+    /// resumed (after a daemon restart).
+    pub hibernated_at: Option<DateTime<Utc>>,
 }
 
 /// Fields to change; `None` leaves a field as it is.
@@ -47,6 +50,8 @@ pub struct SessionPatch {
     pub provider_session_id: Option<String>,
     pub provision_error: Option<String>,
     pub last_turn_error: Option<String>,
+    /// `Some(true)` marks the chat hibernated now, `Some(false)` clears it.
+    pub hibernated: Option<bool>,
 }
 
 pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
@@ -122,6 +127,7 @@ pub fn update(
              provider_session_id = COALESCE(?5, provider_session_id),
              provision_error     = COALESCE(?6, provision_error),
              last_turn_error     = COALESCE(?7, last_turn_error),
+             hibernated_at       = CASE WHEN ?9 IS NULL THEN hibernated_at WHEN ?9 THEN ?8 ELSE NULL END,
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -134,6 +140,7 @@ pub fn update(
             patch.provision_error,
             patch.last_turn_error,
             now,
+            patch.hibernated,
         ],
     )
     .context("update session")?;
@@ -150,22 +157,31 @@ pub fn next_sequence(conn: &Connection, id: &str) -> Result<i64> {
     .context("next conversation sequence")
 }
 
-/// After a daemon restart no agent process is running: every session that
-/// was live is marked exited, and what was in flight is closed out. Returns
-/// the affected sessions.
+/// After a daemon restart no agent process is running. Every session that
+/// was live is closed out: one whose agent had opened a conversation becomes
+/// idle and hibernated (sending to it resumes that conversation); one that
+/// never got that far is marked exited. What was in flight is stopped.
+/// Returns the affected sessions.
 pub fn close_out_after_restart(
     conn: &Connection,
     now: DateTime<Utc>,
 ) -> Result<Vec<SessionRecord>> {
     let now = format_time(now);
-    let mut stmt = conn.prepare(
-        "UPDATE sessions SET activity_state = 'exited', updated_at = ?1, last_activity_at = ?1
-         WHERE is_terminated = 0 AND activity_state != 'exited'
+    let mut ids = Vec::new();
+    for sql in [
+        "UPDATE sessions SET activity_state = 'idle', hibernated_at = ?1, updated_at = ?1, last_activity_at = ?1
+         WHERE is_terminated = 0 AND activity_state != 'exited' AND provider_session_id != ''
          RETURNING id",
-    )?;
-    let ids = stmt
-        .query_map([&now], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        "UPDATE sessions SET activity_state = 'exited', updated_at = ?1, last_activity_at = ?1
+         WHERE is_terminated = 0 AND activity_state != 'exited' AND provider_session_id = ''
+         RETURNING id",
+    ] {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([&now], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.extend(rows);
+    }
     conn.execute(
         "UPDATE conversation_turns SET state = 'interrupted', completed_at = ?1,
              error_message = 'The daemon stopped during this turn.', failure_code = 'DAEMON_RESTARTED'
@@ -205,5 +221,10 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         created_at: parse_time(&row.get::<_, String>("created_at")?)?,
         updated_at: parse_time(&row.get::<_, String>("updated_at")?)?,
         last_activity_at: parse_time(&row.get::<_, String>("last_activity_at")?)?,
+        hibernated_at: row
+            .get::<_, Option<String>>("hibernated_at")?
+            .as_deref()
+            .map(parse_time)
+            .transpose()?,
     })
 }

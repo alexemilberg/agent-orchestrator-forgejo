@@ -107,6 +107,10 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX conversation_activities_by_session ON conversation_activities (session_id, sequence);
     "#,
+    // 3: chats whose agent was stopped (a daemon restart) but can be resumed.
+    r#"
+    ALTER TABLE sessions ADD COLUMN hibernated_at TEXT;
+    "#,
 ];
 
 /// The schema version this build writes.

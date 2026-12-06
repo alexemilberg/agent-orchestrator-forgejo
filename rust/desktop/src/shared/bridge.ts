@@ -82,6 +82,8 @@ export interface SessionView {
 	provisionState?: "provisioning" | "ready" | "failed";
 	provisionError?: string;
 	lastTurnError?: string;
+	/** Set while the agent is stopped but the conversation can be resumed (after a restart). */
+	hibernatedAt?: string;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -146,7 +148,10 @@ export interface ConversationActivity {
 export interface ConversationSnapshot {
 	conversationId: string;
 	sessionId: string;
-	/** `connecting`, `ready`, `busy` or `stopped`. */
+	/**
+	 * `connecting`, `ready`, `busy`, `hibernated` (no agent running; a message
+	 * resumes the conversation) or `stopped` (no agent; a message starts one).
+	 */
 	controller: string;
 	title: string;
 	latestSequence: number;

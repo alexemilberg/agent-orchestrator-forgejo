@@ -9,6 +9,7 @@ import {
 	CircleCheck,
 	CircleDot,
 	FilePen,
+	Info,
 	ListChecks,
 	LoaderCircle,
 	ShieldCheck,
@@ -46,11 +47,16 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 		if (el && atBottom.current) el.scrollTop = el.scrollHeight;
 	}, [conversation]);
 
-	const disabledReason = session.isTerminated
-		? "This chat has ended."
-		: controller === "stopped"
-			? "The agent is not running. Start a new chat to continue."
-			: null;
+	// Only an ended chat refuses messages. Without a running agent (after a
+	// restart or a crash) a message starts it again and resumes the chat.
+	const disabledReason = session.isTerminated ? "This chat has ended." : null;
+	const asleep = controller === "hibernated" || controller === "stopped";
+	const hasHistory = (conversation?.messages.length ?? 0) > 1;
+	const placeholder = asleep
+		? "Send a message to resume this chat"
+		: busy
+			? "Send another message (it waits for this turn)"
+			: "Message Claude Code";
 
 	return (
 		<>
@@ -81,12 +87,12 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 					{items.map((item) => (
 						<TimelineItem key={item.key} item={item} sessionId={session.id} />
 					))}
-					{controller === "connecting" && !session.provisionError ? <WorkingRow label="Starting Claude Code" /> : null}
+					{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
 					{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
 				</div>
 			</div>
 
-			<Composer sessionId={session.id} busy={busy} disabledReason={disabledReason} />
+			<Composer sessionId={session.id} busy={busy} disabledReason={disabledReason} placeholder={placeholder} />
 		</>
 	);
 }
@@ -169,6 +175,14 @@ function ActivityStatus({ status }: { status: string }) {
 
 function ActivityItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
 	if (activity.activityKind === "approval") return <ApprovalItem activity={activity} sessionId={sessionId} />;
+	if (activity.activityKind === "system") {
+		return (
+			<div role="note" className="flex items-start gap-2 text-label text-muted-foreground">
+				<Info aria-hidden size={14} className="mt-0.5 shrink-0" />
+				<span>{activity.summary}</span>
+			</div>
+		);
+	}
 	if (activity.activityKind === "plan") return <PlanItem activity={activity} />;
 
 	const Icon = ACTIVITY_ICONS[activity.activityKind] ?? Wrench;
@@ -284,7 +298,17 @@ function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity;
 	);
 }
 
-function Composer({ sessionId, busy, disabledReason }: { sessionId: string; busy: boolean; disabledReason: string | null }) {
+function Composer({
+	sessionId,
+	busy,
+	disabledReason,
+	placeholder,
+}: {
+	sessionId: string;
+	busy: boolean;
+	disabledReason: string | null;
+	placeholder: string;
+}) {
 	const [text, setText] = useState("");
 	const [sending, setSending] = useState(false);
 	const [stopping, setStopping] = useState(false);
@@ -335,7 +359,7 @@ function Composer({ sessionId, busy, disabledReason }: { sessionId: string; busy
 						onChange={(e) => setText(e.target.value)}
 						onKeyDown={onKeyDown}
 						aria-label="Message"
-						placeholder={disabledReason ?? (busy ? "Send another message (it waits for this turn)" : "Message Claude Code")}
+						placeholder={disabledReason ?? placeholder}
 						className="max-h-[200px] min-h-8 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 					/>
 					{busy ? (

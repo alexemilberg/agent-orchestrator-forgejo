@@ -31,6 +31,9 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// JSON-RPC "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
 
+/// JSON-RPC "resource not found": an agent that no longer has a session.
+pub const RESOURCE_NOT_FOUND: i64 = -32002;
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AcpError {
     /// The agent answered with a JSON-RPC error.
@@ -49,6 +52,13 @@ pub enum AcpError {
     /// The agent sent something this client cannot use.
     #[error("unexpected answer from the agent: {0}")]
     Protocol(String),
+}
+
+impl AcpError {
+    /// The agent does not know the session (it lost or deleted it).
+    pub fn is_resource_not_found(&self) -> bool {
+        matches!(self, AcpError::Rpc { code, .. } if *code == RESOURCE_NOT_FOUND)
+    }
 }
 
 type Pending = HashMap<i64, oneshot::Sender<Result<Value, AcpError>>>;
@@ -158,9 +168,42 @@ impl Client {
             load_session: result["agentCapabilities"]["loadSession"]
                 .as_bool()
                 .unwrap_or(false),
+            resume_session: result["agentCapabilities"]["sessionCapabilities"]["resume"]
+                .is_object(),
             agent_name: result["agentInfo"]["name"].as_str().map(str::to_string),
             agent_version: result["agentInfo"]["version"].as_str().map(str::to_string),
         })
+    }
+
+    /// `session/resume`: reopens an earlier session without replaying it.
+    /// Only when [`InitializeResult::resume_session`].
+    pub async fn resume_session(
+        &self,
+        session_id: &str,
+        cwd: &std::path::Path,
+    ) -> Result<(), AcpError> {
+        self.request(
+            "session/resume",
+            json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// `session/load`: reopens an earlier session. The agent replays its
+    /// history as `session/update`s before answering; a caller that keeps its
+    /// own history drops those. Only when [`InitializeResult::load_session`].
+    pub async fn load_session(
+        &self,
+        session_id: &str,
+        cwd: &std::path::Path,
+    ) -> Result<(), AcpError> {
+        self.request(
+            "session/load",
+            json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `session/new` in `cwd`; returns the agent's session id.

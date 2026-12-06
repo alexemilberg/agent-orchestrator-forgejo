@@ -19,3 +19,13 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# A scripted ACP agent for the end-to-end tests (tests/) and token-free demos.
+# It lives here, beside `aors`, so the tests can run both binaries. Not in
+# src/bin/: the repository's root .gitignore ignores every `bin/` folder.
+[[bin]]
+name = "fake-acp-agent"
+path = "fake-agent/main.rs"

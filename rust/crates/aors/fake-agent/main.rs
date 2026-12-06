@@ -6,9 +6,19 @@
 //! - contains "slow": streams "tick" every 50 ms until cancelled (10 s max);
 //! - contains "fail": answers the prompt with a JSON-RPC error;
 //! - contains "exit": exits mid-turn, as a crashed agent would;
+//! - contains "child": starts a long-lived child process (this binary with
+//!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
 //! - anything else: a thought, a file read, then streamed text echoing the prompt.
+//!
+//! Sessions it creates are remembered in `.fake-acp-sessions` in its working
+//! folder (the project), so a later process can `session/resume` or
+//! `session/load` them; an unknown id is "resource not found" (-32002), as
+//! when an agent has lost a conversation. `session/load` replays one update
+//! ("REPLAYED") before answering. If `.fake-acp-no-resume` exists there, it
+//! advertises only `loadSession`, not `sessionCapabilities.resume`. Replies in a
+//! reopened session start with "(resumed) ".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -23,6 +33,9 @@ struct Agent {
     waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
     cancelled: Arc<AtomicBool>,
     counter: Arc<AtomicU64>,
+    /// Sessions this process reopened (`session/resume` or `session/load`);
+    /// replies in them start with "(resumed) ".
+    resumed: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Agent {
@@ -59,6 +72,18 @@ impl Agent {
 
     async fn turn(&self, id: Value, session: String, prompt: String) {
         self.cancelled.store(false, Ordering::SeqCst);
+        if prompt.contains("child") {
+            let exe = std::env::current_exe().expect("own path");
+            let pid = std::process::Command::new(exe)
+                .arg("--sleep")
+                .spawn()
+                .map(|c| c.id().to_string())
+                .unwrap_or_else(|e| format!("failed: {e}"));
+            self.text(&session, "agent_message_chunk", &format!("child {pid}"))
+                .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
         if prompt.contains("fail") {
             self.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "The fake agent failed on purpose" } }))
                 .await;
@@ -134,7 +159,12 @@ impl Agent {
         .await;
         self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
             .await;
-        for chunk in ["You said: ", prompt.as_str(), "."] {
+        let opening = if self.resumed.lock().await.contains(&session) {
+            "(resumed) You said: "
+        } else {
+            "You said: "
+        };
+        for chunk in [opening, prompt.as_str(), "."] {
             self.text(&session, "agent_message_chunk", chunk).await;
         }
         let title: String = prompt
@@ -151,8 +181,38 @@ impl Agent {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+const SESSIONS_FILE: &str = ".fake-acp-sessions";
+const NO_RESUME_FILE: &str = ".fake-acp-no-resume";
+
+fn remember(session: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(SESSIONS_FILE)
+    {
+        let _ = writeln!(f, "{session}");
+    }
+}
+
+fn known(session: &str) -> bool {
+    std::fs::read_to_string(SESSIONS_FILE).is_ok_and(|all| all.lines().any(|l| l == session))
+}
+
+fn main() {
+    // The long-lived child of a "child" turn: it only waits to be killed.
+    if std::env::args().any(|a| a == "--sleep") {
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(serve());
+}
+
+async fn serve() {
     let agent = Agent::default();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -165,14 +225,38 @@ async fn main() {
                 agent
                     .answer(&id, json!({
                         "protocolVersion": 1,
-                        "agentCapabilities": { "loadSession": false },
+                        "agentCapabilities": if std::path::Path::new(NO_RESUME_FILE).exists() {
+                            json!({ "loadSession": true })
+                        } else {
+                            json!({ "loadSession": true, "sessionCapabilities": { "resume": {} } })
+                        },
                         "agentInfo": { "name": "fake-acp-agent", "version": env!("CARGO_PKG_VERSION") }
                     }))
                     .await;
             }
             (Some("session/new"), Some(id)) => {
-                let session = format!("fake-session-{}", agent.next());
+                let session = format!("fake-session-{}-{}", std::process::id(), agent.next());
+                remember(&session);
                 agent.answer(&id, json!({ "sessionId": session })).await;
+            }
+            (Some(method @ ("session/resume" | "session/load")), Some(id)) => {
+                let session = message["params"]["sessionId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if !known(&session) {
+                    agent
+                        .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": format!("Resource not found: {session}") } }))
+                        .await;
+                } else {
+                    if method == "session/load" {
+                        agent
+                            .text(&session, "agent_message_chunk", "REPLAYED")
+                            .await;
+                    }
+                    agent.resumed.lock().await.insert(session);
+                    agent.answer(&id, json!({})).await;
+                }
             }
             (Some("session/prompt"), Some(id)) => {
                 let session = message["params"]["sessionId"]

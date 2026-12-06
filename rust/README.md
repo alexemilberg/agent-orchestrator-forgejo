@@ -8,10 +8,10 @@ with this folder.
 
 | Path | What it is |
 | --- | --- |
-| `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, chat sessions, the change stream; plus `fake-acp-agent`, a scripted agent for tests and demos |
+| `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, chat sessions (start, resume), the change stream |
 | `crates/ao-acp` | An Agent Client Protocol client: JSON-RPC over an agent process's stdio |
 | `crates/ao-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
-| `crates/aors` | The `aors` binary: `serve`, `status`, `version` |
+| `crates/aors` | The `aors` binary (`serve`, `status`, `version`); `fake-acp-agent`, a scripted agent for tests and demos; the end-to-end tests (`tests/api.rs`), which run both |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, the main app's design tokens) |
 
 Crates for later phases are added when they are needed.
@@ -30,8 +30,11 @@ Crates for later phases are added when they are needed.
   spawn, list, end, conversation snapshot, send (queued in order),
   interrupt, approvals; the chat timeline, approval cards and composer. See
   [Chat](#chat).
-- [ ] **3. Durability.** Sessions survive a daemon restart and resume through
-  ACP `session/load`; kill and archive; process-tree cleanup.
+- [x] **3. Durability.** Chats survive a daemon restart (or an agent crash):
+  a message resumes the conversation through ACP `session/resume` (or
+  `session/load`). Agent process trees end with the chat, and on Windows with
+  the daemon however it ends (job objects). See [Chat](#chat) and
+  [Process lifecycle](#process-lifecycle).
 - [ ] **4. Worktrees.** A git worktree and branch per session.
 
 Later, roughly in order: Codex (app-server protocol), model and permission
@@ -119,8 +122,9 @@ AORS_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix de
 ```
 
 It answers by prompt: "permission" asks before an edit, "slow" streams until
-stopped, "fail" errors, "exit" crashes mid-turn, anything else thinks, reads a
-file and echoes the prompt.
+stopped, "fail" errors, "exit" crashes mid-turn, "child" starts a long-lived
+child process (to test cleanup), anything else thinks, reads a file and
+echoes the prompt; in a resumed conversation replies start with "(resumed)".
 
 **What is stored**, in the Go shapes: one conversation per chat (its id is the
 session id) with turns, messages and activities that share one `sequence`;
@@ -146,12 +150,22 @@ Error codes as in Go: `PROJECT_ID_REQUIRED`, `PROJECT_NOT_FOUND`,
 `CHAT_DRIVER_UNAVAILABLE` (the agent is not running); plus Rust-only
 `MODE_NOT_SUPPORTED` (only `chat`) and `PROJECT_FOLDER_MISSING`.
 
-**Not yet** (later phases): resuming a chat after the daemon restarts (chats
-from before a restart are shown as exited, and their open turns as stopped);
-model, effort and permission-mode pickers; attachments, steering, editing and
-branching turns; conversation paging; other agents. A crashed app can leave
-the agent's own child processes behind on Windows (Phase 3 adds job objects);
-a normal quit ends them.
+**Resuming.** A chat without a running agent (the daemon restarted, the
+agent crashed or never started) that has not been ended accepts messages: the
+first one starts the agent again. If the agent had opened a conversation, it
+is reopened with `session/resume` when the agent advertises it (no replay;
+`claude-agent-acp` does), else with `session/load`, whose replayed history is
+dropped because the daemon already has it. If the agent no longer has the
+conversation (`-32002`, resource not found) or cannot reopen one, a new
+conversation starts and a `system` activity says the earlier messages are not
+available to it. After a restart, chats that had an agent conversation are
+shown idle and hibernated (`hibernatedAt`, snapshot controller
+`hibernated`); turns that were running are marked `interrupted`
+(`DAEMON_RESTARTED`). Several messages at once start one agent.
+
+**Not yet** (later phases): model, effort and permission-mode pickers;
+attachments, steering, editing and branching turns; conversation paging;
+hibernating idle chats on purpose; other agents.
 
 ## Running it
 
@@ -177,7 +191,7 @@ npm start
 
 The repository's root `.gitignore` ignores every `bin/` folder (Go build output),
 so Rust binaries do not live in `src/bin/`: they are explicit `[[bin]]`
-targets elsewhere (e.g. `crates/ao-daemon/fake-agent/main.rs`).
+targets elsewhere (e.g. `crates/aors/fake-agent/main.rs`).
 
 Checks mirrored in CI (`.github/workflows/rust.yml`):
 
@@ -248,6 +262,17 @@ Windows, Node puts children in a job object that ends them with the app. A
 daemon ended that way leaves its run file behind: `aors status` reports it as
 stale, and the next start replaces it. The single-instance lock is released by
 the OS either way.
+
+**Agent processes.** Each chat's agent (Node running `claude-agent-acp`, and
+the Claude Code and tools it starts) runs as one unit:
+
+- Windows: inside a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+  started suspended so every descendant joins it. Ending the chat ends the
+  whole tree, and so does the daemon ending in any way, a crash included:
+  the OS closes the job handle.
+- Unix: as a process-group leader; ending the chat signals the group. If the
+  daemon is killed, the agent sees its stdin close and exits; processes the
+  agent started may outlive it there (not yet handled).
 
 On Windows, Defender scans each freshly built `aors.exe` the first time it
 runs, which can delay that one start by up to about 20 seconds. Later starts

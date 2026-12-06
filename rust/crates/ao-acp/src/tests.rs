@@ -90,6 +90,10 @@ async fn handshake_session_and_a_streamed_turn() {
     let init = init.await.unwrap().unwrap();
     assert_eq!(init.protocol_version, 1);
     assert!(init.load_session);
+    assert!(
+        !init.resume_session,
+        "no sessionCapabilities.resume advertised"
+    );
     assert_eq!(init.agent_name.as_deref(), Some("fake"));
 
     let session = tokio::spawn({
@@ -307,4 +311,54 @@ fn stop_reasons() {
         StopReason::from_wire("new_thing"),
         StopReason::Other("new_thing".into())
     );
+}
+
+#[tokio::test]
+async fn reopening_sessions() {
+    let (client, _events, mut agent) = connect();
+
+    let init = tokio::spawn({
+        let client = client.clone();
+        async move { client.initialize("aors", "0.1.0").await }
+    });
+    let req = agent.recv().await;
+    agent
+        .answer(&req, json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "resume": {} } } }))
+        .await;
+    let init = init.await.unwrap().unwrap();
+    assert!(init.load_session && init.resume_session);
+
+    let resume = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client
+                .resume_session("s1", std::path::Path::new("/repo"))
+                .await
+        }
+    });
+    let req = agent.recv().await;
+    assert_eq!(req["method"], "session/resume");
+    assert_eq!(
+        req["params"],
+        json!({ "sessionId": "s1", "cwd": "/repo", "mcpServers": [] })
+    );
+    agent.answer(&req, json!({})).await;
+    resume.await.unwrap().unwrap();
+
+    let load = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client
+                .load_session("gone", std::path::Path::new("/repo"))
+                .await
+        }
+    });
+    let req = agent.recv().await;
+    assert_eq!(req["method"], "session/load");
+    agent
+        .send(json!({ "jsonrpc": "2.0", "id": req["id"], "error": { "code": -32002, "message": "Resource not found" } }))
+        .await;
+    let err = load.await.unwrap().unwrap_err();
+    assert!(err.is_resource_not_found(), "{err:?}");
+    assert!(!AcpError::Closed("x".into()).is_resource_not_found());
 }

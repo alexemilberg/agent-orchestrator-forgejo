@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use ao_store::conversation::{self, NewMessage};
@@ -37,7 +38,10 @@ pub struct Sessions {
     store: Store,
     agents: AgentSettings,
     /// Sessions whose agent task is alive.
-    live: Mutex<HashMap<String, mpsc::UnboundedSender<Command>>>,
+    /// Each entry carries the generation it was registered with, so an agent
+    /// that exits late cannot unregister the one that replaced it.
+    live: Mutex<HashMap<String, (u64, mpsc::UnboundedSender<Command>)>>,
+    generation: AtomicU64,
     me: Weak<Sessions>,
 }
 
@@ -96,6 +100,7 @@ impl Sessions {
             store,
             agents,
             live: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(0),
             me: me.clone(),
         })
     }
@@ -124,7 +129,44 @@ impl Sessions {
     }
 
     fn sender(&self, id: &str) -> Option<mpsc::UnboundedSender<Command>> {
-        self.live.lock().expect("live lock").get(id).cloned()
+        self.live
+            .lock()
+            .expect("live lock")
+            .get(id)
+            .map(|(_, sender)| sender.clone())
+    }
+
+    /// Starts a chat's agent task and registers it. Call with the registry
+    /// locked, after checking no agent is registered for the chat.
+    fn start_agent(
+        &self,
+        live: &mut HashMap<String, (u64, mpsc::UnboundedSender<Command>)>,
+        session_id: &str,
+        workspace: &str,
+        resume: Option<String>,
+        first_turn: Option<(String, String)>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        live.insert(session_id.to_string(), (generation, tx));
+        let me = self.me.clone();
+        let id = session_id.to_string();
+        chat::spawn(
+            session_id.to_string(),
+            self.store.clone(),
+            self.agents.claude_launch(Path::new(workspace)),
+            resume,
+            first_turn,
+            rx,
+            Box::new(move || {
+                if let Some(me) = me.upgrade() {
+                    let mut live = me.live.lock().expect("live lock");
+                    if live.get(&id).is_some_and(|(g, _)| *g == generation) {
+                        live.remove(&id);
+                    }
+                }
+            }),
+        );
     }
 
     async fn load(&self, id: &str) -> Result<SessionRecord, ApiError> {
@@ -226,6 +268,7 @@ impl Sessions {
                     created_at: now,
                     updated_at: now,
                     last_activity_at: now,
+                    hibernated_at: None,
                 };
                 sessions::insert(c, &record)?;
                 if let Some((turn, prompt)) = &turn_for_write {
@@ -243,25 +286,10 @@ impl Sessions {
             .await
             .map_err(internal)?;
 
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.live
-            .lock()
-            .expect("live lock")
-            .insert(session.id.clone(), tx);
-        let me = self.me.clone();
-        let id = session.id.clone();
-        chat::spawn(
-            session.id.clone(),
-            self.store.clone(),
-            self.agents.claude_launch(Path::new(&project.path)),
-            first_turn,
-            rx,
-            Box::new(move || {
-                if let Some(me) = me.upgrade() {
-                    me.live.lock().expect("live lock").remove(&id);
-                }
-            }),
-        );
+        {
+            let mut live = self.live.lock().expect("live lock");
+            self.start_agent(&mut live, &session.id, &project.path, None, first_turn);
+        }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
     }
@@ -342,7 +370,8 @@ impl Sessions {
             .await
             .map_err(internal)?;
         let session = session.ok_or_else(not_found)?;
-        Ok(snapshot_view(&session, &conv))
+        let live = self.sender(&session.id).is_some();
+        Ok(snapshot_view(&session, &conv, live))
     }
 
     pub async fn send(&self, id: &str, input: SendInput) -> Result<Value, ApiError> {
@@ -384,8 +413,10 @@ impl Sessions {
                 return Ok(json!({ "duplicate": true, "turnId": turn, "state": state }));
             }
         }
-        let sender = self.sender(id).ok_or_else(driver_unavailable)?;
-
+        // A chat whose agent is not running (the daemon restarted, the agent
+        // crashed or never started) is started again by the message, resuming
+        // its conversation where the agent still has it.
+        let restart = self.sender(id).is_none();
         let turn_id = new_id("turn");
         let (sid, turn, text, cid) = (
             id.to_string(),
@@ -396,33 +427,43 @@ impl Sessions {
         self.store
             .write(move |c| {
                 add_user_turn(c, &sid, &turn, &text, &cid)?;
+                if restart {
+                    sessions::update(
+                        c,
+                        &sid,
+                        &SessionPatch {
+                            activity_state: Some(activity::STARTING.into()),
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )?;
+                }
                 Ok(((), updated_event(c, &sid)?))
             })
             .await
             .map_err(internal)?;
-        if sender
-            .send(Command::Enqueue {
-                turn_id: turn_id.clone(),
-                prompt: input.text,
-            })
-            .is_err()
-        {
-            let turn = turn_id.clone();
-            let _ = self
-                .store
-                .write(move |c| {
-                    conversation::finish_turn(
-                        c,
-                        &turn,
-                        "failed",
-                        "This chat's agent is not running.",
-                        "CHAT_DRIVER_UNAVAILABLE",
-                        Utc::now(),
-                    )?;
-                    Ok(((), vec![]))
+
+        // Hand the turn to the running agent, or start one with it. Checked
+        // again under the lock: another message may have started it meanwhile.
+        let mut live = self.live.lock().expect("live lock");
+        let running = live.get(id).map(|(_, sender)| sender.clone());
+        let delivered = running.is_some_and(|sender| {
+            sender
+                .send(Command::Enqueue {
+                    turn_id: turn_id.clone(),
+                    prompt: input.text.clone(),
                 })
-                .await;
-            return Err(driver_unavailable());
+                .is_ok()
+        });
+        if !delivered {
+            live.remove(id);
+            self.start_agent(
+                &mut live,
+                id,
+                &session.workspace_path,
+                Some(session.provider_session_id.clone()),
+                Some((turn_id.clone(), input.text)),
+            );
         }
         Ok(json!({ "duplicate": false, "turnId": turn_id, "state": "queued" }))
     }
@@ -553,6 +594,9 @@ pub fn session_view(s: &SessionRecord) -> Value {
     if !s.provision_error.is_empty() {
         view["provisionError"] = json!(s.provision_error);
     }
+    if let Some(at) = s.hibernated_at {
+        view["hibernatedAt"] = json!(at);
+    }
     if !s.last_turn_error.is_empty() {
         view["lastTurnError"] = json!(s.last_turn_error);
     }
@@ -560,8 +604,19 @@ pub fn session_view(s: &SessionRecord) -> Value {
 }
 
 /// `ConversationSnapshotResponse`: the whole conversation (no paging yet).
-pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation) -> Value {
-    let controller = if s.is_terminated || s.activity_state == activity::EXITED {
+/// `live`: an agent task is running for the chat. Without one, a chat that
+/// has not ended is `hibernated` when its conversation can be resumed and
+/// `stopped` otherwise; either way a message starts its agent again.
+pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live: bool) -> Value {
+    let controller = if s.is_terminated {
+        "stopped"
+    } else if !live {
+        if s.provider_session_id.is_empty() {
+            "stopped"
+        } else {
+            "hibernated"
+        }
+    } else if s.activity_state == activity::EXITED {
         "stopped"
     } else if s.activity_state == activity::STARTING {
         "connecting"

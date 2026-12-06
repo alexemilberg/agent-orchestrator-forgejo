@@ -8,8 +8,10 @@ use tokio::sync::oneshot;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitializeResult {
     pub protocol_version: u64,
-    /// The agent can resume a session with `session/load`.
+    /// The agent can reopen a session with `session/load` (replaying its history).
     pub load_session: bool,
+    /// The agent can reopen a session with `session/resume` (no replay).
+    pub resume_session: bool,
     pub agent_name: Option<String>,
     pub agent_version: Option<String>,
 }

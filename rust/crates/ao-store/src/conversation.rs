@@ -473,6 +473,7 @@ mod tests {
             created_at: now,
             updated_at: now,
             last_activity_at: now,
+            hibernated_at: None,
         }
     }
 
@@ -652,6 +653,7 @@ mod tests {
                     &SessionPatch {
                         activity_state: Some(activity::ACTIVE.into()),
                         display_name: Some("Fix".into()),
+                        provider_session_id: Some("prov-2".into()),
                         ..Default::default()
                     },
                     now,
@@ -680,7 +682,39 @@ mod tests {
         let mut ids: Vec<_> = closed.iter().map(|s| s.id.clone()).collect();
         ids.sort();
         assert_eq!(ids, ["p-2", "q-1"], "terminated sessions are left alone");
-        assert!(closed.iter().all(|s| s.activity_state == activity::EXITED));
+        let p2 = closed.iter().find(|s| s.id == "p-2").unwrap();
+        assert_eq!(
+            p2.activity_state,
+            activity::IDLE,
+            "a chat with an agent conversation can be resumed"
+        );
+        assert!(p2.hibernated_at.is_some());
+        let q1 = closed.iter().find(|s| s.id == "q-1").unwrap();
+        assert_eq!(
+            q1.activity_state,
+            activity::EXITED,
+            "a chat whose agent never started cannot"
+        );
+        assert!(q1.hibernated_at.is_none());
+
+        // Clearing the mark.
+        let (cleared, _) = store
+            .write(|c| {
+                let s = sessions::update(
+                    c,
+                    "p-2",
+                    &SessionPatch {
+                        hibernated: Some(false),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                Ok((s.unwrap(), vec![]))
+            })
+            .await
+            .unwrap();
+        assert!(cleared.hibernated_at.is_none());
+        assert_eq!(cleared.display_name, "Fix", "other fields are kept");
 
         let conv = store.read(|c| load(c, "p-2")).await.unwrap();
         assert_eq!(conv.turns[0].state, "interrupted");

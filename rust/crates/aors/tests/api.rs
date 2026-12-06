@@ -1009,17 +1009,39 @@ async fn crashes_start_failures_and_bad_requests() {
     assert_eq!(conv["turns"][0]["state"], "failed");
     assert_eq!(conv["turns"][0]["failureCode"], "AGENT_EXITED");
     assert_eq!(session(&d, &sid).await["status"], "exited");
+    assert_eq!(conversation(&d, &sid).await["controller"], "hibernated");
+    // Interrupting or answering needs a running agent...
     let (status, body) = d
         .json(
             reqwest::Method::POST,
-            &format!("/sessions/{sid}/conversation/messages"),
-            Some(json!({ "text": "still there?" })),
+            format!("/sessions/{sid}/conversation/interrupt"),
+            None,
         )
         .await;
     assert_eq!(
         (status, body["code"].as_str()),
         (StatusCode::CONFLICT, Some("CHAT_DRIVER_UNAVAILABLE"))
     );
+    // ...but a message starts it again and resumes the conversation.
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": "still there?" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the resumed turn", |c| all_done(c, 2)).await;
+    assert_eq!(turn_states(&conv), ["failed", "completed"]);
+    assert_eq!(
+        texts(&conv, "assistant").last().unwrap(),
+        "(resumed) You said: still there?."
+    );
+    assert!(
+        activities(&conv, "system").is_empty(),
+        "resumed, not started over"
+    );
+    assert_eq!(session(&d, &sid).await["status"], "idle");
 
     // Spawn validation.
     let spawn = |body: Value| d.json(reqwest::Method::POST, "/sessions", Some(body));
@@ -1094,39 +1116,277 @@ async fn crashes_start_failures_and_bad_requests() {
     d.stop().await;
 }
 
-#[tokio::test]
-async fn a_restart_closes_out_running_chats() {
+/// A chat that was streaming when the daemon stopped, seen by a new daemon on
+/// the same home. `prepare` runs between the two (to change what the fake
+/// agent will find in the project folder).
+async fn restarted_chat(
+    name: &str,
+    prepare: impl FnOnce(&Path),
+) -> (Daemon, String, String, tempfile::TempDir, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let d = Daemon::start_in(home.path().join("aors"), fake_agent()).await;
-    let project_id = project(&d, work.path(), "restarty").await;
+    let project_id = project(&d, work.path(), name).await;
     let sid = spawn_chat(&d, &project_id, "stay slow").await;
     wait_for(&d, &sid, "streaming", |c| {
         texts(c, "assistant").iter().any(|t| t.contains("tick"))
     })
     .await;
     d.stop().await;
-
+    prepare(&work.path().join(name));
     let d = Daemon::start_in(home.path().join("aors"), fake_agent()).await;
-    let conv = conversation(&d, &sid).await;
-    assert_eq!(turn_states(&conv), ["interrupted"]);
-    assert_eq!(conv["turns"][0]["failureCode"], "DAEMON_RESTARTED");
-    assert_eq!(conv["controller"], "stopped");
-    assert_eq!(session(&d, &sid).await["status"], "exited");
+    (d, project_id, sid, home, work)
+}
+
+async fn send(d: &Daemon, sid: &str, text: &str) -> StatusCode {
     let (status, body) = d
         .json(
             reqwest::Method::POST,
-            &format!("/sessions/{sid}/conversation/messages"),
-            Some(json!({ "text": "are you back?" })),
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": text })),
         )
         .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    status
+}
+
+#[tokio::test]
+async fn a_restart_hibernates_chats_and_a_message_resumes_them() {
+    let (d, project_id, sid, _home, _work) = restarted_chat("restarty", |_| {}).await;
+
+    let conv = conversation(&d, &sid).await;
+    assert_eq!(turn_states(&conv), ["interrupted"]);
+    assert_eq!(conv["turns"][0]["failureCode"], "DAEMON_RESTARTED");
+    assert_eq!(conv["controller"], "hibernated");
+    let s = session(&d, &sid).await;
+    assert_eq!(s["status"], "idle");
+    assert!(s["hibernatedAt"].is_string(), "{s}");
+
+    // Two messages at once: one agent starts, resumes, and runs both in order.
+    let (a, b) = tokio::join!(send(&d, &sid, "are you back?"), send(&d, &sid, "and again"));
+    assert_eq!((a, b), (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
+    let conv = wait_for(&d, &sid, "both resumed turns", |c| all_done(c, 3)).await;
     assert_eq!(
-        (status, body["code"].as_str()),
-        (StatusCode::CONFLICT, Some("CHAT_DRIVER_UNAVAILABLE"))
+        turn_states(&conv),
+        ["interrupted", "completed", "completed"]
     );
+    let replies = texts(&conv, "assistant");
+    let mut resumed: Vec<&String> = replies
+        .iter()
+        .filter(|t| t.starts_with("(resumed)"))
+        .collect();
+    resumed.sort();
+    assert_eq!(
+        resumed,
+        [
+            "(resumed) You said: and again.",
+            "(resumed) You said: are you back?."
+        ]
+    );
+    assert!(
+        activities(&conv, "system").is_empty(),
+        "the agent had the conversation"
+    );
+    assert_eq!(conv["controller"], "ready");
+    let s = session(&d, &sid).await;
+    assert!(
+        s.get("hibernatedAt").is_none(),
+        "resuming clears the mark: {s}"
+    );
+
     // A new chat works as usual.
     let fresh = spawn_chat(&d, &project_id, "hello").await;
     assert_eq!(fresh, "restarty-2");
-    wait_for(&d, &fresh, "the new chat", |c| all_done(c, 1)).await;
+    let conv = wait_for(&d, &fresh, "the new chat", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["You said: hello."]);
     d.stop().await;
+}
+
+#[tokio::test]
+async fn resuming_through_session_load_drops_the_replay() {
+    // This agent advertises session/load but not session/resume.
+    let (d, _project, sid, _home, _work) = restarted_chat("loady", |repo| {
+        std::fs::write(repo.join(".fake-acp-no-resume"), "").unwrap()
+    })
+    .await;
+    send(&d, &sid, "remember me?").await;
+    let conv = wait_for(&d, &sid, "the loaded turn", |c| all_done(c, 2)).await;
+    let replies = texts(&conv, "assistant");
+    assert_eq!(replies.last().unwrap(), "(resumed) You said: remember me?.");
+    assert!(
+        !replies.iter().any(|t| t.contains("REPLAYED")),
+        "replayed history must not be recorded again: {replies:?}"
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_forgotten_conversation_starts_over_and_says_so() {
+    // The agent no longer knows the conversation (resume answers -32002).
+    let (d, _project, sid, _home, _work) = restarted_chat("forgetful", |repo| {
+        std::fs::remove_file(repo.join(".fake-acp-sessions")).unwrap()
+    })
+    .await;
+    send(&d, &sid, "who are you?").await;
+    let conv = wait_for(&d, &sid, "the fresh turn", |c| all_done(c, 2)).await;
+    let note = activities(&conv, "system");
+    assert_eq!(note.len(), 1, "{conv:#}");
+    assert!(
+        note[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("no longer had this conversation")
+    );
+    assert_eq!(
+        texts(&conv, "assistant").last().unwrap(),
+        "You said: who are you?."
+    );
+    // The note sits before the new turn's reply.
+    let reply = conv["messages"].as_array().unwrap().last().unwrap();
+    assert!(note[0]["sequence"].as_i64() < reply["sequence"].as_i64());
+    d.stop().await;
+}
+
+// ── Agent process trees ─────────────────────────────────────────────────────
+
+/// Whether a process with this id exists.
+fn alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .expect("tasklist runs");
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .any(|word| word == pid.to_string())
+    } else {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+async fn wait_until_dead(pid: u32, within: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < deadline {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    !alive(pid)
+}
+
+/// The pid in the fake agent's "child <pid>" reply.
+fn child_pid(conv: &Value) -> u32 {
+    let reply = texts(conv, "assistant").pop().expect("a reply");
+    reply
+        .strip_prefix("child ")
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("no child pid in {reply:?}"))
+}
+
+#[tokio::test]
+async fn ending_a_chat_ends_everything_its_agent_started() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "parent").await;
+    let sid = spawn_chat(&d, &project_id, "start a child").await;
+    let conv = wait_for(&d, &sid, "the child", |c| all_done(c, 1)).await;
+    let pid = child_pid(&conv);
+    assert!(alive(pid), "the agent's child {pid} should be running");
+
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        wait_until_dead(pid, Duration::from_secs(10)).await,
+        "the agent's child {pid} outlived the chat"
+    );
+    d.stop().await;
+}
+
+/// The real `aors` binary, killed without a chance to clean up (as a crash
+/// would): on Windows the agent's job object must take the whole tree down.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_killed_daemon_takes_its_agents_with_it() {
+    use tokio::io::AsyncBufReadExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_aors"))
+        .args(["serve", "--port", "0"])
+        .env("AORS_HOME", home.path().join("aors"))
+        .env("AORS_TOKEN", TOKEN)
+        .env(
+            "AORS_CLAUDE_ACP_COMMAND",
+            env!("CARGO_BIN_EXE_fake-acp-agent"),
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("aors starts");
+    let mut stdout = tokio::io::BufReader::new(daemon.stdout.take().unwrap()).lines();
+    let ready: Value =
+        serde_json::from_str(&stdout.next_line().await.unwrap().expect("ready line")).unwrap();
+    let base = format!("http://127.0.0.1:{}/api/v1", ready["port"]);
+    let client = reqwest::Client::new();
+    let post = |path: &str, body: Value| {
+        client
+            .post(format!("{base}{path}"))
+            .bearer_auth(TOKEN)
+            .json(&body)
+            .send()
+    };
+
+    let dir = repo(work.path(), "crashy", false);
+    let project: Value = post("/projects", json!({ "path": p(&dir) }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project_id = project["project"]["id"].as_str().unwrap().to_string();
+    let session: Value = post(
+        "/sessions",
+        json!({ "projectId": project_id, "prompt": "start a child" }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let sid = session["session"]["id"].as_str().unwrap().to_string();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let conv = loop {
+        let conv: Value = client
+            .get(format!("{base}/sessions/{sid}/conversation"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if all_done(&conv, 1) {
+            break conv;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no reply: {conv:#}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let pid = child_pid(&conv);
+    assert!(alive(pid));
+
+    daemon.kill().await.unwrap(); // TerminateProcess: no shutdown, no cleanup code
+    assert!(
+        wait_until_dead(pid, Duration::from_secs(10)).await,
+        "the agent's child {pid} outlived a killed daemon"
+    );
 }

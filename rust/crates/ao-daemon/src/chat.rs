@@ -82,16 +82,19 @@ pub fn new_id(prefix: &str) -> String {
 pub fn driver_unavailable() -> ApiError {
     ApiError::conflict(
         "CHAT_DRIVER_UNAVAILABLE",
-        "This chat's agent is not running. A chat stops when the daemon restarts; resuming it is not supported yet.",
+        "This chat's agent is not running. Send a message to start it again.",
     )
 }
 
-/// Starts the task. `on_exit` runs once the agent is gone; afterwards the
-/// task answers any remaining commands as a session without an agent.
+/// Starts the task. With `resume`, the agent reopens that earlier
+/// conversation (its provider session id) instead of starting a new one.
+/// `on_exit` runs once the agent is gone; afterwards the task answers any
+/// remaining commands as a session without an agent.
 pub fn spawn(
     session_id: String,
     store: Store,
     launch: Result<LaunchSpec, String>,
+    resume: Option<String>,
     first_turn: Option<(String, String)>,
     commands: mpsc::UnboundedReceiver<Command>,
     on_exit: Box<dyn FnOnce() + Send>,
@@ -100,6 +103,7 @@ pub fn spawn(
         session_id,
         store,
         queue: first_turn.into_iter().collect(),
+        resume: resume.filter(|id| !id.is_empty()),
         client: None,
         provider_session: String::new(),
         running: None,
@@ -128,6 +132,8 @@ struct Actor {
     session_id: String,
     store: Store,
     queue: VecDeque<(String, String)>,
+    /// The earlier conversation to reopen when the agent starts.
+    resume: Option<String>,
     client: Option<Client>,
     provider_session: String,
     running: Option<Running>,
@@ -200,7 +206,7 @@ impl Actor {
 
     async fn start(&mut self, launch: Result<LaunchSpec, String>) -> Result<AgentProcess, String> {
         let spec = launch?;
-        let process = ao_acp::spawn(&spec)
+        let mut process = ao_acp::spawn(&spec)
             .map_err(|e| format!("Could not start {}: {e}", spec.program.display()))?;
         let stderr = process.stderr_handle();
         let explain = |e: AcpError| {
@@ -211,30 +217,94 @@ impl Actor {
                 format!("{e}\n{tail}")
             }
         };
-        process
+        let caps = process
             .client
             .initialize("aors", crate::VERSION)
             .await
             .map_err(|e| format!("The agent did not start: {}", explain(e)))?;
-        let provider_session = process
-            .client
-            .new_session(&spec.cwd)
-            .await
-            .map_err(|e| format!("The agent could not open a session: {}", explain(e)))?;
+
+        // Reopen the earlier conversation when there is one. The daemon keeps
+        // its own history, so `session/resume` (no replay) is preferred; with
+        // `session/load` the replayed updates are dropped below.
+        let mut lost = false;
+        let reopened = match self.resume.take() {
+            Some(earlier) if caps.resume_session || caps.load_session => {
+                let reopen = if caps.resume_session {
+                    process.client.resume_session(&earlier, &spec.cwd).await
+                } else {
+                    process.client.load_session(&earlier, &spec.cwd).await
+                };
+                // Everything the agent sent before answering is history we have.
+                while let Ok(incoming) = process.events.try_recv() {
+                    if let Incoming::Closed { reason } = incoming {
+                        return Err(format!(
+                            "The agent stopped while reopening the chat: {reason}"
+                        ));
+                    }
+                }
+                match reopen {
+                    Ok(()) => Some(earlier),
+                    Err(e) if e.is_resource_not_found() => {
+                        lost = true;
+                        None
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "The agent could not reopen this chat: {}",
+                            explain(e)
+                        ));
+                    }
+                }
+            }
+            Some(_) => {
+                lost = true;
+                None
+            }
+            None => None,
+        };
+        let provider_session = match reopened {
+            Some(id) => id,
+            None => process
+                .client
+                .new_session(&spec.cwd)
+                .await
+                .map_err(|e| format!("The agent could not open a session: {}", explain(e)))?,
+        };
 
         self.client = Some(process.client.clone());
         self.provider_session = provider_session.clone();
         let id = self.session_id.clone();
         self.commit(move |c| {
+            let now = Utc::now();
+            if lost {
+                // Say so in the conversation: the agent will not remember what came before.
+                conversation::insert_activity(
+                    c,
+                    NewActivity {
+                        id: &new_id("act"),
+                        session_id: &id,
+                        turn_id: None,
+                        activity_kind: "system",
+                        status: "completed",
+                        summary: "The agent no longer had this conversation, so it continues without the earlier messages.",
+                        detail: &json!({ "reason": "conversation_not_found" }),
+                        request_id: "",
+                        provider_item_id: "",
+                    },
+                    now,
+                )?;
+            }
             sessions::update(
                 c,
                 &id,
                 &SessionPatch {
                     provider_session_id: Some(provider_session),
                     activity_state: Some(activity::IDLE.into()),
+                    provision_error: Some(String::new()),
+                    hibernated: Some(false),
                     ..Default::default()
                 },
-                Utc::now(),
+                now,
             )
             .map(|_| ())
         })
