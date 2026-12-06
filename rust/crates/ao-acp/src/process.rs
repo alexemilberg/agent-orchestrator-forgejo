@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
 use crate::{Client, Incoming};
@@ -29,7 +29,9 @@ pub struct LaunchSpec {
 pub struct AgentProcess {
     pub client: Client,
     pub events: mpsc::UnboundedReceiver<Incoming>,
-    child: Child,
+    /// The agent and everything it starts: a kill-on-close job object on
+    /// Windows, a process group on Unix.
+    child: Box<dyn ChildWrapper>,
     stderr: Arc<Mutex<VecDeque<String>>>,
 }
 
@@ -54,34 +56,49 @@ impl AgentProcess {
         self.child.id()
     }
 
-    /// Ends the process (the agent gets no chance to clean up).
+    /// Ends the agent and every process it started (they get no chance to
+    /// clean up).
     pub async fn kill(&mut self) {
-        let _ = self.child.kill().await;
+        let _ = Box::into_pin(self.child.kill()).await;
     }
 }
 
 /// Starts `spec` with piped stdio and connects a [`Client`] to it.
+///
+/// The agent never outlives its owner, and neither do its children (Claude
+/// Code, the tools it runs):
+///
+/// - Windows: the agent starts suspended inside a job object with
+///   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumes, so everything it
+///   spawns is in the job too. Killing, dropping, or the daemon dying for any
+///   reason (the OS closes its handle) ends the whole tree.
+/// - Unix: the agent leads a new process group; killing or dropping signals
+///   the group. If the daemon itself is killed, the agent sees its stdin close
+///   and exits.
 pub fn spawn(spec: &LaunchSpec) -> std::io::Result<AgentProcess> {
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .current_dir(&spec.cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // The agent must not outlive whoever holds it.
-        .kill_on_drop(true);
+    let mut cmd = CommandWrap::with_new(&spec.program, |cmd| {
+        cmd.args(&spec.args)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    });
     #[cfg(windows)]
     {
+        use process_wrap::tokio::{CreationFlags, JobObject};
         // The daemon has no console; without this the agent would open one.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW)).wrap(JobObject);
     }
+    #[cfg(unix)]
+    cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
+    cmd.wrap(KillOnDrop);
     let mut child = cmd.spawn()?;
 
-    let stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stdin = child.stdin().take().expect("piped stdin");
+    let stdout = child.stdout().take().expect("piped stdout");
+    let stderr_pipe = child.stderr().take().expect("piped stderr");
 
     let stderr = Arc::new(Mutex::new(VecDeque::new()));
     let tail = stderr.clone();
