@@ -125,6 +125,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN workspace_state TEXT NOT NULL DEFAULT '';
     ALTER TABLE sessions ADD COLUMN workspace_note TEXT NOT NULL DEFAULT '';
     "#,
+    // 6: the chat's model and permission mode, the agent's settings catalog
+    // (ACP configOptions as JSON), and how full its context window is.
+    r#"
+    ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN config_options TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN context_used INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN context_window INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -167,7 +176,8 @@ mod tests {
             .unwrap();
         assert_eq!(version, LATEST);
         conn.execute(
-            "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note
+            "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
+                 model, permission_mode, config_options, context_used, context_window
              FROM sessions",
             [],
         )

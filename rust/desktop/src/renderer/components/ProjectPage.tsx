@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import type { Project, ProjectSummary, SessionView } from "../../shared/bridge";
+import type { Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { api } from "../lib/api";
-import { useDaemonEvents } from "../hooks";
+import { useDaemonEvents, useModels } from "../hooks";
+import { startSettings } from "../lib/composer-settings";
+import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
@@ -149,13 +151,18 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 	const [prompt, setPrompt] = useState("");
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [harness, setHarness] = useState("claude-code");
+	const [settings, setSettings] = useState<TurnSettings>({});
+	// What the agent offered last; refreshed after each chat starts.
+	const catalog = useModels(null, String(sessions.length), true);
+	const changeSettings = (change: TurnSettings) => setSettings((s) => ({ ...s, ...change }));
 
 	const start = async () => {
 		const text = prompt.trim();
 		if (!text || starting) return;
 		setStarting(true);
 		setError(null);
-		const res = await api.createSession(projectId, text);
+		const res = await api.createSession(projectId, text, startSettings(settings), harness);
 		setStarting(false);
 		if (res.ok) {
 			setPrompt("");
@@ -186,12 +193,24 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 					placeholder={disabled ? "The project's folder is missing." : "What should Claude Code do in this project?"}
 					className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 				/>
-				<div className="flex items-center justify-between gap-2 pl-1.5">
-					<span className="text-caption text-passive">Each chat works on its own branch</span>
-					<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
-						{starting ? "Starting…" : "Start chat"}
-					</Button>
+				<div className="flex h-7 items-center justify-between gap-2">
+					<AgentModelPicker
+						harness={harness}
+						onHarnessChange={setHarness}
+						catalog={catalog}
+						settings={settings}
+						onChange={changeSettings}
+						disabled={disabled || starting}
+					/>
+					<div className="flex shrink-0 items-center gap-1">
+						<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+						<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+						<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
+							{starting ? "Starting…" : "Start chat"}
+						</Button>
+					</div>
 				</div>
+				<span className="pl-1.5 text-caption text-passive">Each chat works on its own branch</span>
 			</div>
 			{error ? (
 				<p role="alert" className="m-0 text-label text-destructive">

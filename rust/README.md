@@ -38,7 +38,11 @@ Crates for later phases are added when they are needed.
 - [x] **4. Worktrees.** A git worktree and branch per session. See
   [Worktrees](#worktrees).
 
-Later, roughly in order: Codex (app-server protocol), model and permission
+Since then: syntax-highlighted code blocks with language, wrap and copy;
+model and permission pickers and a context-window ring in the composers (see
+[Model, permissions and context](#model-permissions-and-context)).
+
+Later, roughly in order: Codex (app-server protocol), effort and fast-mode
 pickers, terminals, PR tracking (GitHub and Forgejo).
 
 ### API compatibility
@@ -168,9 +172,41 @@ shown idle and hibernated (`hibernatedAt`, snapshot controller
 `hibernated`); turns that were running are marked `interrupted`
 (`DAEMON_RESTARTED`). Several messages at once start one agent.
 
-**Not yet** (later phases): model, effort and permission-mode pickers;
+**Not yet** (later phases): effort and fast-mode pickers; compacting;
 attachments, steering, editing and branching turns; conversation paging;
 hibernating idle chats on purpose; other agents.
+
+### Model, permissions and context
+
+Claude Code advertises its settings as ACP `configOptions` (a `mode` select
+for its permission modes, a `model` select, and others). The daemon stores
+each chat's catalog, the model and mode the chat runs with, and the context
+usage from `usage_update` (migration 6), and answers in the Go shapes:
+
+- `POST /api/v1/sessions` takes `model`, `permissionMode` (`default`,
+  `accept-edits`, `auto`, `bypass-permissions`) and, Rust-only, `planMode`;
+  they are checked against what the agent last offered and applied with
+  `session/set_config_option` when it starts.
+- `GET /api/v1/sessions/{id}/conversation/models` and `GET
+  /api/v1/agents/claude-code/models` (for a new chat, from the most recently
+  reported catalog): `{models, selected, permissionModes}`;
+  `permissionModes` (Rust-only) lists the agent's modes in Go terms.
+- `PATCH /api/v1/sessions/{id}/conversation/settings` with `model`,
+  `approvalMode`, `planMode`: applied to a running agent at once, otherwise
+  stored and applied when it next starts (after a restart the resumed agent
+  gets the chat's settings back). Plan mode is one of Claude Code's modes,
+  so naming an approval mode leaves it unless `planMode: true` is sent too.
+  Errors: `INVALID_APPROVAL_MODE`, `MODEL_NOT_OFFERED`,
+  `PERMISSION_MODE_NOT_OFFERED`, `CHAT_SETTINGS_FAILED`.
+- The conversation snapshot carries `settings` and `usage` (`contextUsed`,
+  `contextWindow`; null until reported). The agent changing mode on its own
+  (`current_mode_update`, leaving plan mode) is recorded.
+
+Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
+`bypassPermissions` and `plan`; its `dontAsk` has no Go name and is not
+offered. The slim app's composers show the agent (only Claude Code runs so
+far; others are listed as coming later), model and permission pickers, and a
+ring for the context window that turns amber at 70% and red at 90%.
 
 ## Worktrees
 

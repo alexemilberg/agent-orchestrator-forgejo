@@ -2,7 +2,36 @@
 // the chat UI can be looked at in a plain browser. One seeded chat shows every
 // timeline item; new messages stream a short reply.
 
-import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn, DaemonRequest, DaemonResponse, SessionView } from "../shared/bridge";
+import type {
+	ConversationActivity,
+	ConversationMessage,
+	ConversationSnapshot,
+	ConversationTurn,
+	DaemonRequest,
+	DaemonResponse,
+	ModelsResponse,
+	SessionView,
+	TurnSettings,
+} from "../shared/bridge";
+
+/** What Claude Code offers, roughly (the real list comes from the agent). */
+const CATALOG: Omit<ModelsResponse, "selected"> = {
+	models: [
+		{ id: "default", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", default: true },
+		{ id: "opus", displayName: "Opus 5.5", default: false },
+		{ id: "sonnet", displayName: "Sonnet 5.5", default: false },
+		{ id: "fable", displayName: "Fable 5.2", default: false },
+		{ id: "haiku", displayName: "Haiku 5.5", default: false },
+	],
+	permissionModes: [
+		{ approvalMode: "auto", planMode: false, name: "Auto", description: "Approves routine actions and asks about risky ones" },
+		{ approvalMode: "default", planMode: false, name: "Manual", description: "Asks before edits and commands" },
+		{ approvalMode: "accept-edits", planMode: false, name: "Accept Edits", description: "File edits apply without asking" },
+		{ approvalMode: "default", planMode: true, name: "Plan Mode", description: "Plans without making changes" },
+		{ approvalMode: "bypass-permissions", planMode: false, name: "Bypass Permissions", description: "Never asks before acting" },
+	],
+};
+const WINDOW = 200_000;
 
 type Chat = { view: SessionView; conv: ConversationSnapshot; timers: ReturnType<typeof setTimeout>[] };
 type Emit = (type: string, projectId: string, sessionId: string) => void;
@@ -53,7 +82,18 @@ export function createPreviewChats(emit: Emit) {
 
 	const seed = () => {
 		const id = "agent-orches-1";
-		const conv: ConversationSnapshot = { conversationId: id, sessionId: id, controller: "busy", title: "Explain the parser", latestSequence: 0, turns: [], messages: [], activities: [] };
+		const conv: ConversationSnapshot = {
+			conversationId: id,
+			sessionId: id,
+			controller: "busy",
+			title: "Explain the parser",
+			latestSequence: 0,
+			turns: [],
+			messages: [],
+			activities: [],
+			settings: { model: "sonnet", approvalMode: "accept-edits" },
+			usage: { contextUsed: 148_000, contextWindow: WINDOW },
+		};
 		const turn = (state: string, extra: Partial<ConversationTurn> = {}): ConversationTurn => ({ id: `t${seqOf(conv)}`, state, requestedAt: now(), anchorSequence: conv.latestSequence, ...extra });
 		const msg = (turnId: string, role: "user" | "assistant", text: string): ConversationMessage => ({ kind: "message", id: `m${conv.latestSequence + 1}`, sequence: seqOf(conv), revision: 1, role, origin: role === "user" ? "human" : "provider", text, streaming: false, createdAt: now(), turnId });
 		const act = (turnId: string, activityKind: string, status: string, summary: string, detail: ConversationActivity["detail"] = {}, requestId?: string): ConversationActivity => ({ kind: "activity", id: `a${conv.latestSequence + 1}`, sequence: seqOf(conv), revision: 1, activityKind, status, summary, createdAt: now(), turnId, detail, requestId });
@@ -112,6 +152,7 @@ export function createPreviewChats(emit: Emit) {
 		chat.timers.push(setTimeout(() => {
 			reply.streaming = false;
 			turn.state = "completed";
+			c.usage = { contextUsed: Math.min(WINDOW, (c.usage?.contextUsed ?? 0) + 9_000), contextWindow: WINDOW };
 			touch(chat, "idle");
 		}, 400 + REPLY.length * 350));
 	};
@@ -128,6 +169,7 @@ export function createPreviewChats(emit: Emit) {
 		handle(req: DaemonRequest): DaemonResponse | null {
 			const [path, query = ""] = req.path.split("?");
 			const parts = path.split("/").slice(3).map(decodeURIComponent); // ["sessions", id?, ...]
+			if (parts[0] === "agents" && parts[2] === "models" && req.method === "GET") return ok(200, { ...CATALOG, selected: {}, agentId: parts[1] });
 			if (parts[0] !== "sessions") return null;
 			if (parts.length === 1 && req.method === "GET") {
 				const project = new URLSearchParams(query).get("project");
@@ -135,9 +177,13 @@ export function createPreviewChats(emit: Emit) {
 				return ok(200, { sessions: list });
 			}
 			if (parts.length === 1 && req.method === "POST") {
-				const body = req.body as { projectId: string; prompt?: string };
+				const body = req.body as { projectId: string; prompt?: string; model?: string; permissionMode?: string; planMode?: boolean };
 				const id = `${body.projectId.slice(0, 12)}-${chats.size + 2}`;
-				const conv: ConversationSnapshot = { conversationId: id, sessionId: id, controller: "ready", title: "", latestSequence: 0, turns: [], messages: [], activities: [] };
+				const settings: TurnSettings = {};
+				if (body.model) settings.model = body.model;
+				if (body.permissionMode || body.planMode) settings.approvalMode = body.permissionMode ?? "default";
+				if (body.planMode) settings.planMode = true;
+				const conv: ConversationSnapshot = { conversationId: id, sessionId: id, controller: "ready", title: "", latestSequence: 0, turns: [], messages: [], activities: [], settings, usage: null };
 				const chat: Chat = { view: view(id, body.projectId, body.prompt?.split(" ").slice(0, 4).join(" ") ?? ""), conv, timers: [] };
 				chats.set(id, chat);
 				emit("session_created", body.projectId, id);
@@ -162,6 +208,22 @@ export function createPreviewChats(emit: Emit) {
 			}
 			if (parts[2] !== "conversation") return notFound();
 			if (parts.length === 3) return ok(200, structuredClone(chat.conv));
+			if (parts[3] === "models" && req.method === "GET") return ok(200, { ...CATALOG, selected: chat.conv.settings ?? {} });
+			if (parts[3] === "settings" && req.method === "PATCH") {
+				if (chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
+				const change = (req.body ?? {}) as TurnSettings;
+				const next: TurnSettings = { ...chat.conv.settings };
+				if (change.model) next.model = change.model;
+				// Naming an approval mode leaves plan mode, as in the daemon.
+				if (change.approvalMode !== undefined || change.planMode !== undefined) {
+					next.approvalMode = change.approvalMode ?? "default";
+					if (change.planMode) next.planMode = true;
+					else delete next.planMode;
+				}
+				chat.conv.settings = next;
+				touch(chat);
+				return ok(200, next);
+			}
 			if (parts[3] === "messages") {
 				const text = String((req.body as { text?: string })?.text ?? "").trim();
 				if (!text) return ok(400, { error: "bad_request", code: "CHAT_MESSAGE_EMPTY", message: "The message is empty." });

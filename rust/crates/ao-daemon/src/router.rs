@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use ao_store::Store;
 use axum::extract::{FromRef, State};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -140,6 +140,18 @@ pub fn build(
         .route(
             "/sessions/{id}/conversation/approvals/{request_id}/resolve",
             post(sessions::resolve_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/models",
+            get(sessions::models_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/settings",
+            patch(sessions::settings_handler),
+        )
+        .route(
+            "/agents/{agent}/models",
+            get(sessions::agent_models_handler),
         )
         .route("/events", get(events::stream_handler))
         .fallback(|| async { ApiError::route_not_found() })

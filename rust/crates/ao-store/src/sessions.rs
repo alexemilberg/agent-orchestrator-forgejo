@@ -55,6 +55,19 @@ pub struct SessionRecord {
     /// Set while the chat's agent is stopped but the conversation can be
     /// resumed (after a daemon restart).
     pub hibernated_at: Option<DateTime<Utc>>,
+    /// The model the chat runs with, as the agent names it (`opus`, ...);
+    /// empty for the agent's default. Chosen by the user, or what the agent
+    /// last reported.
+    pub model: String,
+    /// The agent's permission mode id (`default`, `acceptEdits`, `plan`, ...);
+    /// empty for the agent's default.
+    pub permission_mode: String,
+    /// The agent's settings catalog (ACP `configOptions`, JSON), as last
+    /// reported; empty until the agent has started once.
+    pub config_options: String,
+    /// Tokens in the context window, and its size, as last reported (0: unknown).
+    pub context_used: i64,
+    pub context_window: i64,
 }
 
 /// Fields to change; `None` leaves a field as it is.
@@ -75,6 +88,11 @@ pub struct SessionPatch {
     pub workspace_kind: Option<String>,
     pub workspace_state: Option<String>,
     pub workspace_note: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    pub config_options: Option<String>,
+    pub context_used: Option<i64>,
+    pub context_window: Option<i64>,
 }
 
 pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
@@ -82,9 +100,10 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
         "INSERT INTO sessions (id, project_id, number, display_name, display_name_explicit, harness,
              workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
              workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
-             last_turn_error, latest_sequence, created_at, updated_at, last_activity_at)
+             last_turn_error, latest_sequence, created_at, updated_at, last_activity_at,
+             model, permission_mode, config_options, context_used, context_window)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22)",
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         params![
             s.id,
             s.project_id,
@@ -108,6 +127,11 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
             format_time(s.created_at),
             format_time(s.updated_at),
             format_time(s.last_activity_at),
+            s.model,
+            s.permission_mode,
+            s.config_options,
+            s.context_used,
+            s.context_window,
         ],
     )
     .context("insert session")?;
@@ -166,6 +190,11 @@ pub fn update(
              workspace_kind      = COALESCE(?14, workspace_kind),
              workspace_state     = COALESCE(?15, workspace_state),
              workspace_note      = COALESCE(?16, workspace_note),
+             model               = COALESCE(?17, model),
+             permission_mode     = COALESCE(?18, permission_mode),
+             config_options      = COALESCE(?19, config_options),
+             context_used        = COALESCE(?20, context_used),
+             context_window      = COALESCE(?21, context_window),
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -186,10 +215,28 @@ pub fn update(
             patch.workspace_kind,
             patch.workspace_state,
             patch.workspace_note,
+            patch.model,
+            patch.permission_mode,
+            patch.config_options,
+            patch.context_used,
+            patch.context_window,
         ],
     )
     .context("update session")?;
     get(conn, id)
+}
+
+/// The settings catalog a `harness` agent reported most recently, across
+/// chats (JSON, as stored); `None` before any chat with it has started.
+pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT config_options FROM sessions WHERE harness = ?1 AND config_options != ''
+         ORDER BY updated_at DESC LIMIT 1",
+        [harness],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("latest config options")
 }
 
 /// Reserves the session's next conversation sequence number.
@@ -277,5 +324,10 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
             .as_deref()
             .map(parse_time)
             .transpose()?,
+        model: row.get("model")?,
+        permission_mode: row.get("permission_mode")?,
+        config_options: row.get("config_options")?,
+        context_used: row.get("context_used")?,
+        context_window: row.get("context_window")?,
     })
 }

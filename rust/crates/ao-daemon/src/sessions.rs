@@ -6,6 +6,10 @@
 //! - `POST /api/v1/sessions/{id}/conversation/messages`
 //! - `POST /api/v1/sessions/{id}/conversation/interrupt`
 //! - `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve`
+//! - `GET /api/v1/sessions/{id}/conversation/models`,
+//!   `PATCH /api/v1/sessions/{id}/conversation/settings` (model and
+//!   permission mode; see [`crate::settings`])
+//! - `GET /api/v1/agents/{agent}/models` (for a chat not started yet)
 //!
 //! Paths, JSON shapes and error codes follow the Go daemon's OpenAPI spec
 //! (`ControllersSessionView`, `ConversationSnapshotResponse`, ...), filled in
@@ -34,6 +38,7 @@ use crate::agent::{AgentSettings, HARNESS_CLAUDE_CODE};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
+use crate::settings::{self, SettingsInput};
 use crate::worktree::{Removal, Worktrees};
 
 /// What a chat's `workspace` object reports.
@@ -75,6 +80,16 @@ pub struct SpawnInput {
     pub harness: Option<String>,
     #[serde(default)]
     pub mode: Option<String>,
+    /// The model to start with (as the agent names it); the agent's default otherwise.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Go's approval mode to start with: `default`, `accept-edits`, `auto`
+    /// or `bypass-permissions`.
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    /// Rust-only: start in plan mode.
+    #[serde(default)]
+    pub plan_mode: Option<bool>,
 }
 
 /// `SendConversationMessageRequest`, the parts this port uses.
@@ -241,6 +256,16 @@ impl Sessions {
             ));
         }
         let prompt = input.prompt.filter(|p| !p.trim().is_empty());
+        // Checked against what the agent last offered; applied when it starts.
+        let wanted = settings::resolve(
+            &SettingsInput {
+                model: input.model,
+                approval_mode: input.permission_mode,
+                plan_mode: input.plan_mode,
+            },
+            "",
+            &self.agent_catalog(HARNESS_CLAUDE_CODE).await?,
+        )?;
 
         let project = self
             .store
@@ -296,6 +321,11 @@ impl Sessions {
                     updated_at: now,
                     last_activity_at: now,
                     hibernated_at: None,
+                    model: wanted.model.unwrap_or_default(),
+                    permission_mode: wanted.mode.unwrap_or_default(),
+                    config_options: String::new(),
+                    context_used: 0,
+                    context_window: 0,
                 };
                 sessions::insert(c, &record)?;
                 let created = NewEvent {
@@ -614,6 +644,133 @@ impl Sessions {
             reply,
         })
         .await
+    }
+
+    // ── Model and permission mode ───────────────────────────────────────────
+
+    /// The settings catalog the `harness` agent reported most recently, in
+    /// any chat (empty before one has started).
+    async fn agent_catalog(&self, harness: &str) -> Result<Vec<ao_acp::ConfigOption>, ApiError> {
+        let harness = harness.to_string();
+        let stored = self
+            .store
+            .read(move |c| sessions::latest_config_options(c, &harness))
+            .await
+            .map_err(internal)?;
+        Ok(stored
+            .as_deref()
+            .map(settings::parse_stored)
+            .unwrap_or_default())
+    }
+
+    /// The chat's own catalog, else (not started yet) its agent's latest.
+    async fn chat_catalog(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<(Vec<ao_acp::ConfigOption>, bool), ApiError> {
+        let own = settings::parse_stored(&session.config_options);
+        if !own.is_empty() {
+            return Ok((own, true));
+        }
+        Ok((self.agent_catalog(&session.harness).await?, false))
+    }
+
+    /// `GET .../conversation/models`: the models and permission modes the
+    /// chat's agent offers, and what the chat uses.
+    pub async fn models(&self, id: &str) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        let (catalog, _) = self.chat_catalog(&session).await?;
+        Ok(settings::models_view(
+            &catalog,
+            &session.model,
+            &session.permission_mode,
+        ))
+    }
+
+    /// `GET /api/v1/agents/{agent}/models`: what a new chat can start with,
+    /// from the agent's most recently reported catalog.
+    pub async fn agent_models(&self, agent: &str) -> Result<Value, ApiError> {
+        if agent != HARNESS_CLAUDE_CODE {
+            return Err(ApiError::not_found(
+                "UNKNOWN_HARNESS",
+                format!("Only {HARNESS_CLAUDE_CODE} is supported so far."),
+            ));
+        }
+        let catalog = self.agent_catalog(agent).await?;
+        let mut view = settings::models_view(&catalog, "", "");
+        view["agentId"] = json!(agent);
+        Ok(view)
+    }
+
+    /// `PATCH .../conversation/settings`: changes the chat's model and/or
+    /// permission mode. A running agent gets them now; otherwise they are
+    /// stored and given to the agent when it next starts.
+    pub async fn set_settings(&self, id: &str, input: SettingsInput) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        if session.is_terminated {
+            return Err(terminated());
+        }
+        let (catalog, own) = self.chat_catalog(&session).await?;
+        let current_mode = if session.permission_mode.is_empty() && own {
+            settings::current(&catalog, "mode")
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            session.permission_mode.clone()
+        };
+        let change = settings::resolve(&input, &current_mode, &catalog)?;
+        if change.is_empty() {
+            return Ok(settings::selected_view(
+                &session.model,
+                &session.permission_mode,
+            ));
+        }
+        let applied = match self.sender(id) {
+            Some(sender) => {
+                let (reply, answer) = oneshot::channel();
+                let sent = sender
+                    .send(Command::Settings {
+                        change: change.clone(),
+                        reply,
+                    })
+                    .is_ok();
+                match sent {
+                    true => match answer.await.unwrap_or_else(|_| Err(driver_unavailable())) {
+                        Ok(()) => true,
+                        Err(e) if e.code == "CHAT_DRIVER_UNAVAILABLE" => false,
+                        Err(e) => return Err(e),
+                    },
+                    false => false,
+                }
+            }
+            None => false,
+        };
+        let sid = id.to_string();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                if !applied {
+                    sessions::update(
+                        c,
+                        &sid,
+                        &SessionPatch {
+                            model: change.model,
+                            permission_mode: change.mode,
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )?;
+                }
+                let session =
+                    sessions::get(c, &sid)?.ok_or_else(|| anyhow::anyhow!("session vanished"))?;
+                Ok((session, updated_event(c, &sid)?))
+            })
+            .await
+            .map_err(internal)?;
+        Ok(settings::selected_view(
+            &session.model,
+            &session.permission_mode,
+        ))
     }
 
     /// The project's repository, where this chat's worktree is registered.
@@ -958,7 +1115,24 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
         "turns": turns,
         "messages": messages,
         "activities": activities,
-        "settings": {},
+        "settings": settings::selected_view(&s.model, &s.permission_mode),
+        "usage": usage_view(s),
+    })
+}
+
+/// `ConversationUsagePayload`: how full the context window is, as the agent
+/// last reported (token counts it does not report are 0); null before any.
+fn usage_view(s: &SessionRecord) -> Value {
+    if s.context_used <= 0 && s.context_window <= 0 {
+        return Value::Null;
+    }
+    json!({
+        "contextUsed": s.context_used,
+        "contextWindow": s.context_window,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cachedTokens": 0,
+        "totalTokens": 0,
     })
 }
 
@@ -1045,6 +1219,28 @@ pub async fn resolve_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn models_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.models(&id).await?))
+}
+
+pub async fn settings_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.set_settings(&id, parse(&body)?).await?))
+}
+
+pub async fn agent_models_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(agent): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.agent_models(&agent).await?))
+}
+
 /// `DELETE /api/v1/projects/{id}`: removes the project, then ends its chats.
 pub async fn remove_project_handler(
     State(projects): State<Arc<Projects>>,
@@ -1087,7 +1283,32 @@ mod tests {
             updated_at: now,
             last_activity_at: now,
             hibernated_at: None,
+            model: String::new(),
+            permission_mode: String::new(),
+            config_options: String::new(),
+            context_used: 0,
+            context_window: 0,
         }
+    }
+
+    #[test]
+    fn the_snapshot_reports_settings_and_usage() {
+        let conv = conversation::Conversation::default();
+        let mut s = record();
+        let view = snapshot_view(&s, &conv, true);
+        assert_eq!(view["settings"], json!({}));
+        assert_eq!(view["usage"], Value::Null);
+        s.model = "opus".into();
+        s.permission_mode = "acceptEdits".into();
+        s.context_used = 52_000;
+        s.context_window = 200_000;
+        let view = snapshot_view(&s, &conv, true);
+        assert_eq!(
+            view["settings"],
+            json!({ "model": "opus", "approvalMode": "accept-edits" })
+        );
+        assert_eq!(view["usage"]["contextUsed"], 52_000);
+        assert_eq!(view["usage"]["contextWindow"], 200_000);
     }
 
     #[test]
