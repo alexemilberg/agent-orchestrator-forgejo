@@ -6,7 +6,7 @@ import { api } from "../lib/api";
 import { scopeLabel, type DiffTab } from "../lib/chat-tabs";
 import { feedTime } from "../lib/inspector";
 import { countChanges, diffLines, withContext, type DiffLine } from "../lib/line-diff";
-import { ChangeCounts } from "./TurnFiles";
+import { ChangeCounts } from "./ChangeMarks";
 
 const STATUS_WORD: Record<string, string> = { added: "Created", deleted: "Deleted", modified: "Edited" };
 
