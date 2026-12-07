@@ -124,7 +124,7 @@ function RemoveProjectButton({ summary, onRemoved }: { summary: ProjectSummary; 
 				<DialogHeader>
 					<DialogTitle className="text-subtitle">Remove {summary.name}?</DialogTitle>
 					<DialogDescription className="text-body">
-						Orchestrator stops tracking this project. The folder and its files stay where they are, and you can add it again later.
+						orc stops tracking this project. The folder and its files stay where they are, and you can add it again later.
 					</DialogDescription>
 				</DialogHeader>
 				{error ? (

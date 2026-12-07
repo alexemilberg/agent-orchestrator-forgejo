@@ -6,8 +6,8 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 // phase.
 const config: ForgeConfig = {
 	packagerConfig: {
-		name: "Orchestrator (Rust preview)",
-		executableName: "aors-desktop",
+		name: "orc",
+		executableName: "orc",
 		asar: true,
 	},
 	plugins: [

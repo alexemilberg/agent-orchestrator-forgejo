@@ -29,7 +29,19 @@ import { buildTimeline, presentTimeline, workLabel, type TimelineItem } from "..
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
-import { ChatInspector, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH } from "./ChatInspector";
+import {
+	clampInspectorWidth,
+	loadInspectorPrefs,
+	railView,
+	saveInspectorPrefs,
+	withSectionToggled,
+	withSessionOpen,
+	withWidth,
+	type InspectorPrefsFile,
+	type InspectorSection,
+	type RailView,
+} from "../lib/inspector-prefs";
+import { ChatInspector } from "./ChatInspector";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
@@ -66,7 +78,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			? "Send another message (it waits for this turn)"
 			: "Message Claude Code";
 
-	const [rail, setRail, saveRail] = useInspectorPrefs();
+	const rail = useSessionRail(session.id);
 	const { open: sidebarOpen } = useSidebar();
 
 	// From the rail: bring that step into view, open its output, and flash it.
@@ -100,7 +112,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					<div className="flex shrink-0 items-center gap-1">
 						{/* While the rail shows, its own header has the hide button. */}
 						{!rail.open ? (
-							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title="Show details" onClick={() => setRail({ ...rail, open: true })}>
+							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title="Show details" onClick={() => rail.setOpen(true)}>
 								<PanelRight />
 							</Button>
 						) : null}
@@ -145,47 +157,82 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 				/>
 			</div>
 			{rail.open ? (
-				<ChatInspector session={session} conversation={conversation} width={rail.width} onResize={(width) => setRail({ ...rail, width }, false)} onResizeEnd={saveRail} onJump={jumpTo} onClose={() => setRail({ ...rail, open: false })} />
+				<ChatInspector
+					session={session}
+					conversation={conversation}
+					width={rail.width}
+					sections={rail.sections}
+					onToggleSection={rail.toggleSection}
+					onResize={rail.setWidth}
+					onResizeEnd={rail.saveWidth}
+					onJump={jumpTo}
+					onClose={() => rail.setOpen(false)}
+				/>
 			) : null}
 		</div>
 	);
 }
 
-interface InspectorPrefs {
-	open: boolean;
-	width: number;
+function prefsStorage(): Storage | null {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return null;
+		return window.localStorage;
+	} catch {
+		return null;
+	}
 }
 
-const INSPECTOR_PREFS_KEY = "aors.chat-inspector";
-const DEFAULT_PREFS: InspectorPrefs = { open: true, width: 300 };
-
-/** Whether the details rail is open, and how wide, shared by every chat and kept across restarts. */
-function useInspectorPrefs(): [InspectorPrefs, (next: InspectorPrefs, persist?: boolean) => void, () => void] {
-	const [prefs, setPrefs] = useState<InspectorPrefs>(() => {
-		try {
-			const stored = JSON.parse(localStorage.getItem(INSPECTOR_PREFS_KEY) ?? "null") as Partial<InspectorPrefs> | null;
-			const width = typeof stored?.width === "number" ? Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, stored.width)) : DEFAULT_PREFS.width;
-			return { open: typeof stored?.open === "boolean" ? stored.open : DEFAULT_PREFS.open, width };
-		} catch {
-			return DEFAULT_PREFS;
-		}
-	});
-	// The newest value, so a save after a drag writes where it ended.
-	const latest = useRef(prefs);
-	const save = () => {
-		try {
-			localStorage.setItem(INSPECTOR_PREFS_KEY, JSON.stringify(latest.current));
-		} catch {
-			// Storage can be unavailable; the choice then lasts until the page reloads.
-		}
-	};
-	/** `persist: false` while a drag is under way; `save` then stores the result once. */
-	const update = (next: InspectorPrefs, persist = true) => {
+/**
+ * This chat's details rail: whether it is open, which sections are open, and
+ * the shared width. Open and the sections are read again when the chat
+ * changes, so one chat cannot carry another's rail across.
+ */
+function useSessionRail(sessionId: string) {
+	const [view, setView] = useState<RailView>(() => railView(loadInspectorPrefs(prefsStorage()), sessionId));
+	const latest = useRef(view);
+	const shown = useRef(sessionId);
+	if (shown.current !== sessionId) {
+		shown.current = sessionId;
+		const next = railView(loadInspectorPrefs(prefsStorage()), sessionId);
 		latest.current = next;
-		setPrefs(next);
-		if (persist) save();
+		setView(next);
+	} else {
+		latest.current = view;
+	}
+
+	const commit = (change: (prefs: InspectorPrefsFile) => InspectorPrefsFile, next: RailView) => {
+		const storage = prefsStorage();
+		const prev = loadInspectorPrefs(storage);
+		const stored = change(prev);
+		if (stored !== prev) saveInspectorPrefs(storage, stored);
+		latest.current = next;
+		setView(next);
 	};
-	return [prefs, update, save];
+
+	const setOpen = (open: boolean) => {
+		if (latest.current.open === open) return;
+		commit((prefs) => withSessionOpen(prefs, sessionId, open), { ...latest.current, open });
+	};
+	const toggleSection = (section: InspectorSection) => {
+		const sections = { ...latest.current.sections, [section]: !latest.current.sections[section] };
+		commit((prefs) => withSectionToggled(prefs, sessionId, section), { ...latest.current, sections });
+	};
+	// A drag updates the width live and stores it once, when the drag ends.
+	const setWidth = (width: number) => {
+		const next = clampInspectorWidth(width);
+		if (next === latest.current.width) return;
+		const view = { ...latest.current, width: next };
+		latest.current = view;
+		setView(view);
+	};
+	const saveWidth = () => {
+		const storage = prefsStorage();
+		const prev = loadInspectorPrefs(storage);
+		const stored = withWidth(prev, latest.current.width);
+		if (stored !== prev) saveInspectorPrefs(storage, stored);
+	};
+
+	return { open: view.open, width: view.width, sections: view.sections, setOpen, toggleSection, setWidth, saveWidth };
 }
 
 function WorktreeNote({ session }: { session: SessionView }) {

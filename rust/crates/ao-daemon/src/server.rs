@@ -209,7 +209,7 @@ mod tests {
     async fn start(paths: Paths) -> Running {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
+        let mut task = tokio::spawn(async move {
             serve(
                 &paths,
                 ServeOptions::default(),
@@ -222,11 +222,29 @@ mod tests {
             )
             .await
         });
-        let info = ready_rx.await.expect("daemon did not become ready");
+        // Prefer the ready signal. If the task ends first, its error is the
+        // reason the daemon never became ready (a dropped ready channel says
+        // only that the sender went away).
+        let info = tokio::select! {
+            biased;
+            info = ready_rx => match info {
+                Ok(info) => info,
+                Err(_) => panic!("daemon did not become ready: {}", task_failure(task.await)),
+            },
+            result = &mut task => panic!("daemon did not become ready: {}", task_failure(result)),
+        };
         Running {
             info,
             stop: stop_tx,
             task,
+        }
+    }
+
+    fn task_failure(result: Result<Result<()>, tokio::task::JoinError>) -> String {
+        match result {
+            Ok(Ok(())) => "daemon exited before it was ready".to_string(),
+            Ok(Err(err)) => format!("{err:#}"),
+            Err(err) => format!("daemon task panicked: {err}"),
         }
     }
 
