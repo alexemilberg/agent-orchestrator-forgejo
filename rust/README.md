@@ -40,7 +40,12 @@ Crates for later phases are added when they are needed.
 
 Since then: syntax-highlighted code blocks with language, wrap and copy;
 model and permission pickers and a context-window ring in the composers (see
-[Model, permissions and context](#model-permissions-and-context)).
+[Model, permissions and context](#model-permissions-and-context)); a Details
+rail on the right of each chat, after the main app's session inspector: the
+chat's status and current turn, its plan, the files it changed, a feed of its
+commands, edits and permission requests (a click scrolls the chat to that
+step), and its branch and worktree. It is worked out from the conversation
+snapshot, needs no endpoint of its own, and can be hidden or resized.
 
 Later, roughly in order: Codex (app-server protocol), effort and fast-mode
 pickers, terminals, PR tracking (GitHub and Forgejo).

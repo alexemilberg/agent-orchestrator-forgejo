@@ -11,6 +11,8 @@ import {
 	FilePen,
 	Info,
 	ListChecks,
+	PanelRight,
+	PanelRightClose,
 	LoaderCircle,
 	ShieldCheck,
 	ShieldX,
@@ -28,6 +30,7 @@ import { buildTimeline, type TimelineItem } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
+import { ChatInspector, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH } from "./ChatInspector";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
@@ -62,56 +65,115 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 			? "Send another message (it waits for this turn)"
 			: "Message Claude Code";
 
+	const [rail, setRail] = useInspectorPrefs();
+
+	// From the rail: bring that step into view, open its output, and flash it.
+	const jumpTo = (activityId: string) => {
+		const el = scroller.current?.querySelector<HTMLElement>(`[data-activity-id="${CSS.escape(activityId)}"]`);
+		if (!el) return;
+		const details = el.querySelector("details");
+		if (details) details.open = true;
+		el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+		el.animate([{ backgroundColor: "var(--color-interactive-active)" }, { backgroundColor: "transparent" }], { duration: 1200, easing: "ease-out" });
+	};
+
 	return (
-		<>
-			<header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2 pl-4">
-				<div className="flex min-w-0 flex-1 items-center gap-2">
-					<SessionGlyph session={session} />
-					<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
-					{session.branch ? (
-						<span className="min-w-0 max-w-[45%] shrink-0 truncate font-mono text-caption text-muted-foreground" title={session.branch}>
-							{session.branch}
-						</span>
-					) : null}
-					<span className="shrink-0 text-caption text-muted-foreground">{session.displayStatus}</span>
-				</div>
-				{!session.isTerminated ? <EndChatButton sessionId={session.id} onEnded={onEnded} /> : null}
-			</header>
-			<WorktreeNote session={session} />
+		<div className="flex min-h-0 flex-1">
+			<div className="flex min-w-0 flex-1 flex-col">
+				<header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2 pl-4">
+					<div className="flex min-w-0 flex-1 items-center gap-2">
+						<SessionGlyph session={session} />
+						<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
+						{session.branch ? (
+							<span className="min-w-0 max-w-[45%] shrink-0 truncate font-mono text-caption text-muted-foreground" title={session.branch}>
+								{session.branch}
+							</span>
+						) : null}
+						<span className="shrink-0 text-caption text-muted-foreground">{session.displayStatus}</span>
+					</div>
+					<div className="flex shrink-0 items-center gap-1">
+						{!session.isTerminated ? <EndChatButton sessionId={session.id} onEnded={onEnded} /> : null}
+						<Button
+							variant="quiet"
+							size="icon-sm"
+							aria-label={rail.open ? "Hide details" : "Show details"}
+							aria-pressed={rail.open}
+							title={rail.open ? "Hide details" : "Show details"}
+							onClick={() => setRail({ ...rail, open: !rail.open })}
+						>
+							{rail.open ? <PanelRightClose /> : <PanelRight />}
+						</Button>
+					</div>
+				</header>
+				<WorktreeNote session={session} />
 
-			<div
-				ref={scroller}
-				onScroll={(e) => {
-					const el = e.currentTarget;
-					atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-				}}
-				className="min-h-0 flex-1 overflow-y-auto"
-			>
-				<div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-6 py-6">
-					{session.provisionError ? (
-						<Banner tone="error" title="The agent did not start.">
-							<pre className="m-0 max-h-48 overflow-auto font-mono text-caption whitespace-pre-wrap text-muted-foreground">{session.provisionError}</pre>
-						</Banner>
-					) : null}
-					{error ? <Banner tone="error" title={error} /> : null}
-					{items.map((item) => (
-						<TimelineItem key={item.key} item={item} sessionId={session.id} />
-					))}
-					{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
-					{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
+				<div
+					ref={scroller}
+					onScroll={(e) => {
+						const el = e.currentTarget;
+						atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+					}}
+					className="min-h-0 flex-1 overflow-y-auto"
+				>
+					<div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-6 py-6">
+						{session.provisionError ? (
+							<Banner tone="error" title="The agent did not start.">
+								<pre className="m-0 max-h-48 overflow-auto font-mono text-caption whitespace-pre-wrap text-muted-foreground">{session.provisionError}</pre>
+							</Banner>
+						) : null}
+						{error ? <Banner tone="error" title={error} /> : null}
+						{items.map((item) => (
+							<TimelineItem key={item.key} item={item} sessionId={session.id} />
+						))}
+						{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
+						{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
+					</div>
 				</div>
+
+				<Composer
+					sessionId={session.id}
+					busy={busy}
+					disabledReason={disabledReason}
+					placeholder={placeholder}
+					conversation={conversation}
+					online={daemon.phase === "ready"}
+				/>
 			</div>
-
-			<Composer
-				sessionId={session.id}
-				busy={busy}
-				disabledReason={disabledReason}
-				placeholder={placeholder}
-				conversation={conversation}
-				online={daemon.phase === "ready"}
-			/>
-		</>
+			{rail.open ? (
+				<ChatInspector session={session} conversation={conversation} width={rail.width} onResize={(width) => setRail({ ...rail, width })} onJump={jumpTo} />
+			) : null}
+		</div>
 	);
+}
+
+interface InspectorPrefs {
+	open: boolean;
+	width: number;
+}
+
+const INSPECTOR_PREFS_KEY = "aors.chat-inspector";
+const DEFAULT_PREFS: InspectorPrefs = { open: true, width: 300 };
+
+/** Whether the details rail is open, and how wide, shared by every chat and kept across restarts. */
+function useInspectorPrefs(): [InspectorPrefs, (next: InspectorPrefs) => void] {
+	const [prefs, setPrefs] = useState<InspectorPrefs>(() => {
+		try {
+			const stored = JSON.parse(localStorage.getItem(INSPECTOR_PREFS_KEY) ?? "null") as Partial<InspectorPrefs> | null;
+			const width = typeof stored?.width === "number" ? Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, stored.width)) : DEFAULT_PREFS.width;
+			return { open: typeof stored?.open === "boolean" ? stored.open : DEFAULT_PREFS.open, width };
+		} catch {
+			return DEFAULT_PREFS;
+		}
+	});
+	const update = (next: InspectorPrefs) => {
+		setPrefs(next);
+		try {
+			localStorage.setItem(INSPECTOR_PREFS_KEY, JSON.stringify(next));
+		} catch {
+			// Storage can be unavailable; the choice then lasts until the page reloads.
+		}
+	};
+	return [prefs, update];
 }
 
 function WorktreeNote({ session }: { session: SessionView }) {
@@ -176,7 +238,11 @@ function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
 		case "turn-end":
 			return <TurnEnd turn={item.turn} />;
 		case "activity":
-			return <ActivityItem activity={item.activity} sessionId={sessionId} />;
+			return (
+				<div data-activity-id={item.activity.id} className="-mx-1.5 rounded-md px-1.5">
+					<ActivityItem activity={item.activity} sessionId={sessionId} />
+				</div>
+			);
 	}
 }
 
