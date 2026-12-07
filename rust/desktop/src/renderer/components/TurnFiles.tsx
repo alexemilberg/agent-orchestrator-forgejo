@@ -7,7 +7,7 @@ import type { TurnFile } from "../lib/timeline";
 import { FilePath } from "./FilePath";
 
 /** Files listed before "Show all"; the rest open in place. */
-export const TURN_FILES_SHOWN = 5;
+export const TURN_FILES_SHOWN = 4;
 
 const STATUS_MARK: Record<string, { letter: string; label: string; className: string }> = {
 	added: { letter: "A", label: "Added", className: "text-success" },
