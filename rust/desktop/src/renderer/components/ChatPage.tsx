@@ -12,7 +12,6 @@ import {
 	Info,
 	ListChecks,
 	PanelRight,
-	PanelRightClose,
 	LoaderCircle,
 	ShieldCheck,
 	ShieldX,
@@ -96,16 +95,12 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
 						{!session.isTerminated ? <EndChatButton sessionId={session.id} onEnded={onEnded} /> : null}
-						<Button
-							variant="quiet"
-							size="icon-sm"
-							aria-label={rail.open ? "Hide details" : "Show details"}
-							aria-pressed={rail.open}
-							title={rail.open ? "Hide details" : "Show details"}
-							onClick={() => setRail({ ...rail, open: !rail.open })}
-						>
-							{rail.open ? <PanelRightClose /> : <PanelRight />}
-						</Button>
+						{/* While the rail shows, its own header has the hide button. */}
+						{!rail.open ? (
+							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title="Show details" onClick={() => setRail({ ...rail, open: true })}>
+								<PanelRight />
+							</Button>
+						) : null}
 					</div>
 				</header>
 				<WorktreeNote session={session} />
@@ -143,7 +138,7 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 				/>
 			</div>
 			{rail.open ? (
-				<ChatInspector session={session} conversation={conversation} width={rail.width} onResize={(width) => setRail({ ...rail, width })} onJump={jumpTo} />
+				<ChatInspector session={session} conversation={conversation} width={rail.width} onResize={(width) => setRail({ ...rail, width })} onJump={jumpTo} onClose={() => setRail({ ...rail, open: false })} />
 			) : null}
 		</div>
 	);

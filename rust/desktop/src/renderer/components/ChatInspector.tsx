@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, FilePen, FolderOpen, LoaderCircle, ShieldQuestion, SquareTerminal, Wrench, Flag } from "lucide-react";
+import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, FilePen, FolderOpen, LoaderCircle, PanelRightClose, ShieldQuestion, SquareTerminal, Wrench, Flag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ConversationSnapshot, SessionView } from "../../shared/bridge";
@@ -48,12 +48,14 @@ export function ChatInspector({
 	width,
 	onResize,
 	onJump,
+	onClose,
 }: {
 	session: SessionView;
 	conversation: ConversationSnapshot | null;
 	width: number;
 	onResize: (width: number) => void;
 	onJump: (activityId: string) => void;
+	onClose: () => void;
 }) {
 	const model = buildInspector(session, conversation);
 	const reading = contextReading(conversation?.usage);
@@ -67,8 +69,11 @@ export function ChatInspector({
 			className="relative flex max-w-[45%] shrink-0 flex-col border-l border-border bg-background"
 		>
 			<ResizeHandle width={width} onResize={onResize} />
-			<div className="flex h-9 shrink-0 items-center border-b border-border px-4">
+			<div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
 				<span className="text-control font-medium">Details</span>
+				<Button variant="quiet" size="icon-sm" aria-label="Hide details" aria-expanded title="Hide details" onClick={onClose}>
+					<PanelRightClose />
+				</Button>
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto py-2">
 				<Section title="Status">
