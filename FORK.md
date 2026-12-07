@@ -47,11 +47,12 @@ no branch named `upstream-main`, so the sync is run by hand.
 
 ## GitHub Actions
 
-**Archived (2026-12-07): only `Rust port` (`rust.yml`) runs.** Every other
-workflow, `CI`, `Fork release`, `gitleaks` and `Public boundary` included,
-was moved unchanged to `.github/workflows-archive/`, where GitHub does not
-look, and its run history was deleted, so none of them shows in the Actions
-tab. Nothing checks Go, Electron or other non-Rust changes in CI any more,
+**Archived (2026-12-07): only `Rust port` (`rust.yml`) and `gitleaks`
+(`gitleaks.yml`, the repository-wide secret scan, restored the same day)
+run.** Every other workflow, `CI`, `Fork release` and `Public boundary`
+included, was moved unchanged to `.github/workflows-archive/`, where GitHub
+does not look, so GitHub no longer lists them (their old runs were kept).
+Nothing checks Go, Electron or other non-Rust changes in CI any more,
 and nothing releases the Go/Electron app (see "Releases"); run those checks
 locally. To bring a workflow back, `git mv` it to `.github/workflows/`
 (and `gh workflow enable` it if GitHub still lists it as disabled).
@@ -62,7 +63,7 @@ Upstream syncs and the archive:
   its file under `workflows-archive/`. A conflict there (a big upstream
   rewrite) is resolved by taking upstream's version into the archive file.
 - A workflow upstream adds lands in `.github/workflows/` and runs. After each
-  sync, `git ls-files .github/workflows` should list only `rust.yml`; move
+  sync, `git ls-files .github/workflows` should list only `gitleaks.yml` and `rust.yml`; move
   anything else to the archive in the merge commit, before pushing `main`.
 - Tests that read workflow files (`frontend/release-workflows*.test.ts`,
   `scripts/ci-lanes.test.mjs`, `scripts/ci-sharding.test.mjs`) read them from
