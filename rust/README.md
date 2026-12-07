@@ -275,6 +275,11 @@ vite.renderer.config.ts` in `rust/desktop` and open it with
 first-run state): in a plain browser
 during development it uses a fake bridge with an in-memory daemon.
 
+To see what the daemon writes to its database, and when, through one chat's
+life, run `node rust/tools/db-flow/run.mjs`. It records a real run with the
+fake agent and writes `rust/target/db-flow/database-flow.html`; see
+[tools/db-flow](tools/db-flow/README.md).
+
 ## Where state lives
 
 Everything is under `~/.ao/rust`, separate from the Go daemon's `~/.ao/data`
