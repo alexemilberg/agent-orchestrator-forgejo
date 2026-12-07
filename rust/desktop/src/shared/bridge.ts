@@ -1,3 +1,5 @@
+import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
+
 // The contract between the main process and the renderer.
 //
 // The renderer never talks to the daemon directly: it has no token and its
@@ -229,6 +231,16 @@ export interface AorsBridge {
 	openPath(path: string): Promise<{ ok: boolean; message?: string }>;
 	/** Puts text on the system clipboard; false when it could not. */
 	copyText(text: string): Promise<boolean>;
+	/** `process.platform`, or the browser's platform string in the preview. */
+	platform: string;
+	getWindowState(): Promise<DesktopWindowState>;
+	/** Returns an unsubscribe function. */
+	onWindowState(listener: (state: DesktopWindowState) => void): () => void;
+	/** Minimize, toggle maximize, or close the desktop window. */
+	windowControl(action: WindowControl): Promise<boolean>;
+	getWindowBounds(): Promise<WindowBounds>;
+	/** Moves or resizes the window. False when the bounds were rejected. */
+	setWindowBounds(bounds: WindowBounds): Promise<boolean>;
 }
 
 export const IPC = {
@@ -240,4 +252,9 @@ export const IPC = {
 	pickFolder: "aors:dialog:pick-folder",
 	openPath: "aors:shell:open-path",
 	copyText: "aors:clipboard:write-text",
+	windowGetState: "aors:window:get-state",
+	windowState: "aors:window:state",
+	windowControl: "aors:window:control",
+	windowGetBounds: "aors:window:get-bounds",
+	windowSetBounds: "aors:window:set-bounds",
 } as const;

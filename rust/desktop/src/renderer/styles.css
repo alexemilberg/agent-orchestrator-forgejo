@@ -788,3 +788,149 @@ body {
 		animation: none;
 	}
 }
+
+/* ── Window frame ──
+   The app paints the border and the 36px header. Windows and Linux drop the
+   system title bar; macOS keeps its traffic lights in the header padding. */
+.window-frame {
+	position: relative;
+	display: flex;
+	height: 100%;
+	min-height: 0;
+	box-sizing: border-box;
+	flex-direction: column;
+	overflow: hidden;
+	background: var(--color-bg-sidebar);
+}
+
+.window-frame[data-border] {
+	border: 1px solid color-mix(in oklch, var(--foreground) 24%, var(--color-bg-sidebar));
+	border-radius: var(--radius-md);
+}
+
+.window-frame__header {
+	display: flex;
+	height: var(--size-window-titlebar);
+	flex-shrink: 0;
+	align-items: center;
+	border-bottom: 1px solid var(--color-border);
+	background: var(--color-bg-sidebar);
+	-webkit-app-region: drag;
+	user-select: none;
+}
+
+.window-frame[data-platform="darwin"] .window-frame__header {
+	padding-left: var(--window-traffic-clearance);
+	-webkit-app-region: no-drag;
+}
+
+.window-frame[data-platform="darwin"] .window-frame__title,
+.window-frame[data-platform="darwin"] .window-frame__drag {
+	-webkit-app-region: drag;
+}
+
+.window-frame__title {
+	padding-left: 12px;
+	color: var(--color-text-primary);
+	font-size: var(--font-size-base);
+	font-weight: var(--font-weight-medium);
+	line-height: 1;
+}
+
+.window-frame[data-platform="darwin"] .window-frame__title {
+	padding-left: 0;
+}
+
+.window-frame__drag {
+	min-width: 0;
+	flex: 1 1 auto;
+	align-self: stretch;
+}
+
+.window-frame__controls {
+	display: flex;
+	height: 100%;
+	flex: 0 0 auto;
+	align-items: stretch;
+	-webkit-app-region: no-drag;
+}
+
+.window-frame__control {
+	display: grid;
+	width: 46px;
+	height: 100%;
+	place-items: center;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	color: var(--color-text-muted);
+	cursor: default;
+	-webkit-app-region: no-drag;
+	transition:
+		background-color var(--duration-fast) var(--ease-out),
+		color var(--duration-fast) var(--ease-out);
+}
+
+.window-frame__control svg {
+	width: 14px;
+	height: 14px;
+}
+
+.window-frame__control--zoom svg {
+	width: 12px;
+	height: 12px;
+}
+
+.window-frame__control:hover {
+	background: color-mix(in srgb, var(--foreground) 8%, transparent);
+	color: var(--color-text-primary);
+}
+
+.window-frame__control:active {
+	background: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.window-frame__control--close:hover {
+	background: #c42b1c;
+	color: white;
+}
+
+.window-frame__control--close:active {
+	background: #a92015;
+	color: white;
+}
+
+.window-frame__control:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: -2px;
+}
+
+.window-frame__body {
+	display: flex;
+	min-height: 0;
+	flex: 1 1 auto;
+	flex-direction: column;
+	background: var(--color-bg-primary);
+}
+
+.window-frame__resize {
+	position: absolute;
+	z-index: 30;
+	-webkit-app-region: no-drag;
+	touch-action: none;
+}
+
+.window-frame__resize--n { top: 0; right: 8px; left: 8px; height: 5px; cursor: ns-resize; }
+.window-frame__resize--s { right: 8px; bottom: 0; left: 8px; height: 5px; cursor: ns-resize; }
+.window-frame__resize--e { top: 8px; right: 0; bottom: 8px; width: 5px; cursor: ew-resize; }
+.window-frame__resize--w { top: 8px; bottom: 8px; left: 0; width: 5px; cursor: ew-resize; }
+.window-frame__resize--nw { top: 0; left: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+.window-frame__resize--ne { top: 0; right: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+.window-frame__resize--sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+.window-frame__resize--se { right: 0; bottom: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+
+@media (prefers-reduced-motion: reduce) {
+	.window-frame__control {
+		transition: none;
+	}
+}

@@ -8,6 +8,7 @@ import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
 import { SidebarProvider, useSidebarState } from "./components/SidebarToggle";
+import { WindowFrame } from "./components/WindowFrame";
 import { LoaderCircle } from "lucide-react";
 
 /**
@@ -120,25 +121,27 @@ export function App() {
 
 	return (
 		<SidebarProvider value={sidebar}>
-			<div className="flex h-full">
-				{sidebar.open ? (
-					<Sidebar
-						daemon={daemon}
-						projects={projects}
-						loading={loading}
-						selectedId={view.kind === "project" ? (project?.id ?? null) : null}
-						activeProjectId={project?.id ?? null}
-						sessions={allSessions}
-						selectedSessionId={view.kind === "session" ? view.id : null}
-						adding={adding}
-						onHome={() => go(() => setView({ kind: "home" }))}
-						onSelect={(id) => go(() => openProject(id))}
-						onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
-						onAdd={addProject}
-					/>
-				) : null}
-				<main className="flex min-w-0 flex-1 flex-col">{page}</main>
-			</div>
+			<WindowFrame>
+				<div className="flex h-full min-h-0">
+					{sidebar.open ? (
+						<Sidebar
+							daemon={daemon}
+							projects={projects}
+							loading={loading}
+							selectedId={view.kind === "project" ? (project?.id ?? null) : null}
+							activeProjectId={project?.id ?? null}
+							sessions={allSessions}
+							selectedSessionId={view.kind === "session" ? view.id : null}
+							adding={adding}
+							onHome={() => go(() => setView({ kind: "home" }))}
+							onSelect={(id) => go(() => openProject(id))}
+							onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
+							onAdd={addProject}
+						/>
+					) : null}
+					<main className="flex min-w-0 flex-1 flex-col">{page}</main>
+				</div>
+			</WindowFrame>
 		</SidebarProvider>
 	);
 }
