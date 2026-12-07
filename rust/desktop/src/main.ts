@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -158,12 +158,27 @@ function windowState(win: BrowserWindow): DesktopWindowState {
 }
 
 /**
+ * The window and taskbar icon on Windows and Linux, and the Dock icon when
+ * running unpackaged on macOS. A development run reads `assets/` beside the
+ * build output (`.vite/build`); a packaged app reads the copy Forge put in
+ * Resources.
+ */
+function windowIconPath(): string | undefined {
+	const file = process.platform === "win32" ? "icon.ico" : "icon.png";
+	const candidate = app.isPackaged
+		? path.join(process.resourcesPath, file)
+		: path.join(__dirname, "../../assets", file);
+	return existsSync(candidate) ? candidate : undefined;
+}
+
+/**
  * A window showing the renderer: the main app, or one chat when `query`
  * names it. Every window gets the same frame, guards and preload.
  */
 function createAppWindow(options: { bounds: { x?: number; y?: number; width: number; height: number }; query?: Record<string, string> }): BrowserWindow {
 	const win = new BrowserWindow({
 		...options.bounds,
+		icon: windowIconPath(),
 		minWidth: WINDOW_MIN.width,
 		minHeight: WINDOW_MIN.height,
 		title: "orc",
@@ -250,6 +265,11 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(() => {
+	// A packaged macOS app takes its Dock icon from the bundle.
+	if (process.platform === "darwin" && !app.isPackaged) {
+		const iconPath = windowIconPath();
+		if (iconPath) app.dock?.setIcon(nativeImage.createFromPath(iconPath));
+	}
 	daemon.start();
 	createMainWindow();
 	app.on("activate", () => {
