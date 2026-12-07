@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { IPC, type ChangeEvent, type DaemonState } from "./shared/bridge";
+import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
 import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
@@ -97,21 +98,68 @@ ipcMain.handle(IPC.copyText, (event, raw: unknown) => {
 	return true;
 });
 
+ipcMain.handle(IPC.windowGetState, (event) => {
+	if (!fromMainWindow(event)) throw new Error("forbidden");
+	return currentWindowState();
+});
+
+ipcMain.handle(IPC.windowControl, (event, raw: unknown) => {
+	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
+	if (!isWindowControl(raw)) return false;
+	if (raw === "minimize") mainWindow.minimize();
+	else if (raw === "toggle-maximize") {
+		if (mainWindow.isMaximized()) mainWindow.unmaximize();
+		else mainWindow.maximize();
+	} else mainWindow.close();
+	return true;
+});
+
+ipcMain.handle(IPC.windowGetBounds, (event) => {
+	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
+	const bounds = mainWindow.getBounds();
+	return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+});
+
+ipcMain.handle(IPC.windowSetBounds, (event, raw: unknown) => {
+	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
+	if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return false;
+	const bounds = validateWindowBounds(raw);
+	if (!bounds) return false;
+	mainWindow.setBounds(bounds);
+	return true;
+});
+
 function devServerUrl(): string | undefined {
 	return typeof MAIN_WINDOW_VITE_DEV_SERVER_URL !== "undefined" && MAIN_WINDOW_VITE_DEV_SERVER_URL
 		? MAIN_WINDOW_VITE_DEV_SERVER_URL
 		: undefined;
 }
 
+function currentWindowState(): DesktopWindowState {
+	const win = mainWindow;
+	if (!win) return { maximized: false, fullScreen: false };
+	return { maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
+}
+
+function publishWindowState(): void {
+	const win = mainWindow;
+	if (!win || win.isDestroyed()) return;
+	win.webContents.send(IPC.windowState, currentWindowState());
+}
+
 function createWindow(): void {
 	mainWindow = new BrowserWindow({
-		width: 1100,
-		height: 720,
-		minWidth: 720,
-		minHeight: 480,
+		width: WINDOW_DEFAULT.width,
+		height: WINDOW_DEFAULT.height,
+		minWidth: WINDOW_MIN.width,
+		minHeight: WINDOW_MIN.height,
 		title: "orc",
 		backgroundColor: "#1c1c1b",
 		show: false,
+		// The renderer paints the border and header. macOS keeps its traffic
+		// lights in that header; Windows and Linux drop the system title bar
+		// and keep a thick frame so the window can still be resized.
+		...browserWindowChrome(process.platform),
 		webPreferences: {
 			preload: path.join(__dirname, "preload.js"),
 			contextIsolation: true,
@@ -121,6 +169,11 @@ function createWindow(): void {
 	});
 
 	mainWindow.once("ready-to-show", () => mainWindow?.show());
+	mainWindow.on("maximize", publishWindowState);
+	mainWindow.on("unmaximize", publishWindowState);
+	mainWindow.on("enter-full-screen", publishWindowState);
+	mainWindow.on("leave-full-screen", publishWindowState);
+	if (process.platform !== "darwin") mainWindow.setMenuBarVisibility(false);
 	mainWindow.on("closed", () => {
 		mainWindow = null;
 	});
