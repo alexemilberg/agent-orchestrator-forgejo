@@ -269,6 +269,11 @@ cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- 
 cd rust/desktop && npm run typecheck && npm test && npm run build:renderer
 ```
 
+Test chat behaviour against `fake-acp-agent`: it needs no login and costs no
+tokens, and the end-to-end tests and the db-flow tool (below) use it. A check
+with the real Claude Code spends the user's tokens: keep it to one short
+prompt that uses no tools, in a throwaway `AORS_HOME` and repository.
+
 To look at the renderer without Electron, run `npx vite --config
 vite.renderer.config.ts` in `rust/desktop` and open it with
 `?daemon=ready`, `?daemon=starting` or `?daemon=failed` (add `&projects=0` for the
