@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type AorsBridge, type ChangeEvent, type DaemonRequest, type DaemonState } from "./shared/bridge";
+import type { ChatWindowTarget } from "./shared/chat-window";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
 
 const bridge: AorsBridge = {
@@ -35,6 +36,7 @@ const bridge: AorsBridge = {
 	windowControl: (action: WindowControl) => ipcRenderer.invoke(IPC.windowControl, action) as Promise<boolean>,
 	getWindowBounds: () => ipcRenderer.invoke(IPC.windowGetBounds) as Promise<WindowBounds>,
 	setWindowBounds: (bounds: WindowBounds) => ipcRenderer.invoke(IPC.windowSetBounds, bounds) as Promise<boolean>,
+	openChatWindow: (target: ChatWindowTarget) => ipcRenderer.invoke(IPC.windowOpenChat, target) as Promise<boolean>,
 };
 
 contextBridge.exposeInMainWorld("aors", bridge);

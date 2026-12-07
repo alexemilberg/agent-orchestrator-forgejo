@@ -8,6 +8,7 @@ import { useDaemonEvents, useModels } from "../hooks";
 import { startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
+import { ChatContextMenu } from "./ChatContextMenu";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code" };
@@ -222,17 +223,19 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 			) : (
 				<ul className="m-0 flex list-none flex-col p-0">
 					{sessions.map((s) => (
-						<li key={s.id}>
-							<button
-								type="button"
-								onClick={() => onOpen(s.id)}
-								className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-control outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
-							>
-								<SessionGlyph session={s} />
-								<span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
-								<span className="shrink-0 text-caption text-muted-foreground">{s.displayStatus}</span>
-							</button>
-						</li>
+						<ChatContextMenu key={s.id} session={s}>
+							<li>
+								<button
+									type="button"
+									onClick={() => onOpen(s.id)}
+									className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-control outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									<SessionGlyph session={s} />
+									<span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
+									<span className="shrink-0 text-caption text-muted-foreground">{s.displayStatus}</span>
+								</button>
+							</li>
+						</ChatContextMenu>
 					))}
 				</ul>
 			)}

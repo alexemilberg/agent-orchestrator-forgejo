@@ -7,6 +7,7 @@ import { StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
+import { ChatContextMenu } from "./ChatContextMenu";
 
 export function Sidebar({
 	daemon,
@@ -143,39 +144,41 @@ export function Sidebar({
 													const current = s.id === selectedSessionId;
 													const title = sessionTitle(s);
 													return (
-														<li key={s.id} className="group/chat relative">
-															<button
-																type="button"
-																aria-current={current ? "page" : undefined}
-																title={`${title} (${s.displayStatus})`}
-																onClick={() => onSelectSession(project.id, s.id)}
-																className={cn(
-																	"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
-																	"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-																	"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
-																	!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
-																	current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
-																)}
-															>
-																<SessionGlyph session={s} />
-																<span className="truncate">{title}</span>
-															</button>
-															{!s.isTerminated ? (
-																// Row actions show under the pointer or keyboard focus, as in the main app.
-																<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
-																	<Button
-																		variant="quiet"
-																		size="icon-xs"
-																		aria-label={`End chat ${title}`}
-																		title="End chat"
-																		onClick={() => setEnding({ id: s.id, title })}
-																		className="hover:text-destructive focus-visible:text-destructive"
-																	>
-																		<CircleStop />
-																	</Button>
-																</div>
-															) : null}
-														</li>
+														<ChatContextMenu key={s.id} session={s}>
+															<li className="group/chat relative">
+																<button
+																	type="button"
+																	aria-current={current ? "page" : undefined}
+																	title={`${title} (${s.displayStatus})`}
+																	onClick={() => onSelectSession(project.id, s.id)}
+																	className={cn(
+																		"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
+																		"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+																		"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
+																		!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
+																		current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
+																	)}
+																>
+																	<SessionGlyph session={s} />
+																	<span className="truncate">{title}</span>
+																</button>
+																{!s.isTerminated ? (
+																	// Row actions show under the pointer or keyboard focus, as in the main app.
+																	<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
+																		<Button
+																			variant="quiet"
+																			size="icon-xs"
+																			aria-label={`End chat ${title}`}
+																			title="End chat"
+																			onClick={() => setEnding({ id: s.id, title })}
+																			className="hover:text-destructive focus-visible:text-destructive"
+																		>
+																			<CircleStop />
+																		</Button>
+																	</div>
+																) : null}
+															</li>
+														</ChatContextMenu>
 													);
 												})}
 											</ul>
