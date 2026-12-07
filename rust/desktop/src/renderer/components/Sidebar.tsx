@@ -67,8 +67,7 @@ export function Sidebar({
 					onClick={onHome}
 					className="flex h-full min-w-0 flex-1 items-center gap-1.5 pr-3 pl-1.5 text-left text-control outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 				>
-					<span className="font-semibold">Orchestrator</span>
-					<span className="truncate text-passive">Rust preview</span>
+					<span className="font-semibold">orc</span>
 				</button>
 			</div>
 

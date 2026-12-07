@@ -207,13 +207,13 @@ impl Projects {
         if !is_repo_root {
             return Err(ApiError::bad_request(
                 "NOT_A_GIT_REPO",
-                "Orchestrator needs a Git repository with an initial commit before it can create agent workspaces.",
+                "orc needs a Git repository with an initial commit before it can create agent workspaces.",
             ));
         }
         if head.is_none() {
             return Err(ApiError::bad_request(
                 "PROJECT_UNBORN",
-                "Orchestrator needs a Git repository with an initial commit before it can create agent workspaces.",
+                "orc needs a Git repository with an initial commit before it can create agent workspaces.",
             )
             .with_details(json!({
                 "path": path_str,
