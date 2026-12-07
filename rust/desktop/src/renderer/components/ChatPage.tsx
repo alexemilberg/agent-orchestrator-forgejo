@@ -46,7 +46,7 @@ import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
-import { SidebarToggle, useSidebar } from "./SidebarToggle";
+import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
 import { TurnFiles } from "./TurnFiles";
 
 type Item = TimelineItem;
@@ -80,7 +80,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			: "Message Claude Code";
 
 	const rail = useSessionRail(session.id);
-	const { open: sidebarOpen } = useSidebar();
+	const headerToggle = useHeaderSidebarToggle();
 
 	// From the rail: bring that step into view, open its output, and flash it.
 	const jumpTo = (activityId: string) => {
@@ -98,7 +98,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	return (
 		<div className="flex min-h-0 flex-1">
 			<div className="flex min-w-0 flex-1 flex-col">
-				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", sidebarOpen ? "pl-4" : "pl-1.5")}>
+				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-4")}>
 					<div className="flex min-w-0 flex-1 items-center gap-2">
 						<SidebarToggle when="closed" />
 						<SessionGlyph session={session} />

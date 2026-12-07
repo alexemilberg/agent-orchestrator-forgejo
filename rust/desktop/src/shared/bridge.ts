@@ -1,3 +1,4 @@
+import type { ChatWindowTarget } from "./chat-window";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 
 // The contract between the main process and the renderer.
@@ -258,6 +259,8 @@ export interface AorsBridge {
 	getWindowBounds(): Promise<WindowBounds>;
 	/** Moves or resizes the window. False when the bounds were rejected. */
 	setWindowBounds(bounds: WindowBounds): Promise<boolean>;
+	/** Opens a chat in a window of its own, or brings its window forward. False when refused. */
+	openChatWindow(target: ChatWindowTarget): Promise<boolean>;
 }
 
 export const IPC = {
@@ -274,4 +277,5 @@ export const IPC = {
 	windowControl: "aors:window:control",
 	windowGetBounds: "aors:window:get-bounds",
 	windowSetBounds: "aors:window:set-bounds",
+	windowOpenChat: "aors:window:open-chat",
 } as const;
