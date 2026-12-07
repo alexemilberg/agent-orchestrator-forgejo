@@ -47,6 +47,25 @@ no branch named `upstream-main`, so the sync is run by hand.
 
 ## GitHub Actions
 
+**Archived (2026-12-07): only `Rust port` (`rust.yml`) runs.** Every other
+workflow, `CI`, `Fork release`, `gitleaks` and `Public boundary` included, is
+switched off in the repository (`disabled_manually`), not deleted or moved:
+the files stay as upstream has them, so upstream syncs still merge cleanly.
+Nothing checks Go, Electron or other non-Rust changes in CI any more, and
+nothing releases the Go/Electron app (see "Releases"); run those checks
+locally. To bring a workflow back:
+
+```bash
+gh workflow enable <file or name> -R alexemilberg/agent-orchestrator-forgejo
+```
+
+An upstream sync can add new workflows, which start enabled: after each sync,
+run `gh workflow list -R alexemilberg/agent-orchestrator-forgejo` and disable
+everything except `Rust port`.
+
+The rest of this section describes the setup before the archive, for when a
+workflow is enabled again.
+
 Actions are enabled on this repository (since 2026-12-01). Workflows that only
 make sense upstream are switched off in the repository instead of edited
 (`gh workflow disable <file> -R alexemilberg/agent-orchestrator-forgejo`), so
@@ -95,6 +114,11 @@ that only make sense upstream; new workflows start enabled.
 Upstream publishes from a private release conductor (signing, notarization,
 update feeds; `frontend/docs/desktop-release.md`), which the fork does not
 have. The fork releases with its own `.github/workflows/fork-release.yml`.
+
+Archived with the rest of the old CI (2026-12-07): `Fork release` and `CI`
+are disabled, so merges to `main` release nothing. Enabling `Fork release`
+alone allows a manual run again; automatic releases also need `CI`, which
+triggers them. The description below is how it works once both are enabled.
 
 Every merge to `main` releases automatically: when `CI` passes for the push
 to `main`, the workflow builds that commit and publishes the next version.
