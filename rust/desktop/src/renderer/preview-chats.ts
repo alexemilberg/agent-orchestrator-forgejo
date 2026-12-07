@@ -105,8 +105,13 @@ export function createPreviewChats(emit: Emit) {
 		conv.activities.push(act(t1.id, "reasoning", "completed", "Thinking", { text: "The user wants the empty-input path. Read lib.rs first." }));
 		conv.activities.push(act(t1.id, "mcp_tool", "completed", "Read src/lib.rs", { text: "pub fn parse(input: &str) -> Result<Ast> {\n    if input.is_empty() { return Ok(Ast::default()); }\n    ..." }));
 		conv.activities.push(act(t1.id, "command", "completed", "rg -n \"is_empty\" src", { text: "src/lib.rs:2:    if input.is_empty() { return Ok(Ast::default()); }" }));
-		conv.activities.push(act(t1.id, "file_change", "completed", "Edit src/parser/tokens.rs", { locations: [`${worktree}/src/parser/tokens.rs`] }));
-		conv.activities.push(act(t1.id, "file_change", "completed", "Edit README.md", { locations: [`${worktree}/README.md`] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit src/parser/tokens.rs", { locations: [`${worktree}/src/parser/tokens.rs`], diff: [{ path: `${worktree}/src/parser/tokens.rs`, status: "modified", additions: 18, deletions: 4 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit README.md", { locations: [`${worktree}/README.md`], diff: [{ path: `${worktree}/README.md`, status: "modified", additions: 3, deletions: 1 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Write src/parser/empty.rs", { locations: [`${worktree}/src/parser/empty.rs`], diff: [{ path: `${worktree}/src/parser/empty.rs`, status: "added", additions: 42, deletions: 0 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit src/lib.rs", { locations: [`${worktree}/src/lib.rs`], diff: [{ path: `${worktree}/src/lib.rs`, status: "modified", additions: 2, deletions: 2 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Delete src/parser/legacy_whitespace_handling_for_old_inputs.rs", { locations: [`${worktree}/src/parser/legacy_whitespace_handling_for_old_inputs.rs`], diff: [{ path: `${worktree}/src/parser/legacy_whitespace_handling_for_old_inputs.rs`, status: "deleted", additions: 0, deletions: 57 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Write tests/parse_empty.rs", { locations: [`${worktree}/tests/parse_empty.rs`], diff: [{ path: `${worktree}/tests/parse_empty.rs`, status: "added", additions: 25, deletions: 0 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit Cargo.toml", { locations: [`${worktree}/Cargo.toml`], diff: [{ path: `${worktree}/Cargo.toml`, status: "modified", additions: 1, deletions: 0 }] }));
 		conv.activities.push(act(t1.id, "plan", "completed", "Plan", { entries: [
 			{ content: "Read the parser", status: "completed", priority: "high" },
 			{ content: "Explain the empty case", status: "completed", priority: "medium" },
