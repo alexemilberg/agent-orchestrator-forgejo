@@ -176,6 +176,31 @@ Rust-only merge also releases nothing. A change that also touches anything
 else runs `CI` (and, on `main`, the release) as usual. Keep Rust PRs inside
 `rust/` to stay on the fast path; their docs belong in `rust/README.md`.
 
+- "Anything else" includes docs: a merge that also edits `FORK.md` or
+  `AGENTS.md` runs the full `CI` on `main` (a workflow or docs change picks
+  every lane) and then a fork release. Cancel that release run if it is not
+  wanted.
+- Retargeting a Rust-only PR to `main` (for instance to merge a stack at
+  once) makes `CI retarget` (upstream's `ci-retarget.yml`) fail at
+  `test -n "$id"`: it re-runs the PR's last `CI` run, and a Rust-only PR has
+  none. The failure is harmless; nothing else depends on it.
+
+## Working on Windows
+
+For agents and people working on the fork from a Windows machine:
+
+- Node from fnm is not on Git Bash's `PATH`. Run `node`, `npm` and `npx`
+  from PowerShell after
+  `fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression`.
+- PowerShell's default execution policy blocks `npm.ps1` and `npx.ps1`: call
+  `npm.cmd` and `npx.cmd`, or run
+  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+- Python may not be installed; write helper scripts in Node instead (Node 24
+  and newer include `node:sqlite`).
+- Go tooling often rewrites `go.work.sum` as a side effect. Leave it out of
+  commits unless the change to it is the point.
+- Run Go tests from Git Bash (see the baseline below).
+
 ## Windows test baseline
 
 On Windows, upstream `main` (`60294cf`, 2026-12-03) already fails 365
