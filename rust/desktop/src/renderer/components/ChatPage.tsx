@@ -4,6 +4,7 @@ import {
 	Ban,
 	Brain,
 	Check,
+	ChevronRight,
 	Circle,
 	CircleAlert,
 	CircleCheck,
@@ -24,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
 import { useConversation, useModels } from "../hooks";
-import { buildTimeline, type TimelineItem } from "../lib/timeline";
+import { buildTimeline, presentTimeline, workLabel, type TimelineItem } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
@@ -40,6 +41,7 @@ type Item = TimelineItem;
 export function ChatPage({ session, daemon }: { session: SessionView; daemon: DaemonState }) {
 	const { conversation, error } = useConversation(session.id, daemon);
 	const items = useMemo(() => buildTimeline(conversation), [conversation]);
+	const entries = useMemo(() => presentTimeline(items, conversation?.turns ?? []), [items, conversation?.turns]);
 	const controller = conversation?.controller ?? "connecting";
 	const busy = controller === "busy";
 	const running = conversation?.turns.some((t) => t.state === "running") ?? false;
@@ -69,10 +71,13 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 
 	// From the rail: bring that step into view, open its output, and flash it.
 	const jumpTo = (activityId: string) => {
-		const el = scroller.current?.querySelector<HTMLElement>(`[data-activity-id="${CSS.escape(activityId)}"]`);
-		if (!el) return;
-		const details = el.querySelector("details");
-		if (details) details.open = true;
+		const root = scroller.current;
+		const el = root?.querySelector<HTMLElement>(`[data-activity-id="${CSS.escape(activityId)}"]`);
+		if (!el || !root) return;
+		// The step may sit inside the turn's folded work, and its own output is a disclosure too.
+		for (let node: HTMLElement | null = el; node && node !== root; node = node.parentElement) {
+			if (node instanceof HTMLDetailsElement) node.open = true;
+		}
 		el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 		el.animate([{ backgroundColor: "var(--color-interactive-active)" }, { backgroundColor: "transparent" }], { duration: 1200, easing: "ease-out" });
 	};
@@ -118,9 +123,13 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 							</Banner>
 						) : null}
 						{error ? <Banner tone="error" title={error} /> : null}
-						{items.map((item) => (
-							<TimelineItem key={item.key} item={item} sessionId={session.id} />
-						))}
+						{entries.map((entry) =>
+							entry.kind === "work" ? (
+								<WorkBundle key={entry.key} items={entry.items} sessionId={session.id} />
+							) : (
+								<TimelineItem key={entry.key} item={entry} sessionId={session.id} />
+							),
+						)}
 						{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
 						{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
 					</div>
@@ -227,6 +236,22 @@ function Banner({ tone, title, children }: { tone: "error" | "info"; title: stri
 			</div>
 			{children}
 		</div>
+	);
+}
+
+function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: string }) {
+	return (
+		<details className="group/work text-label text-muted-foreground">
+			<summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+				<ChevronRight aria-hidden size={14} className="shrink-0 transition-transform group-open/work:rotate-90 motion-reduce:transition-none" />
+				{workLabel(items)}
+			</summary>
+			<div className="mt-2 ml-1.5 flex flex-col gap-2 border-l border-border pl-3">
+				{items.map((item) => (
+					<TimelineItem key={item.key} item={item} sessionId={sessionId} />
+				))}
+			</div>
+		</details>
 	);
 }
 
