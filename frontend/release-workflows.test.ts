@@ -36,7 +36,7 @@ function findReleaseMutationViolations(workflows: WorkflowSource[]) {
 }
 
 describe("desktop release workflows", () => {
-  const workflowsDirectory = path.join(repositoryRoot, ".github", "workflows");
+  const workflowsDirectory = path.join(repositoryRoot, ".github", "workflows-archive"); // forgejo: archived old CI (FORK.md)
   const artifactBuilder = path.join(workflowsDirectory, "build-artifacts.yml");
 
   async function readWorkflows() {
