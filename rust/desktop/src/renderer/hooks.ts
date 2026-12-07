@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView } from "../shared/bridge";
 import { api } from "./lib/api";
+import { reuseUnchanged } from "./lib/snapshot-reuse";
 import { getBridge } from "./bridge";
 
 /**
@@ -217,7 +218,7 @@ export function useConversation(sessionId: string, daemon: DaemonState): { conve
 	const refresh = useCoalescedLoader(async () => {
 		const res = await api.getConversation(sessionId);
 		if (res.ok) {
-			setConversation(res.data);
+			setConversation((prev) => reuseUnchanged(prev, res.data));
 			setError(null);
 		} else {
 			setError(res.error.message);
