@@ -48,17 +48,18 @@ export function Sidebar({
 	}, [sessions]);
 	return (
 		<aside className="flex w-[240px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
-			<div className="flex h-9 shrink-0 items-center pr-1.5">
+			{/* The toggle leads the row, so it sits where the page header's show button does when the sidebar is hidden. */}
+			<div className="flex h-9 shrink-0 items-center pl-1.5">
+				<SidebarToggle when="open" />
 				<button
 					type="button"
 					data-sidebar-brand
 					onClick={onHome}
-					className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-control outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+					className="flex h-full min-w-0 flex-1 items-center gap-1.5 pr-3 pl-1.5 text-left text-control outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 				>
 					<span className="font-semibold">Orchestrator</span>
 					<span className="truncate text-passive">Rust preview</span>
 				</button>
-				<SidebarToggle when="open" />
 			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
