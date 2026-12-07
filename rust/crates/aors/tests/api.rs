@@ -60,7 +60,11 @@ impl Daemon {
             )
             .await
         });
-        let port = ready_rx.await.expect("daemon did not start");
+        let port = match ready_rx.await {
+            Ok(port) => port,
+            // Say why: `serve` returned before it was ready.
+            Err(_) => panic!("daemon did not start: {:?}", task.await),
+        };
         Self {
             base: format!("http://127.0.0.1:{port}/api/v1"),
             client: reqwest::Client::new(),
