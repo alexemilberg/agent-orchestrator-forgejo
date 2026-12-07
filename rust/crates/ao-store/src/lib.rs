@@ -81,6 +81,13 @@ impl Store {
     /// Opens (creating if needed) the database file and migrates it.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        // Before any other statement. A daemon that just released this file
+        // can still be checkpointing WAL, and the next open's first pragma
+        // then fails at once with "database is locked" unless a busy timeout
+        // is already set. The test that restarts a daemon on the same home
+        // hits that race.
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .context("set busy timeout")?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .context("enable WAL")?;
         Self::init(conn)
