@@ -47,6 +47,7 @@ export function ChatInspector({
 	conversation,
 	width,
 	onResize,
+	onResizeEnd,
 	onJump,
 	onClose,
 }: {
@@ -54,6 +55,8 @@ export function ChatInspector({
 	conversation: ConversationSnapshot | null;
 	width: number;
 	onResize: (width: number) => void;
+	/** A resize ended: store the width. */
+	onResizeEnd: () => void;
 	onJump: (activityId: string) => void;
 	onClose: () => void;
 }) {
@@ -68,7 +71,7 @@ export function ChatInspector({
 			style={{ width }}
 			className="relative flex max-w-[45%] shrink-0 flex-col border-l border-border bg-background"
 		>
-			<ResizeHandle width={width} onResize={onResize} />
+			<ResizeHandle width={width} onResize={onResize} onResizeEnd={onResizeEnd} />
 			<div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
 				<span className="text-control font-medium">Details</span>
 				<Button variant="quiet" size="icon-sm" aria-label="Hide details" aria-expanded title="Hide details" onClick={onClose}>
@@ -295,13 +298,19 @@ function OpenFolder({ folder }: { folder: string }) {
 }
 
 /** Drag the rail's left edge to resize it; arrow keys do the same from the keyboard. */
-function ResizeHandle({ width, onResize }: { width: number; onResize: (width: number) => void }) {
+function ResizeHandle({ width, onResize, onResizeEnd }: { width: number; onResize: (width: number) => void; onResizeEnd: () => void }) {
 	const drag = useRef<{ x: number; width: number } | null>(null);
 	const clamp = (w: number) => Math.round(Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, w)));
 	const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
 		if (e.button !== 0) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
 		drag.current = { x: e.clientX, width };
+	};
+	// The width is stored once, when the drag ends, not on every move.
+	const endDrag = () => {
+		if (!drag.current) return;
+		drag.current = null;
+		onResizeEnd();
 	};
 	return (
 		<div
@@ -316,13 +325,14 @@ function ResizeHandle({ width, onResize }: { width: number; onResize: (width: nu
 			onPointerMove={(e) => {
 				if (drag.current) onResize(clamp(drag.current.width + drag.current.x - e.clientX));
 			}}
-			onPointerUp={() => (drag.current = null)}
-			onPointerCancel={() => (drag.current = null)}
+			onPointerUp={endDrag}
+			onPointerCancel={endDrag}
 			onKeyDown={(e) => {
 				if (e.key === "ArrowLeft") onResize(clamp(width + 16));
 				else if (e.key === "ArrowRight") onResize(clamp(width - 16));
 				else return;
 				e.preventDefault();
+				onResizeEnd();
 			}}
 			className="group absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize outline-none"
 		>

@@ -38,7 +38,14 @@ export function Sidebar({
 	onAdd: () => void;
 }) {
 	const ready = daemon.phase === "ready";
-	const { expanded, toggle, expand } = useExpandedProjects();
+	const { expanded, toggle, expand, keepOnly } = useExpandedProjects();
+	// Once a list has loaded, drop removed projects from the remembered set. Not before:
+	// the empty list while loading would forget every project.
+	// Joined so the effect runs when the ids change, not on every new array (ids never contain "|").
+	const projectIds = projects.map((p) => p.id).join("|");
+	useEffect(() => {
+		if (ready && !loading) keepOnly(projectIds ? projectIds.split("|") : []);
+	}, [ready, loading, projectIds, keepOnly]);
 	/** The chat whose End chat confirmation is open. */
 	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
 	useEffect(() => {
@@ -196,7 +203,7 @@ export function Sidebar({
 const EXPANDED_KEY = "aors.sidebar.expanded-projects";
 
 /** Which projects show their chats, as their ids, kept across restarts. */
-function useExpandedProjects(): { expanded: Set<string>; toggle: (id: string) => void; expand: (id: string) => void } {
+function useExpandedProjects(): { expanded: Set<string>; toggle: (id: string) => void; expand: (id: string) => void; keepOnly: (ids: string[]) => void } {
 	const [expanded, setExpanded] = useState<Set<string>>(() => {
 		try {
 			const stored: unknown = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]");
@@ -227,5 +234,15 @@ function useExpandedProjects(): { expanded: Set<string>; toggle: (id: string) =>
 		[update],
 	);
 	const expand = useCallback((id: string) => update((ids) => (ids.has(id) ? ids : new Set(ids).add(id))), [update]);
-	return { expanded, toggle, expand };
+	/** Forget projects that are no longer registered. */
+	const keepOnly = useCallback(
+		(ids: string[]) =>
+			update((current) => {
+				const live = new Set(ids);
+				const next = new Set([...current].filter((id) => live.has(id)));
+				return next.size === current.size ? current : next;
+			}),
+		[update],
+	);
+	return { expanded, toggle, expand, keepOnly };
 }

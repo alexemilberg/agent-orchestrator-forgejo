@@ -184,12 +184,20 @@ export function useAllSessions(daemon: DaemonState): SessionView[] {
 	const [sessions, setSessions] = useState<SessionView[]>([]);
 	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
 
+	const currentDaemon = useRef(daemonKey);
+	currentDaemon.current = daemonKey;
+
 	const refresh = useCoalescedLoader(async () => {
+		const asked = currentDaemon.current;
+		if (!asked) return;
 		const res = await api.listAllSessions();
-		if (res.ok) setSessions(res.data.sessions);
+		// An answer from a daemon that has since stopped or restarted is stale.
+		if (res.ok && currentDaemon.current === asked) setSessions(res.data.sessions);
 	}, 250);
 
+	// Like useSessions: a stopped or restarted daemon's list is dropped, not shown as current.
 	useEffect(() => {
+		setSessions([]);
 		if (daemonKey) refresh();
 	}, [daemonKey, refresh]);
 

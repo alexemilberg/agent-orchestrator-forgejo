@@ -64,7 +64,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			? "Send another message (it waits for this turn)"
 			: "Message Claude Code";
 
-	const [rail, setRail] = useInspectorPrefs();
+	const [rail, setRail, saveRail] = useInspectorPrefs();
 	const { open: sidebarOpen } = useSidebar();
 
 	// From the rail: bring that step into view, open its output, and flash it.
@@ -136,7 +136,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 				/>
 			</div>
 			{rail.open ? (
-				<ChatInspector session={session} conversation={conversation} width={rail.width} onResize={(width) => setRail({ ...rail, width })} onJump={jumpTo} onClose={() => setRail({ ...rail, open: false })} />
+				<ChatInspector session={session} conversation={conversation} width={rail.width} onResize={(width) => setRail({ ...rail, width }, false)} onResizeEnd={saveRail} onJump={jumpTo} onClose={() => setRail({ ...rail, open: false })} />
 			) : null}
 		</div>
 	);
@@ -151,7 +151,7 @@ const INSPECTOR_PREFS_KEY = "aors.chat-inspector";
 const DEFAULT_PREFS: InspectorPrefs = { open: true, width: 300 };
 
 /** Whether the details rail is open, and how wide, shared by every chat and kept across restarts. */
-function useInspectorPrefs(): [InspectorPrefs, (next: InspectorPrefs) => void] {
+function useInspectorPrefs(): [InspectorPrefs, (next: InspectorPrefs, persist?: boolean) => void, () => void] {
 	const [prefs, setPrefs] = useState<InspectorPrefs>(() => {
 		try {
 			const stored = JSON.parse(localStorage.getItem(INSPECTOR_PREFS_KEY) ?? "null") as Partial<InspectorPrefs> | null;
@@ -161,15 +161,22 @@ function useInspectorPrefs(): [InspectorPrefs, (next: InspectorPrefs) => void] {
 			return DEFAULT_PREFS;
 		}
 	});
-	const update = (next: InspectorPrefs) => {
-		setPrefs(next);
+	// The newest value, so a save after a drag writes where it ended.
+	const latest = useRef(prefs);
+	const save = () => {
 		try {
-			localStorage.setItem(INSPECTOR_PREFS_KEY, JSON.stringify(next));
+			localStorage.setItem(INSPECTOR_PREFS_KEY, JSON.stringify(latest.current));
 		} catch {
 			// Storage can be unavailable; the choice then lasts until the page reloads.
 		}
 	};
-	return [prefs, update];
+	/** `persist: false` while a drag is under way; `save` then stores the result once. */
+	const update = (next: InspectorPrefs, persist = true) => {
+		latest.current = next;
+		setPrefs(next);
+		if (persist) save();
+	};
+	return [prefs, update, save];
 }
 
 function WorktreeNote({ session }: { session: SessionView }) {
