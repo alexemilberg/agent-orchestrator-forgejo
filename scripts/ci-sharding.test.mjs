@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const go = readFileSync(new URL('../.github/workflows/go.yml', import.meta.url), 'utf8');
-const frontend = readFileSync(new URL('../.github/workflows/frontend.yml', import.meta.url), 'utf8');
+const go = readFileSync(new URL('../.github/workflows-archive/go.yml', import.meta.url) /* forgejo: archived old CI (FORK.md) */, 'utf8');
+const frontend = readFileSync(new URL('../.github/workflows-archive/frontend.yml', import.meta.url) /* forgejo: archived old CI (FORK.md) */, 'utf8');
 
 function job(workflow, id) {
   const block = workflow.split(`\n  ${id}:\n`)[1];

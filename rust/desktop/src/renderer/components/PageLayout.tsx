@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { CircleAlert, Info, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { SidebarToggle, useSidebar } from "./SidebarToggle";
 
 export interface Notice {
 	tone: "error" | "info";
@@ -26,10 +27,14 @@ export function Page({
 	onDismissNotice?: () => void;
 	children: ReactNode;
 }) {
+	const { open: sidebarOpen } = useSidebar();
 	return (
 		<>
-			<header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2 pl-4">
-				<span className="truncate text-control font-medium">{title}</span>
+			<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", sidebarOpen ? "pl-4" : "pl-1.5")}>
+				<div className="flex min-w-0 items-center gap-1.5">
+					<SidebarToggle when="closed" />
+					<span className="truncate text-control font-medium">{title}</span>
+				</div>
 				{actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
 			</header>
 			<div className="flex flex-1 justify-center overflow-auto px-6 py-10">

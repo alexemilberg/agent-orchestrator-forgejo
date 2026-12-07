@@ -47,6 +47,30 @@ no branch named `upstream-main`, so the sync is run by hand.
 
 ## GitHub Actions
 
+**Archived (2026-12-07): only `Rust port` (`rust.yml`) runs.** Every other
+workflow, `CI`, `Fork release`, `gitleaks` and `Public boundary` included,
+was moved unchanged to `.github/workflows-archive/`, where GitHub does not
+look, and its run history was deleted, so none of them shows in the Actions
+tab. Nothing checks Go, Electron or other non-Rust changes in CI any more,
+and nothing releases the Go/Electron app (see "Releases"); run those checks
+locally. To bring a workflow back, `git mv` it to `.github/workflows/`
+(and `gh workflow enable` it if GitHub still lists it as disabled).
+
+Upstream syncs and the archive:
+
+- Git's rename detection carries upstream edits to an archived workflow into
+  its file under `workflows-archive/`. A conflict there (a big upstream
+  rewrite) is resolved by taking upstream's version into the archive file.
+- A workflow upstream adds lands in `.github/workflows/` and runs. After each
+  sync, `git ls-files .github/workflows` should list only `rust.yml`; move
+  anything else to the archive in the merge commit, before pushing `main`.
+- Tests that read workflow files (`frontend/release-workflows*.test.ts`,
+  `scripts/ci-lanes.test.mjs`, `scripts/ci-sharding.test.mjs`) read them from
+  `workflows-archive/`; those lines are marked `forgejo:`.
+
+The rest of this section describes the setup before the archive, for when a
+workflow is restored.
+
 Actions are enabled on this repository (since 2026-12-01). Workflows that only
 make sense upstream are switched off in the repository instead of edited
 (`gh workflow disable <file> -R alexemilberg/agent-orchestrator-forgejo`), so
@@ -95,6 +119,12 @@ that only make sense upstream; new workflows start enabled.
 Upstream publishes from a private release conductor (signing, notarization,
 update feeds; `frontend/docs/desktop-release.md`), which the fork does not
 have. The fork releases with its own `.github/workflows/fork-release.yml`.
+
+Archived with the rest of the old CI (2026-12-07): `fork-release.yml` and
+`ci.yml` are in `.github/workflows-archive/`, so merges to `main` release
+nothing. Restoring `fork-release.yml` alone allows a manual run again;
+automatic releases also need `ci.yml`, whose `CI` runs trigger them. The
+description below is how it works once both are restored.
 
 Every merge to `main` releases automatically: when `CI` passes for the push
 to `main`, the workflow builds that commit and publishes the next version.

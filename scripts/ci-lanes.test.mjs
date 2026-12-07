@@ -30,7 +30,7 @@ test('a PR into stable runs every lane in full, whatever it changes', () => {
 });
 
 test('CI retarget re-runs a PR that moves to any tested base', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/ci-retarget.yml', import.meta.url), 'utf8');
+  const workflow = readFileSync(new URL('../.github/workflows-archive/ci-retarget.yml', import.meta.url) /* forgejo: archived old CI (FORK.md) */, 'utf8');
   assert.deepEqual(TESTED_BASES, ['main', 'stable']);
   assert.ok(workflow.includes(`contains(fromJSON('${JSON.stringify(TESTED_BASES)}'), github.base_ref)`));
 });
@@ -125,7 +125,7 @@ test('outputs are one GitHub output line each', () => {
 });
 
 test('every lane is used by a workflow', () => {
-  const workflows = ['ci.yml', 'frontend.yml'].map(name => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8')).join('\n');
+  const workflows = ['ci.yml', 'frontend.yml'].map(name => readFileSync(new URL(`../.github/workflows-archive/${name}`, import.meta.url) /* forgejo: archived old CI (FORK.md) */, 'utf8')).join('\n');
   for (const lane of Object.keys(LANES)) {
     assert.ok(workflows.includes(`'${lane}')`), `no workflow job runs lane ${lane}`);
   }

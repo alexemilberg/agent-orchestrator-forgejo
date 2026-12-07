@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-const workflowPath = path.resolve(import.meta.dirname, "..", ".github", "workflows", "fork-release.yml");
+const workflowPath = path.resolve(import.meta.dirname, "..", ".github", "workflows-archive", "fork-release.yml"); // forgejo: archived old CI (FORK.md)
 
 async function readWorkflow(): Promise<string> {
 	return (await readFile(workflowPath, "utf8")).replace(/\r\n/g, "\n");
