@@ -130,7 +130,7 @@ export function ChatInspector({
 					)}
 				</Section>
 
-				<Section title="Activity" meta={model.feed.length ? String(model.feed.length) : undefined}>
+				<Section title="Activity" meta={model.feedTotal > model.feed.length ? `${model.feed.length} of ${model.feedTotal}` : model.feed.length ? String(model.feed.length) : undefined}>
 					{model.feed.length === 0 ? (
 						<Empty>Commands, edits and permission requests show up here.</Empty>
 					) : (

@@ -62,7 +62,12 @@ export interface InspectorModel {
 	commands: number;
 	/** Newest first. */
 	feed: FeedEvent[];
+	/** All feed events, of which `feed` shows the newest {@link FEED_LIMIT}. */
+	feedTotal: number;
 }
+
+/** The rail shows only the newest few; the chat has the rest. */
+export const FEED_LIMIT = 5;
 
 const TOOL_KINDS = new Set(["command", "file_change", "mcp_tool"]);
 const ENDED_TURN = new Set(["completed", "failed", "interrupted", "cancelled"]);
@@ -224,6 +229,7 @@ function latestTurn(conversation: ConversationSnapshot): TurnSummary | null {
 
 export function buildInspector(session: SessionView, conversation: ConversationSnapshot | null): InspectorModel {
 	const activities = conversation?.activities ?? [];
+	const feed = activityFeed(conversation);
 	return {
 		status: chatStatus(session, conversation),
 		turn: conversation ? latestTurn(conversation) : null,
@@ -231,7 +237,8 @@ export function buildInspector(session: SessionView, conversation: ConversationS
 		plan: latestPlan(activities),
 		files: changedFiles(activities, session.workspacePath ?? session.workspace?.path),
 		commands: activities.filter((a) => a.activityKind === "command").length,
-		feed: activityFeed(conversation),
+		feed: feed.slice(0, FEED_LIMIT),
+		feedTotal: feed.length,
 	};
 }
 

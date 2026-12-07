@@ -141,3 +141,12 @@ describe("formatDuration", () => {
 		expect(formatDuration(-1)).toBe("0s");
 	});
 });
+
+describe("buildInspector feed", () => {
+	it("keeps the newest five and counts the rest", () => {
+		const activities = Array.from({ length: 8 }, (_, i) => act(`c${i}`, i + 1, "command", "completed", `cmd ${i}`));
+		const model = buildInspector(session, { ...base, activities });
+		expect(model.feed.map((e) => e.key)).toEqual(["c7", "c6", "c5", "c4", "c3"]);
+		expect(model.feedTotal).toBe(8);
+	});
+});
