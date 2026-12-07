@@ -7,6 +7,7 @@ import { HomePage } from "./components/HomePage";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
+import { SidebarProvider, useSidebarState } from "./components/SidebarToggle";
 import { LoaderCircle } from "lucide-react";
 
 /**
@@ -21,6 +22,7 @@ type View =
 
 export function App() {
 	const daemon = useDaemonState();
+	const sidebar = useSidebarState();
 	const { projects, loading, version, refresh } = useProjects(daemon);
 	const [view, setView] = useState<View>({ kind: "home" });
 	const [adding, setAdding] = useState(false);
@@ -116,22 +118,26 @@ export function App() {
 	}
 
 	return (
-		<div className="flex h-full">
-			<Sidebar
-				daemon={daemon}
-				projects={projects}
-				loading={loading}
-				selectedId={view.kind === "project" ? (project?.id ?? null) : null}
-				expandedId={project?.id ?? null}
-				sessions={sessions}
-				selectedSessionId={view.kind === "session" ? view.id : null}
-				adding={adding}
-				onHome={() => go(() => setView({ kind: "home" }))}
-				onSelect={(id) => go(() => openProject(id))}
-				onSelectSession={(id) => project && go(() => openSession(project.id, id))}
-				onAdd={addProject}
-			/>
-			<main className="flex min-w-0 flex-1 flex-col">{page}</main>
-		</div>
+		<SidebarProvider value={sidebar}>
+			<div className="flex h-full">
+				{sidebar.open ? (
+					<Sidebar
+						daemon={daemon}
+						projects={projects}
+						loading={loading}
+						selectedId={view.kind === "project" ? (project?.id ?? null) : null}
+						expandedId={project?.id ?? null}
+						sessions={sessions}
+						selectedSessionId={view.kind === "session" ? view.id : null}
+						adding={adding}
+						onHome={() => go(() => setView({ kind: "home" }))}
+						onSelect={(id) => go(() => openProject(id))}
+						onSelectSession={(id) => project && go(() => openSession(project.id, id))}
+						onAdd={addProject}
+					/>
+				) : null}
+				<main className="flex min-w-0 flex-1 flex-col">{page}</main>
+			</div>
+		</SidebarProvider>
 	);
 }

@@ -35,6 +35,7 @@ import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SidebarToggle, useSidebar } from "./SidebarToggle";
 
 type Item = TimelineItem;
 
@@ -66,6 +67,7 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 			: "Message Claude Code";
 
 	const [rail, setRail] = useInspectorPrefs();
+	const { open: sidebarOpen } = useSidebar();
 
 	// From the rail: bring that step into view, open its output, and flash it.
 	const jumpTo = (activityId: string) => {
@@ -80,8 +82,9 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 	return (
 		<div className="flex min-h-0 flex-1">
 			<div className="flex min-w-0 flex-1 flex-col">
-				<header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2 pl-4">
+				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", sidebarOpen ? "pl-4" : "pl-1.5")}>
 					<div className="flex min-w-0 flex-1 items-center gap-2">
+						<SidebarToggle when="closed" />
 						<SessionGlyph session={session} />
 						<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
 						{session.branch ? (

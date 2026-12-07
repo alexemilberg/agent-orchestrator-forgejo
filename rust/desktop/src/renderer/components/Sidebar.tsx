@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
 import { StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SidebarToggle } from "./SidebarToggle";
 
 export function Sidebar({
 	daemon,
@@ -36,15 +37,18 @@ export function Sidebar({
 	const ready = daemon.phase === "ready";
 	return (
 		<aside className="flex w-[240px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
-			<button
-				type="button"
-				data-sidebar-brand
-				onClick={onHome}
-				className="flex h-9 shrink-0 items-center gap-1.5 px-3 text-left text-control outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-			>
-				<span className="font-semibold">Orchestrator</span>
-				<span className="text-passive">Rust preview</span>
-			</button>
+			<div className="flex h-9 shrink-0 items-center pr-1.5">
+				<button
+					type="button"
+					data-sidebar-brand
+					onClick={onHome}
+					className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-control outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+				>
+					<span className="font-semibold">Orchestrator</span>
+					<span className="truncate text-passive">Rust preview</span>
+				</button>
+				<SidebarToggle when="open" />
+			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
 				<span className="text-caption text-muted-foreground">Projects</span>
