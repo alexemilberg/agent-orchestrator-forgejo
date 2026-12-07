@@ -14,6 +14,7 @@ with this folder.
 | `crates/aors` | The `aors` binary (`serve`, `status`, `version`); `fake-acp-agent`, a scripted agent for tests and demos; the end-to-end tests (`tests/api.rs`), which run both |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, the main app's design tokens) |
 | `tools/release` | The port's own version: check and bump it (see [Releases](#releases)) |
+| `crates/aors-desktop` | An experimental native (egui) version of the desktop app, with no Node or Chromium (see [Native app (egui)](#native-app-egui)) |
 
 Crates for later phases are added when they are needed.
 
@@ -293,6 +294,48 @@ life, run `node rust/tools/db-flow/run.mjs`. It records a real run with the
 fake agent and writes `rust/target/db-flow/database-flow.html`; see
 [tools/db-flow](tools/db-flow/README.md).
 
+## Native app (egui)
+
+`crates/aors-desktop` is an experimental native version of the desktop app,
+written in egui (eframe, OpenGL through glow), with no Node or Chromium. It
+matches the Electron app as it was before chat tabs, diff tabs, chat windows,
+folded turns and the turn file list: the sidebar (projects, their chats, End
+chat), the home and project pages, the new-chat composer, the chat with
+markdown replies (highlighted code with wrap and copy, a streamed-word fade),
+permission requests, the composer's model and permission pickers and context
+ring, and the resizable Details rail. It uses the main app's dark tokens,
+Geist fonts and Lucide icons (bundled with their licences).
+
+It supervises its own daemon as the Electron app does (`aors serve --port 0
+--exit-on-stdin-close`, token in `AORS_TOKEN`), using the `aors` beside its
+own executable or `AORS_BIN`. Debug builds use `~/.ao/rust/dev`, release
+builds `~/.ao/rust`; its few layout choices (sidebar, expanded projects, the
+Details rail's width) live in `desktop.json` there, and it keeps no eframe
+persistence. It is one native process, so the token never leaves its memory
+and there is no renderer boundary to guard; links in replies open in the
+system browser, `https:` only.
+
+```bash
+cd rust
+cargo build --release
+./target/release/aors-desktop        # debug builds are much slower to draw
+AORS_CLAUDE_ACP_COMMAND="$PWD/target/release/fake-acp-agent" ./target/release/aors-desktop   # no tokens
+```
+
+On Linux it loads X11 or Wayland at run time, so building needs no system
+packages. PowerShell fences render plain (the bundled grammars have none).
+
+To check it without clicking through it, run it against a scratch
+`AORS_HOME` with these set (development aids; nothing sets them by default):
+
+| Variable | Effect |
+| --- | --- |
+| `AORS_DESKTOP_OPEN` | The page to open once the lists load: `project:<id>`, `session:<id>` or `session:latest` |
+| `AORS_DESKTOP_SCREENSHOT` | Save a PNG of the window to this path |
+| `AORS_DESKTOP_SCREENSHOT_AFTER` | Seconds to wait before the screenshot (default 3) |
+| `AORS_DESKTOP_EXIT_AFTER_SCREENSHOT` | Close the app once the screenshot is saved |
+| `AORS_DESKTOP_CLICKS` | Clicks to feed into the window, `x,y;x,y` in points, one a second from 4 s. A press lands on what was under the pointer the frame before, so click a hover-only control (such as End chat) twice: the first click moves the pointer there |
+
 ## Releases
 
 The port has its own version, separate from the fork's desktop app: the cargo
@@ -342,6 +385,7 @@ this one on 3301).
 | `~/.ao/rust/data/aors.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `aors` is refused, not downgraded |
 | `~/.ao/rust/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
 | `~/.ao/rust/logs/daemon.log` | Daemon stderr, when started by the desktop app |
+| `~/.ao/rust/desktop.json` | The native (egui) app's layout choices; `~/.ao/rust/dev/desktop.json` for its debug builds |
 | `~/.ao/rust/electron/` | The packaged desktop app's Electron profile |
 | `~/.ao/rust/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
 
