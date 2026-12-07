@@ -202,7 +202,8 @@ pub fn agent_model_picker(
                     );
                 });
             } else {
-                egui::ScrollArea::vertical().max_height(288.0).show(ui, |ui| {
+                // Only a long list scrolls; a short one sizes the menu to fit.
+                let mut rows = |ui: &mut Ui| {
                     for model in models {
                         let active = selected.as_deref() == Some(model.id.as_str());
                         let hint = if model.default { settings::default_resolves_to(model) } else { None };
@@ -218,7 +219,12 @@ pub fn agent_model_picker(
                             out.settings = Some(settings::model_change(&model.id));
                         }
                     }
-                });
+                };
+                if models.len() > 8 {
+                    egui::ScrollArea::vertical().max_height(288.0).show(ui, rows);
+                } else {
+                    rows(ui);
+                }
             }
         });
     out

@@ -523,6 +523,7 @@ pub fn menu_row(
                 .show(ui, |ui| {
                     ui.set_min_width(width - 16.0);
                     ui.set_min_height(min_height - 12.0);
+                    ui.spacing_mut().interact_size.y = (min_height - 12.0).max(0.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         add(ui, hovered || active);

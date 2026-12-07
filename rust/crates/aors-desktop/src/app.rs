@@ -212,6 +212,22 @@ struct DevHooks {
     screenshot_requested: bool,
     exit_after_screenshot: bool,
     open: Option<String>,
+    /// Clicks to feed into egui's input, one a second from 4 s: (x, y).
+    clicks: Vec<egui::Pos2>,
+    /// A click pressed last frame, to release this frame.
+    releasing: Option<egui::Pos2>,
+    clicked: usize,
+}
+
+/// `AORS_DESKTOP_CLICKS`: `x,y;x,y;...` in points.
+fn parse_clicks(value: &str) -> Vec<egui::Pos2> {
+    value
+        .split(';')
+        .filter_map(|pair| {
+            let (x, y) = pair.split_once(',')?;
+            Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 pub struct App {
@@ -268,6 +284,11 @@ impl App {
             screenshot_requested: false,
             exit_after_screenshot: env("AORS_DESKTOP_EXIT_AFTER_SCREENSHOT").is_some(),
             open: env("AORS_DESKTOP_OPEN"),
+            clicks: env("AORS_DESKTOP_CLICKS")
+                .map(|v| parse_clicks(&v))
+                .unwrap_or_default(),
+            releasing: None,
+            clicked: 0,
         };
         Self {
             backend,
@@ -960,8 +981,13 @@ impl App {
             if now >= self.dev.screenshot_after {
                 self.dev.screenshot_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            } else if self.dev.screenshot_after - now < 1.0 {
+                // Let animations settle into the frames before the capture.
+                ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(Duration::from_secs_f64(self.dev.screenshot_after - now));
+                ctx.request_repaint_after(Duration::from_secs_f64(
+                    self.dev.screenshot_after - now - 1.0,
+                ));
             }
         }
         let image = ctx.input(|i| {
@@ -1043,6 +1069,33 @@ impl eframe::App for App {
             }
         }
         self.dev_screenshot(ctx);
+    }
+
+    /// Feeds `AORS_DESKTOP_CLICKS` into the input, as if the pointer clicked there.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        if let Some(pos) = self.dev.releasing.take() {
+            raw_input.events.push(press(pos, false));
+        }
+        if self.dev.clicks.is_empty() {
+            return;
+        }
+        let now = raw_input.time.unwrap_or(0.0);
+        // Rough per-click schedule: the first at 4 s, then one a second.
+        let due = 4.0 + self.dev.clicked as f64;
+        if now >= due {
+            let pos = self.dev.clicks.remove(0);
+            raw_input.events.push(egui::Event::PointerMoved(pos));
+            raw_input.events.push(press(pos, true));
+            self.dev.releasing = Some(pos);
+            self.dev.clicked += 1;
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
