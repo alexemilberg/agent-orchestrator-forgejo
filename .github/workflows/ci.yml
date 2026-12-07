@@ -3,8 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: # forgejo: changes only to the Rust port skip CI (and so the fork release); rust.yml tests them
+      - "rust/**" # forgejo:
+      - ".github/workflows/rust.yml" # forgejo:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths-ignore: # forgejo: see push
+      - "rust/**" # forgejo:
+      - ".github/workflows/rust.yml" # forgejo:
 
 permissions:
   contents: read

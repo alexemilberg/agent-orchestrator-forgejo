@@ -1,0 +1,207 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView } from "../shared/bridge";
+import { api } from "./lib/api";
+import { getBridge } from "./bridge";
+
+/**
+ * The models and permission modes to offer: a chat's (`sessionId`), or what
+ * a new chat can start with. Loaded again whenever `key` changes, so a
+ * chat's list follows its agent starting and its settings changing.
+ */
+export function useModels(sessionId: string | null, key: string, enabled: boolean): ModelsResponse | null {
+	const [models, setModels] = useState<ModelsResponse | null>(null);
+	useEffect(() => {
+		if (!enabled) return;
+		let current = true;
+		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels("claude-code")).then((res) => {
+			if (current && res.ok) setModels(res.data);
+		});
+		return () => {
+			current = false;
+		};
+	}, [sessionId, key, enabled]);
+	return models;
+}
+
+export function useDaemonState(): DaemonState {
+	const [state, setState] = useState<DaemonState>({ phase: "starting" });
+	useEffect(() => {
+		const bridge = getBridge();
+		let live = true;
+		const unsubscribe = bridge.onDaemonState((next) => {
+			if (live) setState(next);
+		});
+		void bridge.getDaemonState().then((initial) => {
+			if (live) setState(initial);
+		});
+		return () => {
+			live = false;
+			unsubscribe();
+		};
+	}, []);
+	return state;
+}
+
+/** Calls `listener` for every live change from the daemon. */
+export function useDaemonEvents(listener: (event: ChangeEvent) => void): void {
+	const ref = useRef(listener);
+	ref.current = listener;
+	useEffect(() => getBridge().onDaemonEvent((event) => ref.current(event)), []);
+}
+
+export interface ProjectsState {
+	projects: ProjectSummary[];
+	/** True until the first list for the current daemon has loaded. */
+	loading: boolean;
+	error: string | null;
+	/** Bumped each time a list loads, so callers can tell a fresh list from an old one. */
+	version: number;
+	refresh: () => Promise<void>;
+}
+
+/** The project list, reloaded when the daemon (re)starts and on project changes. */
+export function useProjects(daemon: DaemonState): ProjectsState {
+	const [projects, setProjects] = useState<ProjectSummary[]>([]);
+	const [loading, setLoading] = useState(true);
+	const [error, setError] = useState<string | null>(null);
+	const [version, setVersion] = useState(0);
+	const ready = daemon.phase === "ready";
+	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
+	// Only the newest request may update state; an older one can finish later.
+	const latest = useRef(0);
+
+	const refresh = useCallback(async () => {
+		if (!ready) return;
+		const request = ++latest.current;
+		const res = await api.listProjects();
+		if (request !== latest.current) return;
+		if (res.ok) {
+			setProjects(res.data.projects);
+			setVersion((v) => v + 1);
+			setError(null);
+		} else {
+			setError(res.error.message);
+		}
+		setLoading(false);
+	}, [ready]);
+
+	useEffect(() => {
+		if (!daemonKey) {
+			setLoading(true);
+			return;
+		}
+		void refresh();
+	}, [daemonKey, refresh]);
+
+	useDaemonEvents((event) => {
+		if (event.type.startsWith("project_")) void refresh();
+	});
+
+	return { projects, loading, error, version, refresh };
+}
+
+/**
+ * Wraps a loader so bursts of change events become few requests: at most one
+ * load in flight, at most one queued behind it, and at least `minGapMs`
+ * between starts. A streaming reply sends ~10 events a second; the view
+ * refreshes at most that often, never piling up requests.
+ */
+export function useCoalescedLoader(load: () => Promise<void>, minGapMs: number): () => void {
+	const loadRef = useRef(load);
+	loadRef.current = load;
+	const state = useRef({ running: false, queued: false, lastStart: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined });
+
+	// Forget a cancelled timer too: StrictMode (and any re-mount) runs this
+	// cleanup and then the effects again, which must be able to schedule.
+	useEffect(
+		() => () => {
+			const s = state.current;
+			clearTimeout(s.timer);
+			s.timer = undefined;
+		},
+		[],
+	);
+
+	return useCallback(() => {
+		const s = state.current;
+		const run = async () => {
+			s.timer = undefined;
+			s.running = true;
+			s.queued = false;
+			s.lastStart = Date.now();
+			try {
+				await loadRef.current();
+			} finally {
+				s.running = false;
+				if (s.queued) schedule();
+			}
+		};
+		const schedule = () => {
+			if (s.running) {
+				s.queued = true;
+				return;
+			}
+			if (s.timer !== undefined) return;
+			const wait = Math.max(0, s.lastStart + minGapMs - Date.now());
+			s.timer = setTimeout(() => void run(), wait);
+		};
+		schedule();
+	}, [minGapMs]);
+}
+
+/** One project's chats, newest first, kept current by session events. */
+export function useSessions(projectId: string | null, daemon: DaemonState): { sessions: SessionView[]; loaded: boolean; refresh: () => void } {
+	const [sessions, setSessions] = useState<SessionView[]>([]);
+	const [loaded, setLoaded] = useState(false);
+	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
+	const current = useRef(projectId);
+	current.current = projectId;
+
+	const refresh = useCoalescedLoader(async () => {
+		const project = current.current;
+		if (!project) return;
+		const res = await api.listSessions(project);
+		if (current.current !== project) return;
+		if (res.ok) setSessions(res.data.sessions);
+		setLoaded(true);
+	}, 250);
+
+	useEffect(() => {
+		setSessions([]);
+		setLoaded(false);
+		if (projectId && daemonKey) refresh();
+	}, [projectId, daemonKey, refresh]);
+
+	useDaemonEvents((event) => {
+		if (projectId && event.projectId === projectId && event.type.startsWith("session_")) refresh();
+	});
+
+	return { sessions, loaded, refresh };
+}
+
+/** A chat's conversation, refreshed on its session's events. */
+export function useConversation(sessionId: string, daemon: DaemonState): { conversation: ConversationSnapshot | null; error: string | null; refresh: () => void } {
+	const [conversation, setConversation] = useState<ConversationSnapshot | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
+
+	const refresh = useCoalescedLoader(async () => {
+		const res = await api.getConversation(sessionId);
+		if (res.ok) {
+			setConversation(res.data);
+			setError(null);
+		} else {
+			setError(res.error.message);
+		}
+	}, 100);
+
+	useEffect(() => {
+		if (daemonKey) refresh();
+	}, [sessionId, daemonKey, refresh]);
+
+	useDaemonEvents((event) => {
+		if (event.sessionId === sessionId) refresh();
+	});
+
+	return { conversation, error, refresh };
+}

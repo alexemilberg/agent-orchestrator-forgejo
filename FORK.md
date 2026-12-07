@@ -71,6 +71,9 @@ from settings, so these lines differ from upstream, each marked `# forgejo:`
 
 - `frontend.yml`: `mac-update-helper` and `mac-dmg-layout` are `if: false && ...`.
 - `cli-e2e.yml`: the `native` matrix drops `macos-latest`.
+- `ci.yml`: `paths-ignore` for `rust/**` and `.github/workflows/rust.yml` on
+  both triggers, so a change only to the Rust port does not start `CI` (see
+  "Rust port" below).
 
 `build-artifacts.yml` (upstream's manual release build) still lists macOS
 targets and needs upstream's WorkOS variable; do not dispatch it on the fork.
@@ -155,6 +158,23 @@ downloads the desktop app from upstream (`backend/internal/cli/start.go`
 `releaseRepo`), and the self-hosted host updater fetches upstream's install
 script (`backend/internal/hostupdate/hostupdate.go`). Install fork builds from
 this repository's Releases instead.
+
+## Rust port (experimental)
+
+`rust/` holds a fork-only, phase-by-phase port of the daemon to Rust and a
+slim Electron app for it (`rust/desktop`). See [`rust/README.md`](rust/README.md)
+for the phases, how to run it and where it keeps state (`~/.ao/rust`, apart
+from the Go daemon's). Apart from the `paths-ignore` lines in `ci.yml` it
+touches no upstream file, so it does not conflict with upstream syncs.
+
+Its CI is the fork-only `.github/workflows/rust.yml`, which runs only when
+`rust/` (or the shared `frontend/src/styles/tokens.css`) changes; it is not
+part of `ci-ok`. A pull request or push that changes only `rust/**` and
+`rust.yml` does not start `CI` at all (`paths-ignore`), so it waits on no
+Go or Electron lanes. Because `fork-release.yml` runs after `CI` on `main`, a
+Rust-only merge also releases nothing. A change that also touches anything
+else runs `CI` (and, on `main`, the release) as usual. Keep Rust PRs inside
+`rust/` to stay on the fast path; their docs belong in `rust/README.md`.
 
 ## Windows test baseline
 

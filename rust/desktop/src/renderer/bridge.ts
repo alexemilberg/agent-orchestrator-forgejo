@@ -1,0 +1,115 @@
+import type { AorsBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project } from "../shared/bridge";
+import { createPreviewChats } from "./preview-chats";
+
+/**
+ * The main-process bridge. In development the renderer can also be opened in
+ * a plain browser (Vite's dev server) to look at the UI; it then uses a fake
+ * bridge with an in-memory daemon. `?daemon=starting|ready|failed` picks the
+ * daemon state and `?projects=0` starts with no projects.
+ */
+export function getBridge(): AorsBridge {
+	if (window.aors) return window.aors;
+	if (import.meta.env.DEV) return (preview ??= previewBridge());
+	throw new Error("The desktop bridge is missing.");
+}
+
+let preview: AorsBridge | undefined;
+
+function previewBridge(): AorsBridge {
+	const params = new URLSearchParams(window.location.search);
+	const which = params.get("daemon") ?? "ready";
+	const home = "/home/me/.ao/rust/dev";
+	const state: DaemonState =
+		which === "starting"
+			? { phase: "starting" }
+			: which === "failed"
+				? {
+						phase: "failed",
+						message: "The daemon exited before it was ready (code 1).",
+						detail: `aors: aors is already running for ${home} (pid 4242, port 3301)`,
+					}
+				: { phase: "ready", pid: 4242, port: 51234, version: "0.1.0", home };
+
+	const projects = new Map<string, Project>();
+	const seed = (id: string, repo: string, defaultBranch: string, folderMissing = false) =>
+		projects.set(id, { id, name: id, kind: "single_repo", path: `/home/me/code/${id}`, repo, defaultBranch, folderMissing, agent: "claude-code" });
+	if (params.get("projects") !== "0") {
+		seed("agent-orchestrator", "git@github.com:me/agent-orchestrator.git", "main");
+		seed("website", "", "auto");
+		seed("old-experiment", "", "auto", true);
+	}
+	let seq = 0;
+	let picks = 0;
+	const listeners = new Set<(e: ChangeEvent) => void>();
+	const emit = (type: string, projectId: string, sessionId?: string) => {
+		const event: ChangeEvent = { seq: ++seq, projectId, sessionId, type, payload: { projectId, sessionId }, createdAt: new Date().toISOString() };
+		setTimeout(() => listeners.forEach((l) => l(event)), 50);
+	};
+	const reply = <T,>(status: number, body: unknown): DaemonResponse<T> => ({ status, ok: status < 400, body: body as T });
+	const chats = createPreviewChats((type, projectId, sessionId) => emit(type, projectId, sessionId));
+
+	return {
+		getDaemonState: async () => state,
+		onDaemonState: () => () => {},
+		restartDaemon: async () => {},
+		onDaemonEvent: (listener) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		pickFolder: async () => {
+			picks += 1;
+			// Every third pick is a folder with no commits, to show that error.
+			return picks % 3 === 0 ? "/home/me/code/empty-folder" : `/home/me/code/new-project-${picks}`;
+		},
+		openPath: async () => ({ ok: false, message: "Opening a folder needs the desktop app." }),
+		copyText: (text) => navigator.clipboard.writeText(text).then(() => true, () => false),
+		request: async <T,>(req: DaemonRequest): Promise<DaemonResponse<T>> => {
+			await new Promise((r) => setTimeout(r, 120));
+			const chat = chats.handle(req);
+			if (chat) return chat as DaemonResponse<T>;
+			const id = decodeURIComponent(req.path.split("/")[4] ?? "");
+			if (req.path === "/api/v1/daemon") {
+				return reply(200, { service: "aors", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data` });
+			}
+			if (req.path === "/api/v1/projects" && req.method === "GET") {
+				const list = [...projects.values()]
+					.sort((a, b) => a.id.localeCompare(b.id))
+					.map(({ id, name, path, kind, folderMissing }) => ({ id, name, path, kind, folderMissing, sessionPrefix: id.slice(0, 12) }));
+				return reply(200, { projects: list });
+			}
+			if (req.path === "/api/v1/projects" && req.method === "POST") {
+				const path = String((req.body as { path?: string })?.path ?? "");
+				if (path.endsWith("empty-folder")) {
+					return reply(400, {
+						error: "bad_request",
+						code: "PROJECT_UNBORN",
+						message: "Orchestrator needs a Git repository with an initial commit before it can create agent workspaces.",
+						details: { path, suggestedFix: 'Run `git commit --allow-empty -m "initial commit"` in this folder, then try again.' },
+					});
+				}
+				const newId = path.split("/").pop() ?? "project";
+				const existing = [...projects.values()].find((p) => p.path === path);
+				if (existing) {
+					return reply(409, {
+						error: "conflict",
+						code: "PATH_ALREADY_REGISTERED",
+						message: "A project at this path is already registered",
+						details: { existingProjectId: existing.id },
+					});
+				}
+				const project: Project = { id: newId, name: newId, kind: "single_repo", path, repo: "", defaultBranch: "auto", folderMissing: false, agent: "claude-code" };
+				projects.set(newId, project);
+				emit("project_created", newId);
+				return reply(201, { project });
+			}
+			const project = projects.get(id);
+			if (!project) return reply(404, { error: "not_found", code: "PROJECT_NOT_FOUND", message: "Unknown project" });
+			if (req.method === "DELETE") {
+				projects.delete(id);
+				emit("project_removed", id);
+				return reply(200, { projectId: id, removedStorageDir: false });
+			}
+			return reply(200, { status: "ok", project });
+		},
+	};
+}

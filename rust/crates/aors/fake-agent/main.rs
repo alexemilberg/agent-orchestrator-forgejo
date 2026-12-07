@@ -1,0 +1,447 @@
+//! A scripted ACP agent for tests and demos. It costs no tokens and needs no
+//! login. Point the daemon at it with `AORS_CLAUDE_ACP_COMMAND=<path to this
+//! binary>`. What a turn does depends on the prompt:
+//!
+//! - contains "permission": asks before an edit, then reports the outcome;
+//! - contains "slow": streams "tick" every 50 ms until cancelled (10 s max);
+//! - contains "fail": answers the prompt with a JSON-RPC error;
+//! - contains "exit": exits mid-turn, as a crashed agent would;
+//! - contains "child": starts a long-lived child process (this binary with
+//!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
+//! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
+//!   and `config_option_update` to `default`), as Claude Code does;
+//! - anything else: a thought, a file read, then streamed text echoing the
+//!   prompt, and a `usage_update` (12,000 more tokens of a 200,000 window).
+//!
+//! Like Claude Code it offers `mode` and `model` settings (`configOptions` on
+//! `session/new`, `session/resume` and `session/load`), changed with
+//! `session/set_config_option`; an unknown option or value is an error.
+//!
+//! Sessions it creates are remembered under the temp directory, keyed by the
+//! working folder, so a later process can `session/resume` or `session/load`
+//! them and the files are not uncommitted work in the chat's worktree. An
+//! unknown id is "resource not found" (-32002), as when an agent has lost a
+//! conversation. `session/load` replays one update ("REPLAYED") before
+//! answering. If `no-resume` exists in that bookkeeping folder, it advertises
+//! only `loadSession`, not `sessionCapabilities.resume`. Replies in a reopened
+//! session start with "(resumed) ".
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, oneshot};
+
+#[derive(Clone, Default)]
+struct Agent {
+    out: Arc<Mutex<Option<tokio::io::Stdout>>>,
+    waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    cancelled: Arc<AtomicBool>,
+    counter: Arc<AtomicU64>,
+    /// Sessions this process reopened (`session/resume` or `session/load`);
+    /// replies in them start with "(resumed) ".
+    resumed: Arc<Mutex<HashSet<String>>>,
+    /// Each session's model, mode and tokens used.
+    settings: Arc<Mutex<HashMap<String, Settings>>>,
+}
+
+struct Settings {
+    model: String,
+    mode: String,
+    used: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            model: "default".into(),
+            mode: "default".into(),
+            used: 0,
+        }
+    }
+}
+
+const MODES: &[(&str, &str)] = &[
+    ("default", "Manual"),
+    ("acceptEdits", "Accept Edits"),
+    ("plan", "Plan Mode"),
+    ("bypassPermissions", "Bypass Permissions"),
+];
+const MODELS: &[(&str, &str)] = &[
+    ("default", "Default (recommended)"),
+    ("opus", "Opus"),
+    ("haiku", "Haiku"),
+];
+const CONTEXT_WINDOW: u64 = 200_000;
+
+fn choices(list: &[(&str, &str)]) -> Value {
+    list.iter()
+        .map(|(value, name)| json!({ "value": value, "name": name }))
+        .collect()
+}
+
+/// The `configOptions` for a session's settings.
+fn catalog(s: &Settings) -> Value {
+    json!([
+        { "id": "mode", "name": "Mode", "description": "Session permission mode", "category": "mode",
+          "type": "select", "currentValue": s.mode, "options": choices(MODES) },
+        { "id": "model", "name": "Model", "description": "AI model to use", "category": "model",
+          "type": "select", "currentValue": s.model, "options": choices(MODELS) },
+    ])
+}
+
+impl Agent {
+    /// Runs `f` on the session's settings (created at their defaults).
+    async fn with_settings<T>(&self, session: &str, f: impl FnOnce(&mut Settings) -> T) -> T {
+        f(self
+            .settings
+            .lock()
+            .await
+            .entry(session.to_string())
+            .or_default())
+    }
+
+    /// `session/set_config_option`: the new catalog, or why not.
+    async fn set_option(&self, params: &Value) -> Result<Value, String> {
+        let session = params["sessionId"].as_str().unwrap_or("");
+        let value = params["value"].as_str().unwrap_or("").to_string();
+        let id = params["configId"].as_str().unwrap_or("").to_string();
+        self.with_settings(session, |s| {
+            match id.as_str() {
+                "model" if MODELS.iter().any(|(v, _)| *v == value) => s.model = value,
+                "mode" if MODES.iter().any(|(v, _)| *v == value) => s.mode = value,
+                "model" | "mode" => return Err(format!("Invalid value for {id}: {value}")),
+                _ => return Err(format!("Unknown config option: {id}")),
+            }
+            Ok(catalog(s))
+        })
+        .await
+    }
+
+    async fn send(&self, message: Value) {
+        let mut line = serde_json::to_vec(&message).expect("json");
+        line.push(b'\n');
+        let mut out = self.out.lock().await;
+        let out = out.get_or_insert_with(tokio::io::stdout);
+        let _ = out.write_all(&line).await;
+        let _ = out.flush().await;
+    }
+
+    async fn answer(&self, id: &Value, result: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            .await;
+    }
+
+    async fn update(&self, session: &str, update: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } }))
+            .await;
+    }
+
+    async fn text(&self, session: &str, kind: &str, text: &str) {
+        self.update(
+            session,
+            json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } }),
+        )
+        .await;
+    }
+
+    fn next(&self) -> u64 {
+        self.counter.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    async fn turn(&self, id: Value, session: String, prompt: String) {
+        self.cancelled.store(false, Ordering::SeqCst);
+        if prompt.contains("child") {
+            let exe = std::env::current_exe().expect("own path");
+            let pid = std::process::Command::new(exe)
+                .arg("--sleep")
+                .spawn()
+                .map(|c| c.id().to_string())
+                .unwrap_or_else(|e| format!("failed: {e}"));
+            self.text(&session, "agent_message_chunk", &format!("child {pid}"))
+                .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("exitplan") {
+            let options = self
+                .with_settings(&session, |s| {
+                    s.mode = "default".into();
+                    catalog(s)
+                })
+                .await;
+            self.update(
+                &session,
+                json!({ "sessionUpdate": "current_mode_update", "currentModeId": "default" }),
+            )
+            .await;
+            self.update(
+                &session,
+                json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+            )
+            .await;
+            self.text(&session, "agent_message_chunk", "Left plan mode.")
+                .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("fail") {
+            self.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "The fake agent failed on purpose" } }))
+                .await;
+            return;
+        }
+        if prompt.contains("exit") {
+            self.text(&session, "agent_message_chunk", "Exiting now.")
+                .await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::process::exit(3);
+        }
+        if prompt.contains("slow") {
+            for _ in 0..200 {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    self.answer(&id, json!({ "stopReason": "cancelled" })).await;
+                    return;
+                }
+                self.text(&session, "agent_message_chunk", "tick ").await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("permission") {
+            let tool = format!("tool-{}", self.next());
+            self.update(&session, json!({ "sessionUpdate": "tool_call", "toolCallId": tool, "title": "Edit README.md", "kind": "edit", "status": "pending" }))
+                .await;
+            let request_id = format!("perm-{}", self.next());
+            let (tx, rx) = oneshot::channel();
+            self.waiting.lock().await.insert(request_id.clone(), tx);
+            self.send(json!({
+                "jsonrpc": "2.0", "id": request_id, "method": "session/request_permission",
+                "params": {
+                    "sessionId": session,
+                    "toolCall": { "toolCallId": tool, "title": "Edit README.md", "kind": "edit" },
+                    "options": [
+                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+                    ]
+                }
+            }))
+            .await;
+            let answer = rx.await.unwrap_or(Value::Null);
+            let outcome = &answer["outcome"];
+            if outcome["outcome"] == "cancelled" {
+                self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "failed" }))
+                    .await;
+                self.answer(&id, json!({ "stopReason": "cancelled" })).await;
+                return;
+            }
+            if outcome["optionId"] == "allow" {
+                self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
+                    .await;
+                self.text(&session, "agent_message_chunk", "Edited README.md.")
+                    .await;
+            } else {
+                self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "failed" }))
+                    .await;
+                self.text(&session, "agent_message_chunk", "Skipped the edit.")
+                    .await;
+            }
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+
+        self.text(&session, "agent_thought_chunk", "Thinking about it")
+            .await;
+        let tool = format!("tool-{}", self.next());
+        self.update(&session, json!({
+            "sessionUpdate": "tool_call", "toolCallId": tool, "title": "Read README.md", "kind": "read",
+            "status": "pending", "locations": [{ "path": "README.md" }]
+        }))
+        .await;
+        self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
+            .await;
+        let opening = if self.resumed.lock().await.contains(&session) {
+            "(resumed) You said: "
+        } else {
+            "You said: "
+        };
+        for chunk in [opening, prompt.as_str(), "."] {
+            self.text(&session, "agent_message_chunk", chunk).await;
+        }
+        let title: String = prompt
+            .split_whitespace()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.update(
+            &session,
+            json!({ "sessionUpdate": "session_info_update", "title": format!("Fake: {title}") }),
+        )
+        .await;
+        let used = self
+            .with_settings(&session, |s| {
+                s.used += 12_000;
+                s.used
+            })
+            .await;
+        self.update(
+            &session,
+            json!({ "sessionUpdate": "usage_update", "used": used, "size": CONTEXT_WINDOW }),
+        )
+        .await;
+        self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+    }
+}
+
+/// Bookkeeping for the process's working folder: `<temp>/aors-fake-acp/<fnv of
+/// the canonical path>/`, holding `sessions` and an optional `no-resume`.
+/// The key must match `fake_bookkeeping` in `tests/api.rs`.
+fn bookkeeping_dir() -> std::path::PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let abs = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    let key = format!("{:016x}", fnv1a(abs.as_os_str().as_encoded_bytes()));
+    let dir = std::env::temp_dir().join("aors-fake-acp").join(key);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn remember(session: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(bookkeeping_dir().join("sessions"))
+    {
+        let _ = writeln!(f, "{session}");
+    }
+}
+
+fn known(session: &str) -> bool {
+    std::fs::read_to_string(bookkeeping_dir().join("sessions"))
+        .is_ok_and(|all| all.lines().any(|l| l == session))
+}
+
+fn resume_disabled() -> bool {
+    bookkeeping_dir().join("no-resume").is_file()
+}
+
+fn main() {
+    // The long-lived child of a "child" turn: it only waits to be killed.
+    if std::env::args().any(|a| a == "--sleep") {
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(serve());
+}
+
+async fn serve() {
+    let agent = Agent::default();
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let id = message.get("id").cloned().filter(|v| !v.is_null());
+        match (message["method"].as_str(), id) {
+            (Some("initialize"), Some(id)) => {
+                agent
+                    .answer(&id, json!({
+                        "protocolVersion": 1,
+                        "agentCapabilities": if resume_disabled() {
+                            json!({ "loadSession": true })
+                        } else {
+                            json!({ "loadSession": true, "sessionCapabilities": { "resume": {} } })
+                        },
+                        "agentInfo": { "name": "fake-acp-agent", "version": env!("CARGO_PKG_VERSION") }
+                    }))
+                    .await;
+            }
+            (Some("session/new"), Some(id)) => {
+                let session = format!("fake-session-{}-{}", std::process::id(), agent.next());
+                remember(&session);
+                let options = agent.with_settings(&session, |s| catalog(s)).await;
+                agent
+                    .answer(
+                        &id,
+                        json!({ "sessionId": session, "configOptions": options }),
+                    )
+                    .await;
+            }
+            (Some(method @ ("session/resume" | "session/load")), Some(id)) => {
+                let session = message["params"]["sessionId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if !known(&session) {
+                    agent
+                        .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": format!("Resource not found: {session}") } }))
+                        .await;
+                } else {
+                    if method == "session/load" {
+                        agent
+                            .text(&session, "agent_message_chunk", "REPLAYED")
+                            .await;
+                    }
+                    agent.resumed.lock().await.insert(session.clone());
+                    let options = agent.with_settings(&session, |s| catalog(s)).await;
+                    agent.answer(&id, json!({ "configOptions": options })).await;
+                }
+            }
+            (Some("session/prompt"), Some(id)) => {
+                let session = message["params"]["sessionId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let prompt = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let agent = agent.clone();
+                tokio::spawn(async move { agent.turn(id, session, prompt).await });
+            }
+            (Some("session/set_config_option"), Some(id)) => {
+                match agent.set_option(&message["params"]).await {
+                    Ok(options) => agent.answer(&id, json!({ "configOptions": options })).await,
+                    Err(message) => {
+                        agent
+                            .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": message } }))
+                            .await;
+                    }
+                }
+            }
+            (Some("session/cancel"), None) => agent.cancelled.store(true, Ordering::SeqCst),
+            (Some(_), Some(id)) => {
+                agent
+                    .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }))
+                    .await;
+            }
+            // An answer to one of our requests (a permission decision).
+            (None, Some(id)) => {
+                let key = id
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| id.to_string());
+                if let Some(tx) = agent.waiting.lock().await.remove(&key) {
+                    let _ = tx.send(message.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+            _ => {}
+        }
+    }
+}
