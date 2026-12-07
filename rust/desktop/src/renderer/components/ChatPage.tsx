@@ -21,7 +21,6 @@ import {
 	X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
 import { useConversation, useModels } from "../hooks";
@@ -38,7 +37,7 @@ import { SidebarToggle, useSidebar } from "./SidebarToggle";
 
 type Item = TimelineItem;
 
-export function ChatPage({ session, daemon, onEnded }: { session: SessionView; daemon: DaemonState; onEnded: () => void }) {
+export function ChatPage({ session, daemon }: { session: SessionView; daemon: DaemonState }) {
 	const { conversation, error } = useConversation(session.id, daemon);
 	const items = useMemo(() => buildTimeline(conversation), [conversation]);
 	const controller = conversation?.controller ?? "connecting";
@@ -94,7 +93,6 @@ export function ChatPage({ session, daemon, onEnded }: { session: SessionView; d
 						<span className="shrink-0 text-caption text-muted-foreground">{session.displayStatus}</span>
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
-						{!session.isTerminated ? <EndChatButton sessionId={session.id} onEnded={onEnded} /> : null}
 						{/* While the rail shows, its own header has the hide button. */}
 						{!rail.open ? (
 							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title="Show details" onClick={() => setRail({ ...rail, open: true })}>
@@ -533,61 +531,5 @@ function Composer({
 				) : null}
 			</div>
 		</div>
-	);
-}
-
-function EndChatButton({ sessionId, onEnded }: { sessionId: string; onEnded: () => void }) {
-	const [open, setOpen] = useState(false);
-	const [ending, setEnding] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-
-	const end = async () => {
-		setEnding(true);
-		setError(null);
-		const res = await api.endSession(sessionId);
-		setEnding(false);
-		if (res.ok) {
-			setOpen(false);
-			onEnded();
-		} else {
-			setError(res.error.message);
-		}
-	};
-
-	return (
-		<Dialog
-			open={open}
-			onOpenChange={(next) => {
-				setOpen(next);
-				if (!next) setError(null);
-			}}
-		>
-			<Button variant="destructive-ghost" size="sm" onClick={() => setOpen(true)}>
-				End chat
-			</Button>
-			<DialogContent className="max-w-md" showCloseButton={false}>
-				<DialogHeader>
-					<DialogTitle className="text-subtitle">End this chat?</DialogTitle>
-					<DialogDescription className="text-body">
-						The agent stops, along with anything it is doing. The conversation stays here, but you cannot send to it again.
-					</DialogDescription>
-				</DialogHeader>
-				{error ? (
-					<p role="alert" className="m-0 text-label text-destructive">
-						{error}
-					</p>
-				) : null}
-				<DialogFooter className="flex-row justify-end">
-					<DialogClose asChild>
-						<Button variant="secondary" size="sm" disabled={ending}>
-							Cancel
-						</Button>
-					</DialogClose>
-					<Button variant="destructive" size="sm" onClick={() => void end()} disabled={ending}>
-						{ending ? "Ending…" : "End chat"}
-					</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
 	);
 }

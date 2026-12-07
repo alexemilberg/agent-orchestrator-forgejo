@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronRight, Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
+import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
 import { StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { SidebarToggle } from "./SidebarToggle";
+import { EndChatDialog } from "./EndChat";
 
 export function Sidebar({
 	daemon,
@@ -38,6 +39,8 @@ export function Sidebar({
 }) {
 	const ready = daemon.phase === "ready";
 	const { expanded, toggle, expand } = useExpandedProjects();
+	/** The chat whose End chat confirmation is open. */
+	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
 	useEffect(() => {
 		if (activeProjectId) expand(activeProjectId);
 	}, [activeProjectId, expand]);
@@ -130,22 +133,40 @@ export function Sidebar({
 											<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
 												{chats.map((s) => {
 													const current = s.id === selectedSessionId;
+													const title = sessionTitle(s);
 													return (
-														<li key={s.id}>
+														<li key={s.id} className="group/chat relative">
 															<button
 																type="button"
 																aria-current={current ? "page" : undefined}
-																title={`${sessionTitle(s)} (${s.displayStatus})`}
+																title={`${title} (${s.displayStatus})`}
 																onClick={() => onSelectSession(project.id, s.id)}
 																className={cn(
 																	"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
 																	"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-																	current && "bg-interactive-active text-foreground hover:bg-interactive-active",
+																	"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
+																	!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
+																	current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
 																)}
 															>
 																<SessionGlyph session={s} />
-																<span className="truncate">{sessionTitle(s)}</span>
+																<span className="truncate">{title}</span>
 															</button>
+															{!s.isTerminated ? (
+																// Row actions show under the pointer or keyboard focus, as in the main app.
+																<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
+																	<Button
+																		variant="quiet"
+																		size="icon-xs"
+																		aria-label={`End chat ${title}`}
+																		title="End chat"
+																		onClick={() => setEnding({ id: s.id, title })}
+																		className="hover:text-destructive focus-visible:text-destructive"
+																	>
+																		<CircleStop />
+																	</Button>
+																</div>
+															) : null}
 														</li>
 													);
 												})}
@@ -165,6 +186,9 @@ export function Sidebar({
 				<StatusGlyph state={daemon} />
 				<span>{statusLabel(daemon)}</span>
 			</div>
+			{ending ? (
+				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
+			) : null}
 		</aside>
 	);
 }

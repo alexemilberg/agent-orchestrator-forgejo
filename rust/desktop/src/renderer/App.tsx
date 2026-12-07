@@ -77,7 +77,7 @@ export function App() {
 	let page;
 	if (view.kind === "session" && project) {
 		page = session ? (
-			<ChatPage key={session.id} session={session} daemon={daemon} onEnded={refreshSessions} />
+			<ChatPage key={session.id} session={session} daemon={daemon} />
 		) : (
 			<Page title="Chat">
 				<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
