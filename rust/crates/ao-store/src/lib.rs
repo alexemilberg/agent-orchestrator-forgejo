@@ -90,6 +90,13 @@ impl Store {
             .context("set busy timeout")?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .context("enable WAL")?;
+        // Under WAL, NORMAL syncs at checkpoints rather than on every commit.
+        // The database stays consistent through a crash; a power cut can only
+        // lose the last few commits. A streamed reply commits many times a
+        // second, and a full sync each time costs milliseconds on Windows,
+        // all of it holding the store's one connection.
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .context("set synchronous")?;
         Self::init(conn)
     }
 
@@ -104,7 +111,9 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .context("set busy timeout")?;
         migrations::run(&mut conn)?;
-        let (live, _) = broadcast::channel(LIVE_BUFFER);
+        // Room for every statement the store runs, so each is compiled once.
+        conn.set_prepared_statement_cache_capacity(64);
+        let (live, _)= broadcast::channel(LIVE_BUFFER);
         Ok(Self {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
@@ -175,7 +184,7 @@ impl Store {
             } else {
                 "SELECT * FROM projects WHERE archived_at IS NULL ORDER BY id"
             };
-            let mut stmt = conn.prepare(sql)?;
+            let mut stmt = conn.prepare_cached(sql)?;
             let rows = stmt.query_map([], project_from_row)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .context("list projects")
@@ -187,13 +196,10 @@ impl Store {
     pub async fn get_project(&self, id: &str) -> Result<Option<ProjectRecord>> {
         let id = id.to_string();
         self.with_conn(move |conn, _| {
-            conn.query_row(
-                "SELECT * FROM projects WHERE id = ?1",
-                [&id],
-                project_from_row,
-            )
-            .optional()
-            .context("get project")
+            conn.prepare_cached("SELECT * FROM projects WHERE id = ?1")?
+                .query_row([&id], project_from_row)
+                .optional()
+                .context("get project")
         })
         .await
     }
@@ -207,8 +213,7 @@ impl Store {
     ) -> Result<ChangeEvent> {
         self.with_conn(move |conn, live| {
             let tx = begin_write(conn)?;
-            tx.execute(
-                "INSERT INTO projects
+            tx.prepare_cached("INSERT INTO projects
                      (id, path, display_name, kind, repo_origin_url, session_prefix, registered_at, archived_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
                  ON CONFLICT(id) DO UPDATE SET
@@ -218,8 +223,8 @@ impl Store {
                      repo_origin_url = excluded.repo_origin_url,
                      session_prefix = excluded.session_prefix,
                      registered_at = excluded.registered_at,
-                     archived_at = NULL",
-                params![
+                     archived_at = NULL")?
+        .execute(params![
                     record.id,
                     record.path,
                     record.display_name,
@@ -269,7 +274,7 @@ impl Store {
     /// Up to `limit` changes after `after`, oldest first.
     pub async fn events_after(&self, after: i64, limit: usize) -> Result<Vec<ChangeEvent>> {
         self.with_conn(move |conn, _| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT seq, project_id, session_id, event_type, payload, created_at
                  FROM change_log WHERE seq > ?1 ORDER BY seq LIMIT ?2",
             )?;
@@ -283,10 +288,9 @@ impl Store {
     /// The newest change's `seq`, or 0 when there are none.
     pub async fn latest_seq(&self) -> Result<i64> {
         self.with_conn(|conn, _| {
-            conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM change_log", [], |r| {
-                r.get(0)
-            })
-            .context("read latest change")
+            conn.prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM change_log")?
+                .query_row([], |r| r.get(0))
+                .context("read latest change")
         })
         .await
     }
@@ -308,17 +312,17 @@ fn insert_event(tx: &Connection, event: NewEvent) -> Result<ChangeEvent> {
     // Stored with microsecond precision; truncate here too, so a live event
     // and its replayed copy are identical.
     let created_at = Utc::now().trunc_subsecs(6);
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO change_log (project_id, session_id, event_type, payload, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            event.project_id,
-            event.session_id,
-            event.event_type,
-            event.payload.to_string(),
-            format_time(created_at),
-        ],
-    )
+    )?
+    .execute(params![
+        event.project_id,
+        event.session_id,
+        event.event_type,
+        event.payload.to_string(),
+        format_time(created_at),
+    ])
     .context("record change")?;
     Ok(ChangeEvent {
         seq: tx.last_insert_rowid(),
