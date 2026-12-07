@@ -207,6 +207,13 @@ mod tests {
     }
 
     async fn start(paths: Paths) -> Running {
+        try_start(paths)
+            .await
+            .unwrap_or_else(|reason| panic!("daemon did not become ready: {reason}"))
+    }
+
+    /// Starts a daemon in this process, or says why it never became ready.
+    async fn try_start(paths: Paths) -> std::result::Result<Running, String> {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let mut task = tokio::spawn(async move {
@@ -229,15 +236,15 @@ mod tests {
             biased;
             info = ready_rx => match info {
                 Ok(info) => info,
-                Err(_) => panic!("daemon did not become ready: {}", task_failure(task.await)),
+                Err(_) => return Err(task_failure(task.await)),
             },
-            result = &mut task => panic!("daemon did not become ready: {}", task_failure(result)),
+            result = &mut task => return Err(task_failure(result)),
         };
-        Running {
+        Ok(Running {
             info,
             stop: stop_tx,
             task,
-        }
+        })
     }
 
     fn task_failure(result: Result<Result<()>, tokio::task::JoinError>) -> String {
@@ -318,8 +325,24 @@ mod tests {
         first.stop.send(()).unwrap();
         first.task.await.unwrap().unwrap();
 
-        // Once the first is gone the home is free again.
-        let again = start(paths.clone()).await;
+        // Once the first is gone the home is free again. On Unix the lock is
+        // shared by every copy of its file descriptor, and other tests in this
+        // process spawn `git`: a child forked in that moment keeps a copy until
+        // it execs, so the lock can outlive the first daemon very briefly.
+        // A real restart is a new process and never sees this.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let again = loop {
+            match try_start(paths.clone()).await {
+                Ok(running) => break running,
+                Err(reason)
+                    if reason.contains("already running")
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(reason) => panic!("daemon did not become ready: {reason}"),
+            }
+        };
         again.stop.send(()).unwrap();
         again.task.await.unwrap().unwrap();
     }
