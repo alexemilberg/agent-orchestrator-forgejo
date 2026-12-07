@@ -45,7 +45,9 @@ rail on the right of each chat, after the main app's session inspector: the
 chat's status and current turn, its plan, the files it changed, its five latest
 commands, edits and permission requests (a click scrolls the chat to that
 step), and its branch and worktree. It is worked out from the conversation
-snapshot, needs no endpoint of its own, and can be hidden or resized.
+snapshot, needs no endpoint of its own, and can be hidden or resized. Ctrl+B
+(Cmd+B on macOS) shows or hides the project sidebar, Ctrl+Shift+B the Details
+rail.
 
 Later, roughly in order: Codex (app-server protocol), effort and fast-mode
 pickers, terminals, PR tracking (GitHub and Forgejo).

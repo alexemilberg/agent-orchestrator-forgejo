@@ -29,6 +29,7 @@ import { buildTimeline, presentTimeline, workLabel, type TimelineItem } from "..
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
+import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
 import {
 	clampInspectorWidth,
 	loadInspectorPrefs,
@@ -113,7 +114,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					<div className="flex shrink-0 items-center gap-1">
 						{/* While the rail shows, its own header has the hide button. */}
 						{!rail.open ? (
-							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title="Show details" onClick={() => rail.setOpen(true)}>
+							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title={`Show details (${shortcutLabel("details")})`} onClick={() => rail.setOpen(true)}>
 								<PanelRight />
 							</Button>
 						) : null}
@@ -216,6 +217,18 @@ function useSessionRail(sessionId: string) {
 		if (latest.current.open === open) return;
 		commit((prefs) => withSessionOpen(prefs, sessionId, open), { ...latest.current, open });
 	};
+	// Ctrl+Shift+B (Shift+Cmd+B on macOS) shows or hides the rail.
+	const toggleOpen = useRef(() => {});
+	toggleOpen.current = () => setOpen(!latest.current.open);
+	useEffect(() => {
+		const onKeyDown = (e: globalThis.KeyboardEvent) => {
+			if (panelShortcut(e) !== "details") return;
+			e.preventDefault();
+			toggleOpen.current();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, []);
 	const toggleSection = (section: InspectorSection) => {
 		const sections = { ...latest.current.sections, [section]: !latest.current.sections[section] };
 		commit((prefs) => withSectionToggled(prefs, sessionId, section), { ...latest.current, sections });

@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { panelShortcut, shortcutLabel } from "./shortcuts";
+
+const key = (over: Partial<Parameters<typeof panelShortcut>[0]>) => ({
+	key: "b",
+	ctrlKey: false,
+	metaKey: false,
+	shiftKey: false,
+	altKey: false,
+	isComposing: false,
+	...over,
+});
+
+describe("panelShortcut", () => {
+	it("maps Ctrl+B to the sidebar and Ctrl+Shift+B to the details rail", () => {
+		expect(panelShortcut(key({ ctrlKey: true }), false)).toBe("sidebar");
+		expect(panelShortcut(key({ key: "B", ctrlKey: true, shiftKey: true }), false)).toBe("details");
+	});
+
+	it("uses Cmd on macOS and ignores Ctrl there", () => {
+		expect(panelShortcut(key({ metaKey: true }), true)).toBe("sidebar");
+		expect(panelShortcut(key({ key: "B", metaKey: true, shiftKey: true }), true)).toBe("details");
+		expect(panelShortcut(key({ ctrlKey: true }), true)).toBeNull();
+	});
+
+	it("ignores other keys and modifiers", () => {
+		expect(panelShortcut(key({}), false)).toBeNull();
+		expect(panelShortcut(key({ key: "n", ctrlKey: true }), false)).toBeNull();
+		expect(panelShortcut(key({ ctrlKey: true, altKey: true }), false)).toBeNull();
+		expect(panelShortcut(key({ ctrlKey: true, metaKey: true }), false)).toBeNull();
+		expect(panelShortcut(key({ ctrlKey: true, isComposing: true }), false)).toBeNull();
+	});
+});
+
+describe("shortcutLabel", () => {
+	it("names the keys for each platform", () => {
+		expect(shortcutLabel("sidebar", false)).toBe("Ctrl+B");
+		expect(shortcutLabel("details", false)).toBe("Ctrl+Shift+B");
+		expect(shortcutLabel("sidebar", true)).toBe("⌘B");
+		expect(shortcutLabel("details", true)).toBe("⇧⌘B");
+	});
+});
