@@ -113,6 +113,18 @@ export function createPreviewChats(emit: Emit) {
 			{ content: "Offer a test", status: "pending", priority: "low" },
 		] }));
 		conv.messages.push(msg(t1.id, "assistant", REPLY.join("")));
+		// More files than the list shows at first, so "Show all" has something to open.
+		t1.diff = {
+			files: [
+				{ path: `${worktree}/src/parser/tokens.rs`, status: "modified", additions: 18, deletions: 4 },
+				{ path: `${worktree}/README.md`, status: "modified", additions: 3, deletions: 1 },
+				{ path: `${worktree}/src/parser/empty.rs`, status: "added", additions: 42, deletions: 0 },
+				{ path: `${worktree}/src/lib.rs`, status: "modified", additions: 2, deletions: 2 },
+				{ path: `${worktree}/src/parser/legacy_whitespace_handling_for_old_inputs.rs`, status: "deleted", additions: 0, deletions: 57 },
+				{ path: `${worktree}/tests/parse_empty.rs`, status: "added", additions: 25, deletions: 0 },
+				{ path: `${worktree}/Cargo.toml`, status: "modified", additions: 1, deletions: 0 },
+			],
+		};
 		const t2 = turn("interrupted", { completedAt: now() });
 		conv.turns.push(t2);
 		conv.messages.push(msg(t2.id, "user", "Run the whole test suite"));

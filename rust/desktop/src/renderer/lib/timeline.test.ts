@@ -120,7 +120,7 @@ describe("presentTimeline", () => {
 			row(activity("edit", 4, "t1", "file_change", "completed", "Edit src/lib.rs")),
 			row(message("a", 5, "t1", "assistant", "Changed.")),
 		];
-		expect(shape(presentTimeline(items, [turn("t1", "completed")]))).toEqual(["u1", "work:read", "u2", "work:edit", "a"]);
+		expect(shape(presentTimeline(items, [turn("t1", "completed")]))).toEqual(["u1", "work:read", "u2", "work:edit", "a", "files:t1"]);
 	});
 
 	it("does not fold a turn that went back to a tool after its answer", () => {
@@ -142,6 +142,67 @@ describe("presentTimeline", () => {
 			row(activity("think", 5, "t2", "reasoning", "running", "Thinking")),
 		];
 		expect(shape(presentTimeline(items, [turn("t1", "completed"), turn("t2", "running")]))).toEqual(["u1", "work:read", "a1", "u2", "think"]);
+	});
+});
+
+describe("a turn's changed files", () => {
+	const diff = {
+		files: [
+			{ path: "/w/src/new.rs", status: "added", additions: 4, deletions: 0 },
+			{ path: "/w/src/lib.rs", status: "modified", additions: 2, deletions: 1 },
+		],
+	};
+	const edited = [
+		row(message("u", 1, "t1", "user", "Fix it")),
+		row(activity("edit", 2, "t1", "file_change", "completed", "Edit src/lib.rs")),
+		row(message("a", 3, "t1", "assistant", "Fixed.")),
+	];
+	const files = (entries: TimelineEntry[]) => entries.flatMap((e) => (e.kind === "files" ? [e.files] : []));
+
+	it("follow a finished turn's answer, from the turn's diff", () => {
+		const entries = presentTimeline(edited, [{ ...turn("t1", "completed"), diff }]);
+		expect(shape(entries)).toEqual(["u", "work:edit", "a", "files:t1"]);
+		expect(files(entries)).toEqual([diff.files]);
+	});
+
+	it("wait for the turn to end", () => {
+		expect(shape(presentTimeline(edited, [{ ...turn("t1", "running"), diff }]))).toEqual(["u", "work:edit", "a"]);
+	});
+
+	it("come before the note on how a stopped turn ended", () => {
+		const items = [...edited, { key: "end-t1", at: 3.5, kind: "turn-end" as const, turn: turn("t1", "interrupted") }];
+		expect(shape(presentTimeline(items, [{ ...turn("t1", "interrupted"), diff }]))).toEqual(["u", "work:edit", "a", "files:t1", "end-t1"]);
+	});
+
+	it("are not shown for a turn that edited nothing", () => {
+		const items = [row(message("u", 1, "t1", "user", "Hi")), row(message("a", 2, "t1", "assistant", "Hello."))];
+		expect(shape(presentTimeline(items, [turn("t1", "completed")]))).toEqual(["u", "a"]);
+	});
+
+	it("fall back to where the edit tools wrote, once per file, leaving out failed edits", () => {
+		const located = (id: string, sequence: number, status: string, locations: string[]): ConversationActivity => ({
+			...activity(id, sequence, "t1", "file_change", status, `Edit ${id}`),
+			detail: { locations },
+		});
+		const items = [
+			row(message("u", 1, "t1", "user", "Fix it")),
+			row(located("e1", 2, "completed", ["/w/a.rs"])),
+			row(located("e2", 3, "failed", ["/w/rejected.rs"])),
+			row(located("e3", 4, "completed", ["/w/b.rs", "/w/a.rs"])),
+			row(activity("ls", 5, "t1", "command")),
+			row(message("a", 6, "t1", "assistant", "Done.")),
+		];
+		expect(files(presentTimeline(items, [turn("t1", "completed")]))).toEqual([[{ path: "/w/a.rs" }, { path: "/w/b.rs" }]]);
+	});
+
+	it("show once, after the last of a turn's rows", () => {
+		const items = [
+			row(message("u1", 1, "t1", "user", "First")),
+			row(activity("edit", 2, "t1", "file_change", "completed", "Edit src/lib.rs")),
+			row(message("x", 3, "t2", "user", "Meanwhile")),
+			row(message("a1", 4, "t1", "assistant", "Done.")),
+		];
+		expect(shape(presentTimeline(items, [{ ...turn("t1", "completed"), diff }, turn("t2", "queued")]))).toEqual(["u1", "work:edit", "x", "a1", "files:t1"]);
 	});
 });
 

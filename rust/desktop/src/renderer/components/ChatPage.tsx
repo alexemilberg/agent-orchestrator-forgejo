@@ -47,6 +47,7 @@ import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { SidebarToggle, useSidebar } from "./SidebarToggle";
+import { TurnFiles } from "./TurnFiles";
 
 type Item = TimelineItem;
 
@@ -138,6 +139,8 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 						{entries.map((entry) =>
 							entry.kind === "work" ? (
 								<WorkBundle key={entry.key} items={entry.items} sessionId={session.id} />
+							) : entry.kind === "files" ? (
+								<TurnFiles key={entry.key} files={entry.files} root={session.workspacePath ?? session.workspace?.path} />
 							) : (
 								<TimelineItem key={entry.key} item={entry} sessionId={session.id} />
 							),

@@ -109,7 +109,7 @@ export function displayPath(path: string, root: string | undefined): string {
  * The files an edit touched: the tool call's locations, or, for an agent that
  * gives none, the path in its title ("Edit src/lib.rs").
  */
-function editedPaths(activity: ConversationActivity): string[] {
+export function editedPaths(activity: ConversationActivity): string[] {
 	const locations = activity.detail?.locations;
 	if (Array.isArray(locations) && locations.length > 0) return locations.filter((l): l is string => typeof l === "string" && l.length > 0);
 	const match = /^(?:edit|write|create|delete|move|update)\s+`?([^`\s]+)`?/i.exec(activity.summary.trim());

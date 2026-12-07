@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod auth;
 pub mod chat;
+pub mod diff_stats;
 pub mod envelope;
 pub mod events;
 mod git;

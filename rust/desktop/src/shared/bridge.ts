@@ -114,6 +114,23 @@ export interface ConversationTurn {
 	errorMessage?: string;
 	failureCode?: string;
 	anchorSequence: number;
+	/** What the turn's edit tools changed so far; absent when it made no edit. */
+	diff?: TurnDiff;
+}
+
+/** A turn's changed files (`ConversationTurnDiff`). */
+export interface TurnDiff {
+	files: DiffFile[];
+	truncated?: boolean;
+}
+
+export interface DiffFile {
+	/** As the agent reported it: usually absolute. */
+	path: string;
+	/** `added`, `modified`, `deleted` or `renamed`. */
+	status: string;
+	additions: number;
+	deletions: number;
 }
 
 export interface ConversationMessage {
