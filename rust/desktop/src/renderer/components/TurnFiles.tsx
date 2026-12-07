@@ -17,7 +17,7 @@ const STATUS_MARK: Record<string, { letter: string; label: string; className: st
 };
 
 /** +/− for a file or a turn, leaving out a side with nothing on it (after the main app's ChangeCounts). */
-function ChangeCounts({ additions, deletions }: { additions?: number; deletions?: number }) {
+export function ChangeCounts({ additions, deletions }: { additions?: number; deletions?: number }) {
 	if (!additions && !deletions) return null;
 	return (
 		<span className="inline-flex shrink-0 gap-1 font-mono text-caption tabular-nums">
@@ -30,8 +30,9 @@ function ChangeCounts({ additions, deletions }: { additions?: number; deletions?
 /**
  * What a finished turn changed: the first {@link TURN_FILES_SHOWN} files, and
  * the rest behind "Show all". Paths inside the chat's worktree are relative to it.
+ * Clicking a file opens its diff for this turn.
  */
-export function TurnFiles({ files, root }: { files: TurnFile[]; root: string | undefined }) {
+export function TurnFiles({ files, root, onOpen }: { files: TurnFile[]; root: string | undefined; onOpen?: (file: TurnFile) => void }) {
 	const [expanded, setExpanded] = useState(false);
 	const listId = useId();
 	const shown = expanded ? files : files.slice(0, TURN_FILES_SHOWN);
@@ -51,8 +52,8 @@ export function TurnFiles({ files, root }: { files: TurnFile[]; root: string | u
 				{shown.map((file) => {
 					const path = displayPath(file.path, root);
 					const mark = file.status ? STATUS_MARK[file.status] : undefined;
-					return (
-						<li key={file.path} className="flex h-7 items-center gap-2 rounded-md px-1.5 text-label" title={path}>
+					const row = (
+						<>
 							<span
 								aria-label={mark?.label}
 								role={mark ? "img" : undefined}
@@ -62,6 +63,22 @@ export function TurnFiles({ files, root }: { files: TurnFile[]; root: string | u
 							</span>
 							<FilePath path={path} />
 							<ChangeCounts additions={file.additions} deletions={file.deletions} />
+						</>
+					);
+					const rowClass = "flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left text-label";
+					return (
+						<li key={file.path} title={onOpen ? `${path}: show the diff` : path}>
+							{onOpen ? (
+								<button
+									type="button"
+									onClick={() => onOpen(file)}
+									className={cn(rowClass, "outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring")}
+								>
+									{row}
+								</button>
+							) : (
+								<div className={rowClass}>{row}</div>
+							)}
 						</li>
 					);
 				})}

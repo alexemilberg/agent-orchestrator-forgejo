@@ -9,6 +9,8 @@ import type {
 	ConversationTurn,
 	DaemonRequest,
 	DaemonResponse,
+	FileDiffResponse,
+	FileEdit,
 	ModelsResponse,
 	SessionView,
 	TurnSettings,
@@ -225,6 +227,12 @@ export function createPreviewChats(emit: Emit) {
 			if (parts[2] !== "conversation") return notFound();
 			if (parts.length === 3) return ok(200, structuredClone(chat.conv));
 			if (parts[3] === "models" && req.method === "GET") return ok(200, { ...CATALOG, selected: chat.conv.settings ?? {} });
+			if (parts[3] === "file-diff" && req.method === "GET") {
+				const params = new URLSearchParams(query);
+				const path = params.get("path") ?? "";
+				if (!path) return ok(400, { error: "bad_request", code: "WORKSPACE_PATH_REQUIRED", message: "path is required" });
+				return ok(200, previewFileDiff(chat.conv, path, params.get("turnId") ?? undefined));
+			}
 			if (parts[3] === "settings" && req.method === "PATCH") {
 				if (chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
 				const change = (req.body ?? {}) as TurnSettings;
@@ -273,4 +281,38 @@ export function createPreviewChats(emit: Emit) {
 			return notFound();
 		},
 	};
+}
+
+/** Made-up edits for a file the seeded chat changed, shaped by its turn's counts. */
+function previewFileDiff(conv: ConversationSnapshot, path: string, turnId?: string): FileDiffResponse {
+	const same = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+	const edits: FileEdit[] = [];
+	for (const turn of conv.turns) {
+		if (turnId && turn.id !== turnId) continue;
+		const file = turn.diff?.files.find((f) => same(f.path, path));
+		if (!file) continue;
+		const name = path.split("/").pop() ?? path;
+		const at = turn.completedAt ?? turn.requestedAt;
+		const lines = (n: number, word: string) => Array.from({ length: n }, (_, i) => `    ${word}_${i + 1}();\n`).join("");
+		if (file.status === "added") {
+			edits.push({ activityId: `${turn.id}-${name}`, turnId: turn.id, at, status: "added", newText: `// ${name}\n${lines(Math.max(0, file.additions - 1), "step")}` });
+		} else if (file.status === "deleted") {
+			edits.push({ activityId: `${turn.id}-${name}`, turnId: turn.id, at, status: "deleted", oldText: lines(file.deletions, "legacy"), newText: "" });
+		} else {
+			const context = "fn parse(input: &str) -> Result<Ast> {\n    let input = input.trim();\n";
+			const tail = "    Ok(ast)\n}\n";
+			edits.push({
+				activityId: `${turn.id}-${name}-1`,
+				turnId: turn.id,
+				at,
+				status: "modified",
+				oldText: `${context}${lines(file.deletions, "old_check")}${tail}`,
+				newText: `${context}    if input.is_empty() {\n        return Ok(Ast::default());\n    }\n${lines(Math.max(0, file.additions - 3), "new_check")}${tail}`,
+			});
+			if (file.additions > 10) {
+				edits.push({ activityId: `${turn.id}-${name}-2`, turnId: turn.id, at, status: "modified", oldText: "use std::fmt;\n", newText: "use std::fmt;\nuse std::str::Chars;\n" });
+			}
+		}
+	}
+	return { path, turnId, edits };
 }

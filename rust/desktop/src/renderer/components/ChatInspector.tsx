@@ -48,6 +48,7 @@ export function ChatInspector({
 	onResize,
 	onResizeEnd,
 	onJump,
+	onOpenFile,
 	onClose,
 	sections,
 	onToggleSection,
@@ -59,6 +60,8 @@ export function ChatInspector({
 	/** A resize ended: store the width. */
 	onResizeEnd: () => void;
 	onJump: (activityId: string) => void;
+	/** A "Files changed" row: open that file's diff across the chat. */
+	onOpenFile: (path: string) => void;
 	onClose: () => void;
 	/** Which sections this chat left open. */
 	sections: Record<InspectorSection, boolean>;
@@ -128,14 +131,20 @@ export function ChatInspector({
 					) : (
 						<ul className="m-0 flex list-none flex-col p-0">
 							{model.files.map((file) => (
-								<li key={file.path} className="flex h-7 items-center gap-2 rounded-md px-1.5 text-label" title={file.path}>
-									{file.running ? (
-										<LoaderCircle aria-label="Editing" size={12} className="shrink-0 animate-spin text-status-working motion-reduce:animate-none" />
-									) : (
-										<FilePen aria-hidden size={12} className="shrink-0 text-muted-foreground" />
-									)}
-									<FilePath path={file.path} />
-									{file.edits > 1 ? <span className="shrink-0 font-mono text-caption tabular-nums text-passive">×{file.edits}</span> : null}
+								<li key={file.path} title={`${file.path}: show the diff`}>
+									<button
+										type="button"
+										onClick={() => onOpenFile(file.path)}
+										className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left text-label outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										{file.running ? (
+											<LoaderCircle aria-label="Editing" size={12} className="shrink-0 animate-spin text-status-working motion-reduce:animate-none" />
+										) : (
+											<FilePen aria-hidden size={12} className="shrink-0 text-muted-foreground" />
+										)}
+										<FilePath path={file.path} />
+										{file.edits > 1 ? <span className="shrink-0 font-mono text-caption tabular-nums text-passive">×{file.edits}</span> : null}
+									</button>
 								</li>
 							))}
 						</ul>

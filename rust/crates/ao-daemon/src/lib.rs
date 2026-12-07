@@ -11,6 +11,7 @@ pub mod chat;
 pub mod diff_stats;
 pub mod envelope;
 pub mod events;
+pub mod file_diff;
 mod git;
 pub mod paths;
 pub mod projects;
