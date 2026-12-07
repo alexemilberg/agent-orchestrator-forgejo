@@ -147,6 +147,7 @@ import { HighlightedCode } from "./HighlightedCode";
 import { ProviderMark } from "./ProviderMark";
 import { CopyButton } from "./CopyButton";
 import { CHAT_BOX_CLASS, ChatBoxHeader } from "./ChatBox";
+import { FileDiffCard, FileReadCard, fileCardPath, readFileLines } from "./ChatFileCard";
 import { ChatFileIcon } from "./ChatFileIcon";
 import { CollapsibleHumanBody } from "./CollapsibleHumanBody";
 import { MentionedText, MentionTintContext } from "./MentionChip";
@@ -1096,24 +1097,35 @@ export function useFreshFailureReport(state: string | undefined, failedAt: strin
 }
 
 function RetryTurnButton({ retry }: { retry: TurnOutcomeRetryControl }) {
+	// Icon-only like copy and roll back beside it; the tooltip names it the same way.
+	const tip = retry.pending ? "Retrying…" : retry.disabled ? "Wait for the current turn to finish" : "Retry this turn";
+	const blocked = Boolean(retry.pending || retry.disabled);
 	return (
-		<Button
-			type="button"
-			variant="quiet"
-			size="sm"
-			onClick={retry.onRetry}
-			disabled={retry.pending || retry.disabled}
-			aria-label="Retry this turn"
-			data-telemetry-id="chat.retry"
-			title={retry.error ?? (retry.disabled ? "Wait for the current turn to finish" : "Send this prompt again as a new turn")}
-			data-testid="retry-turn"
-		>
-			<RotateCw
-				aria-hidden="true"
-				className={cn("size-3", retry.pending && "animate-spin motion-reduce:animate-none")}
-			/>
-			{retry.pending ? "Retrying…" : "Retry"}
-		</Button>
+		<Tooltip>
+			<TooltipTrigger asChild>
+				{/* aria-disabled, not disabled: a disabled button takes no focus or pointer, so
+				    its tooltip (why it can't retry now) could never be reached. */}
+				<Button
+					type="button"
+					variant="quiet"
+					size="icon-sm"
+					onClick={blocked ? undefined : retry.onRetry}
+					aria-disabled={blocked || undefined}
+					aria-label={retry.pending ? "Retrying…" : "Retry this turn"}
+					aria-busy={retry.pending || undefined}
+					// A blocked click sends nothing, so it is not counted as a retry.
+					data-telemetry-id={blocked ? undefined : "chat.retry"}
+					data-testid="retry-turn"
+					className="aria-disabled:cursor-default aria-disabled:opacity-50"
+				>
+					<RotateCw
+						aria-hidden="true"
+						className={cn("size-3.5", retry.pending && "animate-spin motion-reduce:animate-none")}
+					/>
+				</Button>
+			</TooltipTrigger>
+			<TooltipContent side="bottom">{tip}</TooltipContent>
+		</Tooltip>
 	);
 }
 
@@ -1147,7 +1159,9 @@ export function TurnActions({
 	timestamp,
 	className,
 }: TurnActionsProps & { className?: string }) {
-	if (!retry && copyText === undefined && !onRollback) return null;
+	const copyOnly = useContext(TurnActionsCopyOnly);
+	// Copy-only hides Roll back, so a turn with only that has no row at all.
+	if (!retry && copyText === undefined && (!onRollback || copyOnly)) return null;
 	const time = timestamp ? formatMessageTimestamp(timestamp) : "";
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
@@ -1162,16 +1176,18 @@ export function TurnActions({
 						/>
 					</div>
 				) : null}
-				{onRollback ? (
+				{onRollback && !copyOnly ? (
 					<Tooltip>
 						<TooltipTrigger asChild>
 							<Button
 								type="button"
 								variant="quiet"
 								size="icon-sm"
-								onClick={onRollback}
-								disabled={rollbackDisabled}
+								// aria-disabled keeps its tooltip reachable while it can't be used.
+								onClick={rollbackDisabled ? undefined : onRollback}
+								aria-disabled={rollbackDisabled || undefined}
 								aria-label="Roll back to here"
+								className="aria-disabled:cursor-default aria-disabled:opacity-50"
 							>
 								<Undo2 aria-hidden="true" className="size-3.5" />
 							</Button>
@@ -1179,7 +1195,7 @@ export function TurnActions({
 						<TooltipContent side="bottom">Roll back to here</TooltipContent>
 					</Tooltip>
 				) : null}
-				<TurnForkButton />
+				{copyOnly ? null : <TurnForkButton />}
 				{time ? (
 					<span
 						className="w-auto shrink-0 px-1 text-caption tabular-nums text-muted-foreground/75 opacity-0 transition-opacity duration-normal ease-out group-hover/message:opacity-100 group-focus-within/message:opacity-100 motion-reduce:transition-none"
@@ -1345,6 +1361,18 @@ export function ResponseSpinner() {
 export function LiveWorkingMark() {
 	return <ResponseSpinner />;
 }
+
+/**
+ * Stands in for the live row's loader in a chat with a face of its own (a bot's
+ * chat: its mascot). The label and its shimmer stay as they are.
+ */
+export const LiveWorkingMarkOverride = createContext<ReactNode>(undefined);
+
+/** On in a chat whose turns offer Copy only, with no Roll back or Fork (a bot's chat). */
+export const TurnActionsCopyOnly = createContext(false);
+
+/** On while a chat keeps its "Setting up session" row out of view (a bot nobody has written to yet); a failed start still shows. */
+export const HideLiveStartup = createContext(false);
 
 export function formatTime(iso: string): string {
 	const parsed = new Date(iso);
@@ -2015,6 +2043,8 @@ export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, faile
 	const { t } = useTranslation();
 	const reducedMotion = useReducedMotion();
 	const labelId = useId();
+	const markOverride = useContext(LiveWorkingMarkOverride);
+	const hideStartup = useContext(HideLiveStartup);
 	// Setup and a provider retry still say so first; a compaction is the work.
 	const compacting = Boolean(compaction && !startupLabel && !reconnect);
 	// Per step: the row stays one line, even while the step prints, until the reader
@@ -2058,8 +2088,8 @@ export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, faile
 	const rowClass = "-mx-1 flex h-7 select-none items-center gap-2 px-1 py-0";
 	const row = (
 		<>
-			<span aria-hidden="true" className={STEP_MARK_SLOT_CLASS}>
-				{failed ? <X className="size-3 text-destructive" /> : <LiveWorkingMark />}
+			<span aria-hidden="true" className={markOverride && !failed ? "flex shrink-0 items-center" : STEP_MARK_SLOT_CLASS}>
+				{failed ? <X className="size-3 text-destructive" /> : markOverride ?? <LiveWorkingMark />}
 			</span>
 			<span
 				id={labelId}
@@ -2108,7 +2138,7 @@ export function LiveResponseStatus({ entranceKey, startedAt, startupLabel, faile
 		</>
 	);
 	return (
-		<div className="min-w-0">
+		<div className="min-w-0" hidden={hideStartup && Boolean(startupLabel) && !failed}>
 			{/* The row is the same element whether or not it opens, so the loader's beat,
 			    the label's entrance and the status region are not remounted each time a
 			    step with details takes over from Thinking and hands back. When there is
@@ -2773,18 +2803,25 @@ function GenericActivityBody({ activity, commandTitled = false, filesThreaded = 
 		activity.activityKind === "command" &&
 		(detail?.command || detail?.output || detail?.terminalInput || summaryCommand(activity))
 	) {
+		const read = commandFileRead(activity);
+		if (read) return <FileReadCard path={read.path} label={read.label} file={read.file} />;
 		return <CommandExploreBody activity={activity} showCommand={!commandTitled} />;
 	}
 	// Several edited files: their own list, hung on the row's thread by the caller.
-	if (filesThreaded && isFileChange && files.length > 1) return <FileChangeList files={files} />;
+	if (filesThreaded && isFileChange && files.length > 1) return <FileChangeList files={files} cwd={detail?.cwd} />;
+	// One edited file: open straight onto its card, which names the file. Listing the
+	// same name again under "Edited name" is noise.
+	if (isFileChange && files.length === 1 && fileChangePatch(files[0])) {
+		return <FileChangePatchCard file={files[0]!} hints={{ cwd: detail?.cwd, summary: activity.summary }} />;
+	}
 	return (
 		<div className="flex flex-col gap-1.5 px-1 pb-1 pt-0.5">
-			{/* One file: open straight onto its patch. Listing the same
-			    basename again under "Edited name" is noise. */}
-			{files.length === 1 && fileChangePatch(files[0]) ? (
-				<Patch patch={fileChangePatch(files[0])!} truncated={files[0].patchTruncated} />
+			{/* Files this step names that are not threaded from its row: a folded run of
+			    edits, or a step that carries files beside its own details. */}
+			{!isFileChange && files.length === 1 && fileChangePatch(files[0]) ? (
+				<FileChangePatchCard file={files[0]!} hints={{ cwd: detail?.cwd, summary: activity.summary }} />
 			) : null}
-			{files.length > 1 ? <FileChangeList files={files} /> : null}
+			{files.length > 1 ? <FileChangeList files={files} cwd={detail?.cwd} /> : null}
 			{!isFileChange && detail?.command ? (
 				// Said explicitly rather than implied by the label: "Ran command"
 				// alone never tells the reader what ran, and the collapsed row
@@ -2813,6 +2850,120 @@ function GenericActivityBody({ activity, commandTitled = false, filesThreaded = 
 		</div>
 	);
 }
+
+type FileRead = { path: string; label: string; file: NonNullable<ReturnType<typeof readFileLines>> };
+
+/**
+ * Parsed once per activity. The live turn re-renders about once a second, and a new
+ * `file` each time would re-run the card's highlight over the whole read. An activity
+ * is replaced, not mutated, when it changes, so its identity is the cache key.
+ */
+function cachedRead(read: (activity: ConversationActivity) => FileRead | undefined) {
+	const cache = new WeakMap<ConversationActivity, FileRead | null>();
+	return (activity: ConversationActivity): FileRead | undefined => {
+		let hit = cache.get(activity);
+		if (hit === undefined) {
+			hit = read(activity) ?? null;
+			cache.set(activity, hit);
+		}
+		return hit ?? undefined;
+	};
+}
+
+/**
+ * A finished command that printed one file and nothing else (`cat`, `cat -n`, `nl -ba`,
+ * `head`, `sed -n 'A,Bp'`), as that file. Anything with a pipe, a redirect, a
+ * second command or a cut output keeps the command card: its output is not the file.
+ */
+const commandFileRead = cachedRead((activity) => {
+	const detail = activity.detail;
+	if (activity.status !== "completed" || typeof detail?.output !== "string") return undefined;
+	// Only an exit the harness reported as clean: one that reports none may have
+	// failed, and its error message must not read as the file.
+	if (detail.exitCode !== 0 || detail.outputTruncated || detail.outputMayBePartial || detail.outputBytes !== undefined || detail.terminalInput) return undefined;
+	const command = ranCommand(detail);
+	if (!command) return undefined;
+	if (/[|;&<>$`\n]/.test(command)) return undefined;
+	const words = command.split(/\s+/).map((word) => word.replace(/^(['"])(.*)\1$/, "$2"));
+	const [binary, ...args] = words;
+	const file = args.at(-1);
+	// A quoted name with a space in it split above; it is not this word. A glob or a
+	// brace (`src/*.ts`, `a.{ts,js}`) may name several files.
+	if (!file || file.startsWith("-") || /['"*?[\]{}]/.test(file)) return undefined;
+	const flags = args.slice(0, -1).join(" ");
+	let start: number | undefined;
+	// Only `cat -n` and `nl -ba` number their own lines; a plain copy's leading numbers are its text.
+	let numbered = false;
+	// How many lines a range asked for (`head -N`, `sed -n 'A,Bp'`), to check its numbers by.
+	let expected: number | undefined;
+	// A plain `cat` stays unnumbered: the harness trims an output's leading blank
+	// lines, so counting from 1 would number every line after them wrong.
+	if (binary === "cat" && (flags === "" || flags === "-n")) numbered = flags === "-n";
+	// `nl -ba` numbers every line, so its numbers are the file's. A bare `nl` skips blank
+	// lines, so its numbers are not: it keeps the Shell card.
+	else if (binary === "nl" && /^(?:-ba|-b a)$/.test(flags)) numbered = true;
+	else if (binary === "head" && /^(?:|-\d+|-n ?\d+)$/.test(flags)) {
+		start = 1;
+		expected = Number(/\d+/.exec(flags)?.[0] ?? 10);
+	} else if (binary === "sed") {
+		const range = /^-n (\d+)(?:,(\d+))?p$/.exec(flags);
+		if (!range) return undefined;
+		start = Number(range[1]);
+		const end = range[2] === undefined ? start : Number(range[2]);
+		expected = end >= start ? end - start + 1 : 1;
+	} else return undefined;
+	let lines = readFileLines(detail.output, { numbered, start });
+	if (!lines) return undefined;
+	// Numbered output is the file only when every row carries the next number. `nl -ba`
+	// restarts at a `\:\:` section delimiter (and drops that line), so a gap or a restart
+	// keeps the Shell card.
+	if (numbered && !lines.lines.every((line, index) => line.no !== undefined && (index === 0 || line.no === lines!.lines[index - 1]!.no! + 1))) return undefined;
+	// A harness trims the blank lines an output starts and ends with, so a range that
+	// came back short may have lost its first lines, and counting from its start would
+	// number every line after them wrong. Without all its lines, it shows unnumbered.
+	if (expected !== undefined && lines.lines.length !== expected) lines = readFileLines(detail.output);
+	if (!lines) return undefined;
+	return { path: file, label: fileCardPath(file, { cwd: detail.cwd }), file: lines };
+});
+
+/** Claude Code's Read tool, finished: the lines it returned, as the file. */
+const toolFileRead = cachedRead((activity) => {
+	const detail = activity.detail;
+	if (activity.status !== "completed" || !detail || detail.error || detail.success === false) return undefined;
+	// A cut output (a remote page's head and tail, or more than Orchestrator stores) is not the whole file.
+	if (detail.outputTruncated || detail.outputBytes !== undefined) return undefined;
+	const claudeRead = detail.providerToolName === "Read";
+	// Another ACP agent names no tool; its read says so by kind.
+	const agentRead = !detail.providerToolName && detail.toolKind === "read";
+	if (!claudeRead && !agentRead) return undefined;
+	// Hermes's input arrives as `arguments`.
+	const args = mcpToolArguments(activity);
+	const input = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+	const locations = (detail as { locations?: unknown }).locations;
+	// One card is one file: a read that names several paths keeps its own card.
+	if (Array.isArray(input.paths) || (Array.isArray(locations) && locations.length > 1)) return undefined;
+	const located = Array.isArray(locations) ? (locations[0] as { path?: unknown } | undefined)?.path : undefined;
+	const path = [input.file_path, input.path, input.filePath, input.absolute_path, input.absolutePath, located].find((value): value is string => typeof value === "string" && value !== "");
+	if (!path) return undefined;
+	// An image read keeps its card: there is no text to show.
+	if (Array.isArray(detail.content) && JSON.stringify(detail.content).includes('"type":"image"')) return undefined;
+	let raw = typeof detail.output === "string" && detail.output ? detail.output : normalizeToolCode(toolContentText(detail.content));
+	// Claude Code appends its own notes to a read, on unnumbered lines after the file's;
+	// they are not the file. A reminder on a numbered line is the file's own text and stays.
+	if (claudeRead) raw = raw.replace(/^[ \t]*<system-reminder>[\s\S]*?<\/system-reminder>/gm, "");
+	// OpenCode wraps a read in <file>…</file> with a closing note after it. Only that
+	// outer envelope is taken off, up to its last closing tag: a `</file>` inside the
+	// file is text.
+	const envelope = agentRead && raw.startsWith("<file>\n") && raw.lastIndexOf("</file>") > 0;
+	if (envelope) raw = raw.slice("<file>\n".length, raw.lastIndexOf("</file>")).replace(/\n$/, "");
+	// Claude's Read (`N→`) and OpenCode's envelope (`0000N| `) number their lines; any
+	// other agent's read is the file as it is, so a TSV's leading numbers stay.
+	const lines = readFileLines(raw, { numbered: claudeRead || envelope });
+	if (!lines) return undefined;
+	// Claude's Read numbers every line it returns; anything else from it (a notice) keeps its card.
+	if (claudeRead && lines.lines.every((line) => line.no === undefined)) return undefined;
+	return { path, label: fileCardPath(path, { cwd: detail.cwd, summary: activity.summary }), file: lines };
+});
 
 /**
  * The running step the live row names in place of its own row: a command, a file
@@ -3192,7 +3343,7 @@ function ActivityState({
  * expanded edit reads the same as the turn-level changed-files list. Hovering the
  * basename shows the full location; a file that carries a patch can still open it.
  */
-export function FileChangeList({ files }: { files: FileChangeFile[] }) {
+export function FileChangeList({ files, cwd }: { files: FileChangeFile[]; cwd?: string }) {
 	if (!files.length) return null;
 	// Two files with one name (`src/a/index.ts`, `src/b/index.ts`) show their folder too.
 	const names = new Map<string, number>();
@@ -3203,6 +3354,7 @@ export function FileChangeList({ files }: { files: FileChangeFile[] }) {
 				<FileChangeRow
 					key={`${file.oldPath ?? ""}→${file.path}`}
 					file={file}
+					cwd={cwd}
 					name={(names.get(fileBasename(file.path)) ?? 0) > 1 ? parentAndName(file.path) : undefined}
 				/>
 			))}
@@ -3216,7 +3368,12 @@ function parentAndName(path: string): string {
 	return parts.slice(-2).join("/");
 }
 
-function FileChangeRow({ file, name }: { file: FileChangeFile; /** Shown in place of the base name, when two files share it. */ name?: string }) {
+function FileChangeRow({ file, cwd, name }: {
+	file: FileChangeFile;
+	cwd?: string;
+	/** Shown in place of the base name, when two files share it. */
+	name?: string;
+}) {
 	const [open, setOpen] = useState(false);
 	const status = diffStatusMark[file.status ?? "modified"] ?? diffStatusMark.modified;
 	const hasPatch = Boolean(file.patch);
@@ -3268,7 +3425,7 @@ function FileChangeRow({ file, name }: { file: FileChangeFile; /** Shown in plac
 			{/* The diff starts where the row's text does, under "Edited". */}
 			{open ? (
 				<ActivityStepBody className="activity-file-inset">
-					<Patch patch={file.patch!} truncated={file.patchTruncated} />
+					<FileChangePatchCard file={file} hints={{ cwd }} />
 				</ActivityStepBody>
 			) : null}
 		</li>
@@ -3276,22 +3433,18 @@ function FileChangeRow({ file, name }: { file: FileChangeFile; /** Shown in plac
 }
 
 /**
- * One file's unified diff.
- *
- * Highlighted by the same engine the prose fences use — `diff` is one of the shipped
- * grammars — rather than by a second highlighter that would double the payload and
- * eventually disagree with the first.
- *
- * An added file's "patch" is its whole contents with no hunk header, which the diff
- * grammar renders as plain text. That is the right outcome: there is no diff to
- * colour, only a new file to read.
+ * One file's patch, as the diff card reads it (`chatDiff`): built from the editor's
+ * old and new text when it sent them, else the provider's own patch. An added file
+ * from a tool that sends the file whole (Codex) is its plain contents, which the card
+ * shows whole.
  */
 function fileChangePatch(file: FileChangeFile | undefined): string | undefined {
 	if (!file) return undefined;
-	if (file.patch) return file.patch;
-	if (file.oldText === undefined && file.newText === undefined) return undefined;
-	const oldLines = file.oldText?.split("\n") ?? [];
-	const newLines = file.newText?.split("\n") ?? [];
+	// The texts say exactly where each one ends; a patch made from them cannot (ACP
+	// stores both while the change is under the cap).
+	if (file.oldText === undefined && file.newText === undefined) return file.patch || undefined;
+	const oldLines = textLines(file.oldText);
+	const newLines = textLines(file.newText);
 	const header = `--- ${file.path}\n+++ ${file.path}`;
 	return [
 		header,
@@ -3300,19 +3453,44 @@ function fileChangePatch(file: FileChangeFile | undefined): string | undefined {
 	].join("\n");
 }
 
-function Patch({ patch, truncated }: { patch: string; truncated?: boolean }) {
+/**
+ * A text's lines. Its own terminating newline ends its last line rather than starting
+ * an empty one, so a reader never sees it as a blank line added or removed; a real
+ * blank line stays.
+ */
+function textLines(text: string | undefined): string[] {
+	if (!text) return [];
+	const lines = text.replace(/\r\n?/g, "\n").split("\n");
+	if (lines.at(-1) === "") lines.pop();
+	return lines;
+}
+
+/**
+ * Built once per file: a live turn re-renders about once a second, and an editor's
+ * old and new text would otherwise be diffed again on each. A new revision of an
+ * activity brings new file objects, so a cached patch never goes stale.
+ */
+const filePatches = new WeakMap<FileChangeFile, string | undefined>();
+function cachedFileChangePatch(file: FileChangeFile): string | undefined {
+	if (!filePatches.has(file)) filePatches.set(file, fileChangePatch(file));
+	return filePatches.get(file);
+}
+
+function FileChangePatchCard({ file, hints }: { file: FileChangeFile; hints: { cwd?: string; summary?: string } }) {
+	const patch = cachedFileChangePatch(file);
+	if (!patch) return null;
 	return (
-		// `chat-code` is what the token colours are scoped to, so a patch without it
-		// tokenizes correctly and renders in one flat colour.
-			<div className="mb-1 mt-0.5 overflow-hidden bg-background">
-			<ToolDiffCode text={patch} />
-			{truncated ? (
-				<p className="border-t border-border px-2.5 py-1.5 text-xs leading-relaxed text-warning">
-					This patch is longer than Orchestrator stores, so it stops early. The whole change is in the
-					worktree and in the turn&rsquo;s diff.
-				</p>
-			) : null}
-		</div>
+		<FileDiffCard
+			path={file.path}
+			oldPath={file.oldPath}
+			label={fileCardPath(file.path, hints)}
+			patch={patch}
+			status={file.status}
+			additions={file.additions}
+			deletions={file.deletions}
+			truncated={file.patchTruncated}
+			wholeFile={file.wholeFile}
+		/>
 	);
 }
 
@@ -3566,6 +3744,14 @@ function mcpToolHasBody(activity: ConversationActivity): boolean {
 function McpToolBody({ activity }: { activity: ConversationActivity }) {
 	const detail = activity.detail;
 	const args = mcpToolArguments(activity);
+	const read = toolFileRead(activity);
+	if (read) {
+		return (
+			<div className="pb-1.5">
+				<FileReadCard path={read.path} label={read.label} file={read.file} />
+			</div>
+		);
+	}
 	return (
 		<div className="flex flex-col gap-2 pb-2.5">
 			{detail?.error ? (

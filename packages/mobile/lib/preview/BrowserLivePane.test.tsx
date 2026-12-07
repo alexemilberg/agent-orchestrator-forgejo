@@ -7,7 +7,7 @@ type Handlers = {
 	onStatus(status: "connecting" | "open" | "closed" | "error", message?: string): void;
 	onState(state: BrowserLiveState): void;
 	onFrame(frame: { sequence: bigint; capturedAtMs: bigint; width: number; height: number; jpeg: ArrayBuffer }): void;
-	onDisabled?(): void;
+	onDisabled?(reason?: string): void;
 };
 
 const fixtures = vi.hoisted(() => ({
@@ -20,13 +20,17 @@ const fixtures = vi.hoisted(() => ({
 	errorStatus: null as number | null,
 	platform: { OS: "android" },
 	clients: [] as Array<{ handlers: Handlers; sent: unknown[]; closed: boolean }>,
+	appState: null as ((state: string) => void) | null,
+	appStateNow: "active",
+	network: null as ((state: { isConnected: boolean }) => void) | null,
 }));
 
 vi.mock("react-native", async () => {
 	const React = await import("react");
 	const host = (name: string) => ({ children, ...props }: { children?: React.ReactNode }) => React.createElement(name, props, children);
 	return {
-		Image: host("Image"), View: host("View"),
+		Image: host("Image"), View: host("View"), Text: host("Text"),
+		AppState: { get currentState() { return fixtures.appStateNow; }, addEventListener: (_event: string, listener: (state: string) => void) => { fixtures.appState = listener; return { remove: () => { fixtures.appState = null; } }; } },
 		Platform: fixtures.platform,
 		StyleSheet: { create: (styles: unknown) => styles, absoluteFill: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } },
 	};
@@ -56,6 +60,9 @@ vi.mock("react-native-reanimated", async () => {
 		withTiming: (value: unknown) => value,
 	};
 });
+vi.mock("expo-network", () => ({
+	addNetworkStateListener: (listener: (state: { isConnected: boolean }) => void) => { fixtures.network = listener; return { remove: () => { fixtures.network = null; } }; },
+}));
 vi.mock("react-native-worklets", () => ({ scheduleOnRN: (run: (...args: unknown[]) => void, ...args: unknown[]) => run(...args) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }) }));
 vi.mock("expo-router", async () => {
@@ -130,6 +137,7 @@ const page: BrowserLiveState = {
 
 let screen: ReactTestRenderer;
 const onTitle = vi.fn();
+const onAddress = vi.fn();
 const headerItem = <span key="mode">view menu</span>;
 const nodes = (name: string) => screen.root.findAll((node) => (node.type as unknown) === name);
 const client = () => fixtures.clients.at(-1)!;
@@ -159,7 +167,7 @@ function gesture(kind: "tap" | "pan" | "pinch"): Record<string, (...args: unknow
 }
 
 async function render() {
-	await act(async () => { screen = create(<BrowserLivePane sessionID="session-1" onTitle={onTitle} headerItem={headerItem} />); });
+	await act(async () => { screen = create(<BrowserLivePane sessionID="session-1" onTitle={onTitle} onAddress={onAddress} headerItem={headerItem} />); });
 }
 
 async function open(state: BrowserLiveState = page) {
@@ -186,7 +194,9 @@ beforeEach(() => {
 	fixtures.error = null;
 	fixtures.errorStatus = null;
 	fixtures.clients.length = 0;
+	fixtures.appStateNow = "active";
 	onTitle.mockClear();
+	onAddress.mockClear();
 });
 
 afterEach(() => {
@@ -223,6 +233,33 @@ describe("live browser controls", () => {
 		expect(sent()).toEqual([{ type: "navigate", payload: { action: "stop" } }]);
 		await open();
 		expect(nodes("LoadingBar")[0].props.loading).toBe(false);
+	});
+
+	it("says when a page loads in a tab the phone isn't showing", async () => {
+		await render();
+		await open();
+		const toast = () => nodes("ToastHost")[0].props.toast.current;
+		const tab2 = (url: string) => [page.tabs[0]!, { ...page.tabs[1]!, url }];
+		// The phone's own tab moving, or the phone switching tabs, says nothing.
+		await open({ ...page, url: "http://localhost:3000/next", tabs: [{ ...page.tabs[0]!, url: "http://localhost:3000/next" }, page.tabs[1]!] });
+		await open({ ...page, activeTabId: "t2", tabs: [{ ...page.tabs[0]!, active: false }, { ...page.tabs[1]!, active: true }] });
+		await open();
+		expect(toast()).toBeFalsy();
+		// Another tab's page changing does, once each time it moves.
+		await open({ ...page, tabs: tab2("https://example.com/") });
+		expect(toast()).toMatchObject({ text: "A page is loading in another tab. Switch to it from the tab menu.", duration: "long" });
+		const first = toast();
+		await open({ ...page, title: "Still here", tabs: tab2("https://example.com/") });
+		expect(toast()).toBe(first);
+		// A new blank tab is not a page loading.
+		await open({ ...page, tabs: [...tab2("https://example.com/"), { id: "t3", title: "", url: "about:blank", active: false }] });
+		expect(toast()).toBe(first);
+		// A new tab opening straight onto a page is.
+		await open({ ...page, tabs: [...tab2("https://example.com/"), { id: "t3", title: "", url: "about:blank", active: false }, { id: "t4", title: "", url: "https://wikipedia.org/", active: false }] });
+		expect(toast()).not.toBe(first);
+		const second = toast();
+		await open({ ...page, tabs: [...tab2("https://example.com/"), { id: "t3", title: "", url: "about:blank", active: false }, { id: "t4", title: "", url: "https://wikipedia.org/", active: false }] });
+		expect(toast()).toBe(second);
 	});
 
 	it("lists the tabs with the showing one checked, and opens, switches and closes them", async () => {
@@ -292,6 +329,18 @@ describe("live browser controls", () => {
 		act(() => screen.unmount());
 		expect(onTitle).toHaveBeenLastCalledWith(undefined);
 	});
+
+	it("tells the bar the page's address while one shows", async () => {
+		await render();
+		expect(onAddress).toHaveBeenLastCalledWith(undefined);
+		await open();
+		expect(onAddress).toHaveBeenLastCalledWith(page.url);
+		await open({ ...page, url: "", title: "" });
+		expect(onAddress).toHaveBeenLastCalledWith(undefined);
+		await open();
+		act(() => screen.unmount());
+		expect(onAddress).toHaveBeenLastCalledWith(undefined);
+	});
 });
 
 describe("live browser states", () => {
@@ -310,7 +359,10 @@ describe("live browser states", () => {
 		expect(alert.findByType("EmptyState" as never).props).toMatchObject({ title: "Couldn't connect to the browser", message: "Another phone is controlling this browser." });
 		await act(async () => alert.findByType("Button" as never).props.onPress());
 		expect(fixtures.clients).toHaveLength(2);
-		expect(fixtures.clients[0].closed).toBe(true);
+		// The failed stream is kept a moment for its probe; leaving the pane closes both.
+		act(() => { screen.unmount(); });
+		expect(fixtures.clients.every((record) => record.closed)).toBe(true);
+		screen = create(<></>);
 	});
 
 	it("offers Open URL when nothing is open on the desktop", async () => {
@@ -415,6 +467,15 @@ describe("live browser without a verified connection", () => {
 });
 
 describe("live browser gestures", () => {
+	it("leaves the page an accessible image on iOS, where that takes no input focus", async () => {
+		fixtures.platform.OS = "ios";
+		await render();
+		await open();
+		await showFrame();
+		const frame = nodes("GestureDetector")[0].findByType("View" as never);
+		expect(frame.props).toMatchObject({ accessible: true, accessibilityRole: "image", accessibilityLabel: "Desktop browser, Todo app" });
+	});
+
 	it("stays still until there is a frame to touch, and ignores a screen reader's activation", async () => {
 		await render();
 		await open();
@@ -422,7 +483,12 @@ describe("live browser gestures", () => {
 		await showFrame();
 		expect(gesture("tap").enabled).toBe(true);
 		const frame = nodes("GestureDetector")[0].findByType("View" as never);
-		expect(frame.props).toMatchObject({ accessible: true, accessibilityRole: "image", accessibilityLabel: "Desktop browser, Todo app" });
+		// Android: TalkBack reaches it by its label, but it is never focusable.
+		// \`accessible\` makes an Android view focusable (it wins over
+		// \`focusable={false}\`), and once it took focus Android drew its grey
+		// highlight over the page and served the keyboard to it (267's run:
+		// mServedView was this ReactViewGroup, inputType 0).
+		expect(frame.props).toMatchObject({ accessible: false, focusable: false, importantForAccessibility: "yes", accessibilityRole: "image", accessibilityLabel: "Desktop browser, Todo app" });
 		// VoiceOver's double-tap is taken, so it isn't sent on as a click in the page's middle.
 		await act(async () => frame.props.onAccessibilityTap());
 		expect(sent()).toEqual([]);
@@ -486,6 +552,80 @@ describe("live browser gestures", () => {
 	});
 });
 
+describe("live browser recovery", () => {
+	const pill = () => nodes("Text").filter((node) => node.props.children === "Reconnecting…");
+
+	it("keeps the Reconnecting… pill after the retry opens, until the new stream draws a frame", async () => {
+		vi.useFakeTimers();
+		try {
+			await render();
+			await open();
+			await showFrame();
+			await act(async () => { client().handlers.onStatus("closed"); });
+			expect(pill()).toHaveLength(1);
+			await act(async () => { vi.advanceTimersByTime(1_000); });
+			expect(fixtures.clients).toHaveLength(2);
+			await open();
+			expect(pill()).toHaveLength(1);
+			await showFrame();
+			expect(pill()).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("with sharing turned off, offers Check again, which starts a new connection", async () => {
+		const onDisabled = vi.fn();
+		await act(async () => { screen = create(<BrowserLivePane sessionID="session-1" onDisabled={onDisabled} onTitle={onTitle} />); });
+		await act(async () => { client().handlers.onDisabled?.(); });
+		expect(onDisabled).toHaveBeenCalled();
+		const check = nodes("Button").find((node) => node.props.title === "Check again");
+		expect(check).toBeDefined();
+		await act(async () => { check!.props.onPress(); });
+		expect(fixtures.clients).toHaveLength(2);
+	});
+
+	it("shows the Reconnecting… pill over the kept frame while the app's own connection returns", async () => {
+		await render();
+		await open();
+		await showFrame();
+		fixtures.config = null;
+		await act(async () => { screen.update(<BrowserLivePane sessionID="session-1" onTitle={onTitle} headerItem={headerItem} />); });
+		expect(pill()).toHaveLength(1);
+	});
+
+	it("a Check again after sharing was off that fails waits for the person instead of retrying", async () => {
+		vi.useFakeTimers();
+		try {
+			await act(async () => { screen = create(<BrowserLivePane sessionID="session-1" onDisabled={vi.fn()} onTitle={onTitle} />); });
+			await act(async () => { client().handlers.onDisabled?.(); });
+			await act(async () => { nodes("Button").find((node) => node.props.title === "Check again")!.props.onPress(); });
+			expect(fixtures.clients).toHaveLength(2);
+			await act(async () => { client().handlers.onStatus("error", "gone"); });
+			await act(async () => { vi.advanceTimersByTime(60_000); });
+			expect(fixtures.clients).toHaveLength(2);
+			expect(nodes("Button").find((node) => node.props.title === "Check again")).toBeDefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps the host's reason when it stopped the stream for another cause than sharing being off", async () => {
+		await render();
+		await act(async () => { client().handlers.onDisabled?.("Update the desktop app to view its browser from your phone."); });
+		const messages = nodes("EmptyState").map((node) => node.props.message);
+		expect(messages).toContain("Update the desktop app to view its browser from your phone.");
+	});
+
+	it("mounted while the app is in the background, it opens no stream until the app returns", async () => {
+		fixtures.appStateNow = "background";
+		await render();
+		expect(fixtures.clients).toHaveLength(0);
+		await act(async () => { fixtures.appState?.("active"); });
+		expect(fixtures.clients).toHaveLength(1);
+	});
+});
+
 describe("transport contract", () => {
 	function fakeTransport(capabilities: Partial<BrowserCapabilities> = {}) {
 		const record = { handlers: null as Handlers | null, sent: [] as unknown[], closed: false };
@@ -544,15 +684,133 @@ describe("transport contract", () => {
 		expect(fake.record.sent.at(-1)).toMatchObject({ payload: { kind: "pointer", x: 1, y: 1 } });
 	});
 
-	it("shows an error when an active transport reports it closed", async () => {
-		const fake = fakeTransport();
-		await act(async () => { screen = create(<BrowserLivePane sessionID="cloud-1" transport={fake.factory} />); });
-		await act(async () => {
-			fake.record.handlers!.onStatus("open");
-			fake.record.handlers!.onState(page);
-		});
-		await act(async () => { fake.record.handlers!.onStatus("closed"); });
-		expect(nodes("EmptyState").map((node) => node.props.title)).toContain("Couldn't connect to the browser");
+	it("reconnects by itself when an open stream closes, saying so instead of failing", async () => {
+		vi.useFakeTimers();
+		try {
+			const fake = fakeTransport();
+			let made = 0;
+			const factory = () => { made++; return fake.transport; };
+			await act(async () => { screen = create(<BrowserLivePane sessionID="cloud-1" transport={factory} />); });
+			await act(async () => {
+				fake.record.handlers!.onStatus("open");
+				fake.record.handlers!.onState(page);
+			});
+			await act(async () => { fake.record.handlers!.onStatus("closed"); });
+			expect(nodes("EmptyState").map((node) => node.props.title)).toContain("Reconnecting…");
+			expect(nodes("EmptyState").map((node) => node.props.title)).not.toContain("Couldn't connect to the browser");
+			await act(async () => { vi.advanceTimersByTime(1_000); });
+			expect(made).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps the last frame under a Reconnecting… pill, untouchable, until the stream is back", async () => {
+		vi.useFakeTimers();
+		try {
+			await render();
+			await open();
+			await showFrame();
+			await act(async () => { client().handlers.onStatus("error", "The browser stream ended."); });
+			expect(nodes("Image")).toHaveLength(1);
+			expect(nodes("Text").map((node) => node.props.children)).toContain("Reconnecting…");
+			expect(gesture("tap").enabled).toBe(false);
+			await act(async () => { vi.advanceTimersByTime(1_000); });
+			expect(fixtures.clients).toHaveLength(2);
+			// The new stream is open and alive, but its first frame hasn't come:
+			// the image on screen is the old page, so a tap could hit anything.
+			await open();
+			await act(async () => { (client().handlers as { onAlive?(info: { heartbeat: boolean }): void }).onAlive?.({ heartbeat: true }); });
+			expect(gesture("tap").enabled).toBe(false);
+			expect(gesture("pan").enabled).toBe(false);
+			await showFrame();
+			expect(nodes("Text").map((node) => node.props.children)).not.toContain("Reconnecting…");
+			expect(gesture("tap").enabled).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a failover address saying sharing is off doesn't end the stream: it reconnects and resumes on the primary", async () => {
+		vi.useFakeTimers();
+		try {
+			const onDisabled = vi.fn();
+			const primary = { host: "desktop.local", httpPort: "3011", muxPort: "3011", password: "test" };
+			const failover = { host: "10.0.0.9", httpPort: "61498", muxPort: "61498", password: "test" };
+			const view = () => <BrowserLivePane sessionID="session-1" onTitle={onTitle} headerItem={headerItem} onDisabled={onDisabled} />;
+			fixtures.config = primary;
+			await act(async () => { screen = create(view()); });
+			await open();
+			await showFrame();
+			// The primary drops; the app moves to the host's other address.
+			fixtures.config = failover;
+			await act(async () => { screen.update(view()); });
+			const onFailover = client();
+			await act(async () => { onFailover.handlers.onStatus("error"); onFailover.handlers.onDisabled?.(); });
+			expect(onDisabled).not.toHaveBeenCalled();
+			expect(nodes("Image")).toHaveLength(1);
+			expect(nodes("Text").map((node) => node.props.children)).toContain("Reconnecting…");
+			// It keeps trying with backoff rather than stopping.
+			const before = fixtures.clients.length;
+			await act(async () => { vi.advanceTimersByTime(1_000); });
+			expect(fixtures.clients.length).toBe(before + 1);
+			// The primary is back: the stream resumes there.
+			fixtures.config = primary;
+			await act(async () => { screen.update(view()); });
+			await open();
+			await showFrame();
+			expect(nodes("Text").map((node) => node.props.children)).not.toContain("Reconnecting…");
+			expect(gesture("tap").enabled).toBe(true);
+			expect(onDisabled).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("once the stream opens on the new address, that address saying sharing is off is final", async () => {
+		const onDisabled = vi.fn();
+		const primary = { host: "desktop.local", httpPort: "3011", muxPort: "3011", password: "test" };
+		const other = { host: "10.0.0.9", httpPort: "61498", muxPort: "61498", password: "test" };
+		const view = () => <BrowserLivePane sessionID="session-1" onTitle={onTitle} headerItem={headerItem} onDisabled={onDisabled} />;
+		fixtures.config = primary;
+		await act(async () => { screen = create(view()); });
+		await open();
+		fixtures.config = other;
+		await act(async () => { screen.update(view()); });
+		// B opens: it is now where the stream lives.
+		await open();
+		await showFrame();
+		// The person turns sharing off on the desktop while B is selected.
+		await act(async () => { client().handlers.onStatus("error"); client().handlers.onDisabled?.(); });
+		expect(onDisabled).toHaveBeenCalledTimes(1);
+	});
+
+	it("the primary itself saying sharing is off still stops for good", async () => {
+		const onDisabled = vi.fn();
+		await act(async () => { screen = create(<BrowserLivePane sessionID="session-1" onTitle={onTitle} headerItem={headerItem} onDisabled={onDisabled} />); });
+		await open();
+		await showFrame();
+		await act(async () => { client().handlers.onStatus("error"); client().handlers.onDisabled?.(); });
+		expect(onDisabled).toHaveBeenCalledTimes(1);
+	});
+
+	it("closes the stream in the background and reconnects on return", async () => {
+		await render();
+		await open();
+		await act(async () => { fixtures.appState?.("background"); });
+		expect(client().closed).toBe(true);
+		expect(fixtures.clients).toHaveLength(1);
+		await act(async () => { fixtures.appState?.("active"); });
+		expect(fixtures.clients).toHaveLength(2);
+		expect(client().closed).toBe(false);
+	});
+
+	it("reconnects at once when the phone comes back online", async () => {
+		await render();
+		await act(async () => { fixtures.network?.({ isConnected: false }); });
+		await act(async () => { client().handlers.onStatus("error", "offline"); });
+		await act(async () => { fixtures.network?.({ isConnected: true }); });
+		expect(fixtures.clients).toHaveLength(2);
 	});
 
 	it("the pane keeps the local transport's capabilities: pointer input always reaches it", async () => {
