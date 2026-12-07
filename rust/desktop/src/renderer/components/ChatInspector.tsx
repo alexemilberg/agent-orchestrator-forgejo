@@ -7,6 +7,7 @@ import { getBridge } from "../bridge";
 import { contextReading, formatTokens } from "../lib/composer-settings";
 import { buildInspector, feedTime, formatDuration, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
 import { INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, type InspectorSection } from "../lib/inspector-prefs";
+import { FilePath } from "./FilePath";
 
 /**
  * The chat's right rail (after the main app's session inspector): what the
@@ -215,20 +216,6 @@ function Fact({ label, value, mono = false, className }: { label: string; value:
  * A long folder is cut at its start first; the file name is cut at its end
  * only once the folder is gone, so the row never overflows the rail.
  */
-function FilePath({ path }: { path: string }) {
-	const cut = path.lastIndexOf("/");
-	const dir = cut >= 0 ? path.slice(0, cut + 1) : "";
-	const name = cut >= 0 ? path.slice(cut + 1) : path;
-	return (
-		<span className="flex min-w-0 flex-1 font-mono text-caption">
-			{/* Right-to-left so a long folder loses its start; the marks keep the slashes in place. */}
-			{dir ? <span className="min-w-0 truncate text-passive [direction:rtl]">{`‎${dir}‎`}</span> : null}
-			{/* Never shrinks before the folder, but is capped at the row so a long name ellipsizes. */}
-			<span className="max-w-full shrink-0 truncate">{name}</span>
-		</span>
-	);
-}
-
 function TurnLine({ turn }: { turn: TurnSummary }) {
 	const now = useNow(turn.running);
 	const end = turn.completedAt ? Date.parse(turn.completedAt) : now;

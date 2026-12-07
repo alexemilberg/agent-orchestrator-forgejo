@@ -151,7 +151,7 @@ pub fn run(conn: &mut Connection) -> Result<()> {
     }
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = index as i64 + 1;
-        let tx = conn.transaction().context("begin migration")?;
+        let tx = crate::begin_write(conn).context("begin migration")?;
         tx.execute_batch(sql)
             .with_context(|| format!("apply migration {version}"))?;
         tx.pragma_update(None, "user_version", version)

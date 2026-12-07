@@ -1,4 +1,5 @@
 import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn } from "../../shared/bridge";
+import { editedPaths } from "./inspector";
 
 export type TimelineItem =
 	| { key: string; at: number; kind: "message"; message: ConversationMessage }
@@ -33,15 +34,54 @@ function turnOf(item: TimelineItem): string | undefined {
  * A turn's tools, reasoning and the notes between them, held behind one
  * disclosure. The list stays open until the turn's answer is in.
  */
-export type TimelineEntry = TimelineItem | { key: string; kind: "work"; items: TimelineItem[] };
+export type TimelineEntry =
+	| TimelineItem
+	| { key: string; kind: "work"; items: TimelineItem[] }
+	| { key: string; kind: "files"; turnId: string; files: TurnFile[] };
+
+/** One file a turn changed. Counts and status are absent when the agent reported only where it edited. */
+export interface TurnFile {
+	/** As the agent reported it: usually absolute. */
+	path: string;
+	status?: string;
+	additions?: number;
+	deletions?: number;
+}
+
+/**
+ * The files a turn changed: the daemon's turn diff, or, for a turn without one
+ * (edits that carried no diff, or chats from before it was recorded), the
+ * paths its edit tools named. Failed and cancelled edits changed nothing.
+ */
+export function turnFiles(turn: ConversationTurn | undefined, activities: readonly ConversationActivity[]): TurnFile[] {
+	if (turn?.diff?.files.length) {
+		return turn.diff.files.map((f) => ({ path: f.path, status: f.status, additions: f.additions, deletions: f.deletions }));
+	}
+	const seen = new Map<string, TurnFile>();
+	for (const a of activities) {
+		if (a.activityKind !== "file_change" || a.status === "failed" || a.status === "cancelled") continue;
+		for (const path of editedPaths(a)) if (!seen.has(path)) seen.set(path, { path });
+	}
+	return [...seen.values()];
+}
 
 /**
  * Folds a finished turn's working rows into one block, placed where that work
  * happened, and leaves the answer after it. A turn that is still producing
- * its answer keeps every row in the list.
+ * its answer keeps every row in the list. A finished turn that changed files
+ * ends with their list.
  */
 export function presentTimeline(items: readonly TimelineItem[], turns: readonly ConversationTurn[]): TimelineEntry[] {
 	const byId = new Map(turns.map((turn) => [turn.id, turn]));
+	// A turn's list goes after its last row, and covers all of its edits.
+	const lastIndex = new Map<string, number>();
+	const activitiesOf = new Map<string, ConversationActivity[]>();
+	items.forEach((item, i) => {
+		const id = turnOf(item);
+		if (id === undefined) return;
+		lastIndex.set(id, i);
+		if (item.kind === "activity") activitiesOf.set(id, [...(activitiesOf.get(id) ?? []), item.activity]);
+	});
 	const out: TimelineEntry[] = [];
 	let index = 0;
 	while (index < items.length) {
@@ -50,7 +90,7 @@ export function presentTimeline(items: readonly TimelineItem[], turns: readonly 
 		while (end < items.length && turnOf(items[end]!) === id) end += 1;
 		const slice = items.slice(index, end);
 		if (id === undefined) out.push(...slice);
-		else out.push(...presentTurn(slice, byId.get(id)));
+		else out.push(...presentTurn(slice, byId.get(id), lastIndex.get(id) === end - 1 ? (activitiesOf.get(id) ?? []) : null));
 		index = end;
 	}
 	return out;
@@ -76,9 +116,19 @@ export function workLabel(items: readonly TimelineItem[]): string {
 	return plan ? "Plan" : "Worked";
 }
 
-function presentTurn(items: TimelineItem[], turn: ConversationTurn | undefined): TimelineEntry[] {
+/** `activities`: all of the turn's, when this is its last stretch of rows; else null. */
+function presentTurn(items: TimelineItem[], turn: ConversationTurn | undefined, activities: readonly ConversationActivity[] | null): TimelineEntry[] {
 	const settled = Boolean(turn && turn.state !== "running" && turn.state !== "queued");
-	if (!settled && !trailingAnswerFinished(items)) return items;
+	const folded = settled || trailingAnswerFinished(items) ? foldWork(items) : items;
+	const files = settled && turn && activities ? turnFiles(turn, activities) : [];
+	if (files.length === 0) return folded;
+	const entry: TimelineEntry = { key: `files:${turn!.id}`, kind: "files", turnId: turn!.id, files };
+	// Before the note on how a turn that did not complete ended, so that note stays last.
+	const at = folded.at(-1)?.kind === "turn-end" ? folded.length - 1 : folded.length;
+	return [...folded.slice(0, at), entry, ...folded.slice(at)];
+}
+
+function foldWork(items: TimelineItem[]): TimelineEntry[] {
 	const keep = answerIndexes(items);
 	const out: TimelineEntry[] = [];
 	let group: TimelineItem[] = [];

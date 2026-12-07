@@ -2,6 +2,9 @@
 //! login. Point the daemon at it with `AORS_CLAUDE_ACP_COMMAND=<path to this
 //! binary>`. What a turn does depends on the prompt:
 //!
+//! - contains "edits": reports that many edits (the first number in the
+//!   prompt, else 7) to `src/module_<n>.rs` as `diff` content, without
+//!   writing them; the first file is new;
 //! - contains "permission": asks before an edit, then reports the outcome;
 //! - contains "slow": streams "tick" every 50 ms until cancelled (10 s max);
 //! - contains "fail": answers the prompt with a JSON-RPC error;
@@ -208,6 +211,44 @@ impl Agent {
                 self.text(&session, "agent_message_chunk", "tick ").await;
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("edits") {
+            // "make 3 edits": that many edit tool calls (7 without a number).
+            let count = prompt
+                .split_whitespace()
+                .find_map(|w| w.parse::<usize>().ok())
+                .unwrap_or(7);
+            let root = std::env::current_dir().unwrap_or_default();
+            for i in 1..=count {
+                let tool = format!("tool-{}", self.next());
+                let path = root
+                    .join("src")
+                    .join(format!("module_{i}.rs"))
+                    .to_string_lossy()
+                    .into_owned();
+                // The first file is new; the others gain `i` lines and lose one.
+                let diff = if i == 1 {
+                    json!({ "type": "diff", "path": path, "oldText": null, "newText": "pub fn one() {}\n" })
+                } else {
+                    let added: String = (0..i).map(|n| format!("pub fn f{n}() {{}}\n")).collect();
+                    json!({ "type": "diff", "path": path, "oldText": "// old\nfn keep() {}\n", "newText": format!("fn keep() {{}}\n{added}") })
+                };
+                self.update(&session, json!({
+                    "sessionUpdate": "tool_call", "toolCallId": tool, "title": format!("Edit src/module_{i}.rs"),
+                    "kind": "edit", "status": "pending", "locations": [{ "path": path }], "content": [diff]
+                }))
+                .await;
+                self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
+                    .await;
+            }
+            self.text(
+                &session,
+                "agent_message_chunk",
+                &format!("Edited {count} files."),
+            )
+            .await;
             self.answer(&id, json!({ "stopReason": "end_turn" })).await;
             return;
         }

@@ -1042,6 +1042,7 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
         "ready"
     };
     let some = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let mut diffs = crate::diff_stats::turn_diffs(&conv.activities);
     let turns: Vec<Value> = conv
         .turns
         .iter()
@@ -1061,6 +1062,10 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
             }
             if let Some(c) = some(&t.failure_code) {
                 v["failureCode"] = json!(c);
+            }
+            // What the turn's edit tools changed, so far. Absent without an edit.
+            if let Some(diff) = diffs.remove(&t.id) {
+                v["diff"] = diff;
             }
             v
         })

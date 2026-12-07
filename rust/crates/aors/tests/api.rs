@@ -60,7 +60,11 @@ impl Daemon {
             )
             .await
         });
-        let port = ready_rx.await.expect("daemon did not start");
+        let port = match ready_rx.await {
+            Ok(port) => port,
+            // Say why: `serve` returned before it was ready.
+            Err(_) => panic!("daemon did not start: {:?}", task.await),
+        };
         Self {
             base: format!("http://127.0.0.1:{port}/api/v1"),
             client: reqwest::Client::new(),
@@ -902,6 +906,62 @@ async fn chat_round_trip() {
     assert!(update["payload"]["activity"].is_string());
     assert_eq!(update["payload"]["isTerminated"], false);
     drop(stream);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_reports_the_files_its_edits_changed() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "editor").await;
+    let sid = spawn_chat(&d, &project_id, "make 3 edits").await;
+
+    let conv = wait_for(&d, &sid, "the editing turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["completed"]);
+    let files = conv["turns"][0]["diff"]["files"]
+        .as_array()
+        .expect("a turn diff")
+        .clone();
+    let summary: Vec<(String, &str, u64, u64)> = files
+        .iter()
+        .map(|f| {
+            let path = f["path"].as_str().unwrap().replace('\\', "/");
+            let name = path.rsplit('/').next().unwrap().to_string();
+            (
+                name,
+                f["status"].as_str().unwrap(),
+                f["additions"].as_u64().unwrap(),
+                f["deletions"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("module_1.rs".to_string(), "added", 1, 0),
+            ("module_2.rs".to_string(), "modified", 2, 1),
+            ("module_3.rs".to_string(), "modified", 3, 1),
+        ]
+    );
+    let edits = activities(&conv, "file_change");
+    assert_eq!(edits.len(), 3);
+    assert_eq!(
+        edits[1]["detail"]["diff"][0]["additions"], 2,
+        "each edit keeps its own counts"
+    );
+
+    // A turn without an edit reports no diff.
+    assert_eq!(send(&d, &sid, "hello").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the second turn", |c| all_done(c, 2)).await;
+    assert!(
+        conv["turns"][1].get("diff").is_none(),
+        "{}",
+        conv["turns"][1]
+    );
+    assert_eq!(
+        conv["turns"][0]["diff"]["files"].as_array().map(Vec::len),
+        Some(3)
+    );
     d.stop().await;
 }
 

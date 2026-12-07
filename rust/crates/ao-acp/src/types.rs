@@ -300,6 +300,30 @@ pub struct ToolCall {
     pub raw_input: Option<Value>,
     /// File paths the tool touches.
     pub locations: Vec<String>,
+    /// The file edits it reports (`diff` content blocks).
+    pub diffs: Vec<FileDiff>,
+}
+
+/// One file edit a tool call reports: the file's text before and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    /// `None` for a file the edit created.
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+impl FileDiff {
+    fn from_wire(block: &Value) -> Option<Self> {
+        Some(Self {
+            path: block["path"]
+                .as_str()
+                .filter(|p| !p.is_empty())?
+                .to_string(),
+            old_text: block["oldText"].as_str().map(str::to_string),
+            new_text: block["newText"].as_str().unwrap_or("").to_string(),
+        })
+    }
 }
 
 impl ToolCall {
@@ -313,6 +337,7 @@ impl ToolCall {
             text: update.text.unwrap_or_default(),
             raw_input: update.raw_input,
             locations: update.locations.unwrap_or_default(),
+            diffs: update.diffs.unwrap_or_default(),
         }
     }
 }
@@ -327,6 +352,9 @@ pub struct ToolCallUpdate {
     pub text: Option<String>,
     pub raw_input: Option<Value>,
     pub locations: Option<Vec<String>>,
+    /// The file edits in its content, when its content has any. Content
+    /// without one leaves the edits already reported alone.
+    pub diffs: Option<Vec<FileDiff>>,
 }
 
 impl ToolCallUpdate {
@@ -337,7 +365,10 @@ impl ToolCallUpdate {
                 .iter()
                 .filter_map(|block| match block["type"].as_str() {
                     Some("content") => Some(content_text(&block["content"])),
-                    Some("diff") => block["path"].as_str().map(|p| format!("Edited {p}")),
+                    Some("diff") => block["path"]
+                        .as_str()
+                        .filter(|p| !p.is_empty())
+                        .map(|p| format!("Edited {p}")),
                     _ => None,
                 })
                 .filter(|t| !t.is_empty())
@@ -357,6 +388,16 @@ impl ToolCallUpdate {
                     .filter_map(|l| l["path"].as_str().map(str::to_string))
                     .collect()
             }),
+            diffs: v["content"]
+                .as_array()
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter(|b| b["type"] == "diff")
+                        .filter_map(FileDiff::from_wire)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|diffs| !diffs.is_empty()),
         }
     }
 }
