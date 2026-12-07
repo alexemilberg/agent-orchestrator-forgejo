@@ -98,18 +98,22 @@ export function createPreviewChats(emit: Emit) {
 		const msg = (turnId: string, role: "user" | "assistant", text: string): ConversationMessage => ({ kind: "message", id: `m${conv.latestSequence + 1}`, sequence: seqOf(conv), revision: 1, role, origin: role === "user" ? "human" : "provider", text, streaming: false, createdAt: now(), turnId });
 		const act = (turnId: string, activityKind: string, status: string, summary: string, detail: ConversationActivity["detail"] = {}, requestId?: string): ConversationActivity => ({ kind: "activity", id: `a${conv.latestSequence + 1}`, sequence: seqOf(conv), revision: 1, activityKind, status, summary, createdAt: now(), turnId, detail, requestId });
 
-		const t1 = turn("completed");
+		const worktree = `/home/me/.ao/rust/dev/data/worktrees/agent-orchestrator/${id}`;
+		const t1 = turn("completed", { startedAt: new Date(Date.now() - 95_000).toISOString(), completedAt: new Date(Date.now() - 12_000).toISOString() });
 		conv.turns.push(t1);
 		conv.messages.push(msg(t1.id, "user", "How does the parser handle empty input?"));
 		conv.activities.push(act(t1.id, "reasoning", "completed", "Thinking", { text: "The user wants the empty-input path. Read lib.rs first." }));
 		conv.activities.push(act(t1.id, "mcp_tool", "completed", "Read src/lib.rs", { text: "pub fn parse(input: &str) -> Result<Ast> {\n    if input.is_empty() { return Ok(Ast::default()); }\n    ..." }));
+		conv.activities.push(act(t1.id, "command", "completed", "rg -n \"is_empty\" src", { text: "src/lib.rs:2:    if input.is_empty() { return Ok(Ast::default()); }" }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit src/parser/tokens.rs", { locations: [`${worktree}/src/parser/tokens.rs`] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit README.md", { locations: [`${worktree}/README.md`] }));
 		conv.activities.push(act(t1.id, "plan", "completed", "Plan", { entries: [
 			{ content: "Read the parser", status: "completed", priority: "high" },
 			{ content: "Explain the empty case", status: "completed", priority: "medium" },
 			{ content: "Offer a test", status: "pending", priority: "low" },
 		] }));
 		conv.messages.push(msg(t1.id, "assistant", REPLY.join("")));
-		const t2 = turn("interrupted");
+		const t2 = turn("interrupted", { completedAt: now() });
 		conv.turns.push(t2);
 		conv.messages.push(msg(t2.id, "user", "Run the whole test suite"));
 		conv.activities.push(act(t2.id, "command", "cancelled", "cargo test --workspace"));

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { getBridge } from "./bridge";
-import { useDaemonState, useProjects, useSessions } from "./hooks";
+import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { ChatPage } from "./components/ChatPage";
 import { HomePage } from "./components/HomePage";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
+import { SidebarProvider, useSidebarState } from "./components/SidebarToggle";
 import { LoaderCircle } from "lucide-react";
 
 /**
@@ -21,6 +22,7 @@ type View =
 
 export function App() {
 	const daemon = useDaemonState();
+	const sidebar = useSidebarState();
 	const { projects, loading, version, refresh } = useProjects(daemon);
 	const [view, setView] = useState<View>({ kind: "home" });
 	const [adding, setAdding] = useState(false);
@@ -29,6 +31,7 @@ export function App() {
 	const projectId = view.kind === "project" ? view.id : view.kind === "session" ? view.projectId : null;
 	const project = projectId ? projects.find((p) => p.id === projectId) : undefined;
 	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemon);
+	const allSessions = useAllSessions(daemon);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
 	// Leave a page once a list loaded after it opened no longer has its project
@@ -74,7 +77,7 @@ export function App() {
 	let page;
 	if (view.kind === "session" && project) {
 		page = session ? (
-			<ChatPage key={session.id} session={session} daemon={daemon} onEnded={refreshSessions} />
+			<ChatPage key={session.id} session={session} daemon={daemon} />
 		) : (
 			<Page title="Chat">
 				<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
@@ -116,22 +119,26 @@ export function App() {
 	}
 
 	return (
-		<div className="flex h-full">
-			<Sidebar
-				daemon={daemon}
-				projects={projects}
-				loading={loading}
-				selectedId={view.kind === "project" ? (project?.id ?? null) : null}
-				expandedId={project?.id ?? null}
-				sessions={sessions}
-				selectedSessionId={view.kind === "session" ? view.id : null}
-				adding={adding}
-				onHome={() => go(() => setView({ kind: "home" }))}
-				onSelect={(id) => go(() => openProject(id))}
-				onSelectSession={(id) => project && go(() => openSession(project.id, id))}
-				onAdd={addProject}
-			/>
-			<main className="flex min-w-0 flex-1 flex-col">{page}</main>
-		</div>
+		<SidebarProvider value={sidebar}>
+			<div className="flex h-full">
+				{sidebar.open ? (
+					<Sidebar
+						daemon={daemon}
+						projects={projects}
+						loading={loading}
+						selectedId={view.kind === "project" ? (project?.id ?? null) : null}
+						activeProjectId={project?.id ?? null}
+						sessions={allSessions}
+						selectedSessionId={view.kind === "session" ? view.id : null}
+						adding={adding}
+						onHome={() => go(() => setView({ kind: "home" }))}
+						onSelect={(id) => go(() => openProject(id))}
+						onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
+						onAdd={addProject}
+					/>
+				) : null}
+				<main className="flex min-w-0 flex-1 flex-col">{page}</main>
+			</div>
+		</SidebarProvider>
 	);
 }

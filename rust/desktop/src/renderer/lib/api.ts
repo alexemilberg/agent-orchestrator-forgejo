@@ -30,6 +30,7 @@ export const api = {
 	addProject: (path: string) => call<{ project: Project }>("POST", "/api/v1/projects", { path }),
 	removeProject: (id: string) => call<{ projectId: string; removedStorageDir: boolean }>("DELETE", projectPath(id)),
 
+	listAllSessions: () => call<{ sessions: SessionView[] }>("GET", "/api/v1/sessions"),
 	listSessions: (projectId: string) => call<{ sessions: SessionView[] }>("GET", `/api/v1/sessions?project=${encodeURIComponent(projectId)}`),
 	getSession: (id: string) => call<{ session: SessionView }>("GET", sessionPath(id)),
 	createSession: (projectId: string, prompt: string, settings: StartSettings = {}, harness = "claude-code") =>
