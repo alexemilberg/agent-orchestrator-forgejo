@@ -22,7 +22,16 @@ const (
 	githubReviewEnvelope = `{"endpoint":"repos/{owner}/{repo}/pulls/{number}/reviews","review":`
 	reviewPayload        = `{"event":"COMMENT","commit_id":"<head-commit-from-queue>","body":"<summary>","comments":[{"path":"<file>","line":<n>,"side":"RIGHT","body":"<finding>"}]}`
 	forgejoReviewPayload = `{"pr":"<PR URL from the queue>","review":` + reviewPayload + `}`
+	// Codex posts through the run guard with its run ID (upstream #9826);
+	// post-forgejo applies the same guard.
+	githubCodexReviewEnvelope = `{"runId":"<run-id>","endpoint":"repos/{owner}/{repo}/pulls/{number}/reviews","review":`
+	githubCodexOnlyRule       = githubReviewPostAO + " for step 1, never gh api directly"
+	forgejoCodexReviewPayload = `{"pr":"<PR URL from the queue>","review":` + reviewPayload + `,"runId":"<run-id>"}`
 )
+
+// forgejoMixedCodexNotes extend forgejoMixedNotes for Codex, whose posts go
+// through the run guard.
+const forgejoMixedCodexNotes = `For a Forgejo PR also add that task's run ID, {"pr": "<PR URL>", "review": {...}, "runId": "<run-id>"}, and pass --session with the worker session shown above, as for GitHub.`
 
 // forgejoReviewNotes tell the reviewer how a Forgejo PR differs.
 const forgejoReviewNotes = "These pull requests are on Forgejo, which gh cannot reach: do not run gh for them. " +
@@ -63,12 +72,21 @@ func forgejoReviewExamples(spec LaunchSpec, post, rules string) (string, string)
 	case forgejo == 0:
 		return post, rules
 	case forgejo < total:
+		if spec.Harness == domain.ReviewerCodex {
+			return post, rules + "\n\n" + forgejoMixedNotes + " " + forgejoMixedCodexNotes
+		}
 		return post, rules + "\n\n" + forgejoMixedNotes
 	}
 	// OpenCode 2 names the endpoint in an envelope; post-forgejo takes the PR URL.
 	rules = strings.ReplaceAll(rules, githubReviewEnvelope+reviewPayload+"}", reviewPayload)
+	rules = strings.ReplaceAll(rules, githubCodexOnlyRule, ports.ReviewPostForgejoCommand+" for step 1, never gh")
 	post = strings.NewReplacer(githubReviewPost, ports.ReviewPostForgejoCommand, githubReviewPostAO, ports.ReviewPostForgejoCommand).Replace(post)
-	post = strings.ReplaceAll(post, reviewPayload, forgejoReviewPayload)
+	if codex := githubCodexReviewEnvelope + reviewPayload + "}"; strings.Contains(post, codex) {
+		// Keeps --session: post-forgejo checks the run like post-github.
+		post = strings.ReplaceAll(post, codex, forgejoCodexReviewPayload)
+	} else {
+		post = strings.ReplaceAll(post, reviewPayload, forgejoReviewPayload)
+	}
 	rules = strings.ReplaceAll(rules, reviewPayload, forgejoReviewPayload)
 	if spec.Harness == domain.ReviewerKiro {
 		return post, rules + "\n\n" + forgejoKiroNotes

@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -42,14 +44,16 @@ var newForgejoReviewer = func() (forgejoReviewer, error) {
 	return p, nil
 }
 
-func newReviewForgejoCommands() []*cobra.Command {
-	return []*cobra.Command{newReviewPostForgejoCommand(), newReviewViewForgejoCommand()}
+func newReviewForgejoCommands(ctx *commandContext) []*cobra.Command {
+	return []*cobra.Command{newReviewPostForgejoCommand(ctx), newReviewViewForgejoCommand()}
 }
 
 // forgejoReviewRequest is post-forgejo's stdin: the PR's web URL and the same
-// review JSON the prompt gives a GitHub reviewer.
+// review JSON the prompt gives a GitHub reviewer. A Codex reviewer also sends
+// its run ID, like post-github's envelope.
 type forgejoReviewRequest struct {
 	PR     string `json:"pr"`
+	RunID  string `json:"runId"`
 	Review struct {
 		Event    string `json:"event"`
 		CommitID string `json:"commit_id"`
@@ -63,8 +67,9 @@ type forgejoReviewRequest struct {
 	} `json:"review"`
 }
 
-func newReviewPostForgejoCommand() *cobra.Command {
-	return &cobra.Command{
+func newReviewPostForgejoCommand(ctx *commandContext) *cobra.Command {
+	var session string
+	cmd := &cobra.Command{
 		Use:    "post-forgejo",
 		Short:  "Post a Forgejo pull request review from JSON on stdin",
 		Hidden: true,
@@ -76,6 +81,22 @@ func newReviewPostForgejoCommand() *cobra.Command {
 			}
 			if request.Review.Event != "COMMENT" {
 				return errors.New(`expected a Forgejo review with "event": "COMMENT"`)
+			}
+			// The same run guard as post-github (review.go): a Codex reviewer,
+			// a run ID or an explicit --session (even empty) opts in.
+			explicit := cmd.Flags().Changed("session")
+			if explicit || request.RunID != "" || os.Getenv("AO_REVIEW_HARNESS") == string(domain.ReviewerCodex) {
+				worker := strings.TrimSpace(os.Getenv("AO_REVIEW_WORKER_SESSION_ID"))
+				if explicit {
+					requested := strings.TrimSpace(session)
+					if worker != "" && requested != "" && requested != worker {
+						return errors.New("check review run before posting: --session does not match the reviewer worker")
+					}
+					worker = requested
+				}
+				if err := ctx.checkForgejoReviewPostRun(cmd.Context(), worker, request.RunID, request.PR, request.Review.CommitID); err != nil {
+					return fmt.Errorf("check review run before posting: %w", err)
+				}
 			}
 			draft := forgejo.ReviewDraft{CommitID: request.Review.CommitID, Body: request.Review.Body}
 			for _, c := range request.Review.Comments {
@@ -98,6 +119,47 @@ func newReviewPostForgejoCommand() *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().StringVar(&session, "session", "", "Worker session ID for the review run")
+	return cmd
+}
+
+// checkForgejoReviewPostRun is checkReviewPostRun (review.go) for a Forgejo
+// PR: the run must be active and its PR URL and commit must match the post.
+func (c *commandContext) checkForgejoReviewPostRun(ctx context.Context, worker, runID, prURL, commitID string) error {
+	if worker == "" || runID == "" || commitID == "" {
+		return errors.New("review worker, runId and commit_id are required")
+	}
+	var res struct {
+		Runs []reviewRun `json:"runs"`
+	}
+	if err := c.getJSON(ctx, "sessions/"+url.PathEscape(worker)+"/reviews", &res); err != nil {
+		return err
+	}
+	for _, run := range res.Runs {
+		if run.ID != runID || run.SessionID != worker {
+			continue
+		}
+		switch domain.ReviewRunStatus(run.Status) {
+		case domain.ReviewRunLaunching, domain.ReviewRunRunning:
+			if !sameForgejoPR(run.PRURL, prURL) || !strings.EqualFold(run.TargetSHA, commitID) {
+				return fmt.Errorf("review does not match the Forgejo PR and commit for run %q", runID)
+			}
+			return nil
+		}
+		break
+	}
+	return fmt.Errorf("review run %q is not active; skip this task", runID)
+}
+
+// sameForgejoPR compares two PR web URLs by host and path.
+func sameForgejoPR(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil || ua.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Host, ub.Host) &&
+		strings.EqualFold(strings.TrimSuffix(ua.Path, "/"), strings.TrimSuffix(ub.Path, "/"))
 }
 
 func newReviewViewForgejoCommand() *cobra.Command {

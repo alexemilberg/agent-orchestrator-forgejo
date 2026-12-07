@@ -45,6 +45,10 @@ func TestForgejoReviewPromptPostsWithAO(t *testing.T) {
 			} else {
 				wants = append(wants, ports.ReviewViewForgejoCommand, "mergeBase")
 			}
+			if harness == domain.ReviewerCodex {
+				// Codex posts through the run guard, so it keeps its run ID and worker.
+				wants = append(wants, forgejoCodexReviewPayload+"' | "+ports.ReviewPostForgejoCommand+" --session mer-1", ports.ReviewPostForgejoCommand+" for step 1, never gh")
+			}
 			for _, want := range wants {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("Forgejo prompt lacks %q:\n%s", want, prompt)
@@ -84,10 +88,19 @@ func TestGitHubReviewPromptIsUnchanged(t *testing.T) {
 
 func TestMixedReviewQueueKeepsGitHubAndExplainsForgejo(t *testing.T) {
 	t.Cleanup(domain.SetForgejoHostsForTest([]string{"codeberg.org"}))
-	prompt, _ := reviewTexts(forgejoSpec(domain.ReviewerCodex, githubPR, forgejoPR))
-	for _, want := range []string{"gh api --method POST", forgejoMixedNotes} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("mixed prompt lacks %q:\n%s", want, prompt)
+	for harness, wants := range map[domain.ReviewerHarness][]string{
+		domain.ReviewerClaudeCode: {"gh api --method POST", forgejoMixedNotes},
+		// Codex posts GitHub reviews with ao review post-github and its run ID.
+		domain.ReviewerCodex: {"ao review post-github --session mer-1", forgejoMixedNotes + " " + forgejoMixedCodexNotes},
+	} {
+		prompt, _ := reviewTexts(forgejoSpec(harness, githubPR, forgejoPR))
+		for _, want := range wants {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s: mixed prompt lacks %q:\n%s", harness, want, prompt)
+			}
+		}
+		if harness != domain.ReviewerCodex && strings.Contains(prompt, forgejoMixedCodexNotes) {
+			t.Errorf("%s: mixed prompt has the Codex run notes", harness)
 		}
 	}
 }

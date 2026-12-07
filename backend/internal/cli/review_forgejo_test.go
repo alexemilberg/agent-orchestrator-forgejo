@@ -157,3 +157,68 @@ func TestReviewViewForgejoPrintsTheMergeBase(t *testing.T) {
 		t.Error("view-forgejo accepted a GitHub PR")
 	}
 }
+
+// The run guard post-github gained upstream (#9826) also guards post-forgejo:
+// a stale Codex task must not post to Forgejo.
+func TestCodexReviewPostForgejoChecksRunBeforeProviderCall(t *testing.T) {
+	fake, base := listForgejo(t, "tok")
+	cfg := setReviewEnv(t)
+	t.Setenv("AO_REVIEW_HARNESS", "codex")
+	t.Setenv("AO_REVIEW_WORKER_SESSION_ID", "mer-1")
+	pr := base + "/owner/app/pulls/7"
+	active := `{"id":"retry","sessionId":"mer-1","status":"running","prUrl":"` + pr + `","targetSha":"` + forgejoReviewHead + `"}`
+	failed := `{"id":"original","sessionId":"mer-1","status":"failed","prUrl":"` + pr + `","targetSha":"` + forgejoReviewHead + `"}`
+	runs := `{"runs":[` + active + "," + failed + `]}`
+	other := "0123456789012345678901234567890123456789"
+	for _, tc := range []struct {
+		name, run, pr, commit, wantError string
+		session                          []string
+		harness                          string
+	}{
+		{"failed old run beside an active retry", "original", pr, forgejoReviewHead, "is not active; skip this task", nil, "codex"},
+		{"unknown run", "missing", pr, forgejoReviewHead, "is not active", nil, "codex"},
+		{"missing run id", "", pr, forgejoReviewHead, "runId and commit_id are required", nil, "codex"},
+		{"wrong commit", "retry", pr, other, "does not match the Forgejo PR and commit", nil, "codex"},
+		{"wrong PR", "retry", base + "/owner/app/pulls/8", forgejoReviewHead, "does not match the Forgejo PR and commit", nil, "codex"},
+		{"explicit worker conflicts with ambient", "retry", pr, forgejoReviewHead, "does not match the reviewer worker", []string{"--session", "other"}, "codex"},
+		{"run id alone opts in", "original", pr, forgejoReviewHead, "is not active; skip this task", nil, ""},
+		{"active retry", "retry", pr, forgejoReviewHead, "", nil, "codex"},
+		{"explicit worker", "retry", pr + "/", forgejoReviewHead, "", []string{"--session", "mer-1"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AO_REVIEW_HARNESS", tc.harness)
+			srv, capture := reviewServer(t, http.StatusOK, runs)
+			writeRunFileFor(t, cfg, srv)
+			before := len(fake.posts())
+			input, err := json.Marshal(map[string]any{
+				"pr":     tc.pr,
+				"runId":  tc.run,
+				"review": map[string]string{"event": "COMMENT", "commit_id": tc.commit, "body": "summary"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := aliveDeps()
+			deps.In = strings.NewReader(string(input))
+			out, _, err := executeCLI(t, deps, append([]string{"review", "post-forgejo"}, tc.session...)...)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("got %q, %v; want %q", out, err, tc.wantError)
+				}
+				if got := len(fake.posts()); got != before {
+					t.Fatalf("blocked run reached Forgejo: %d posts", got-before)
+				}
+				return
+			}
+			if err != nil || out != "55\n" {
+				t.Fatalf("post = %q, %v; want review id 55", out, err)
+			}
+			if capture.method != http.MethodGet || capture.path != "/api/v1/sessions/mer-1/reviews" {
+				t.Fatalf("run lookup = %s %s", capture.method, capture.path)
+			}
+			if got := len(fake.posts()); got != before+1 {
+				t.Fatalf("expected one Forgejo post, got %d", got-before)
+			}
+		})
+	}
+}
