@@ -83,7 +83,7 @@ function previewBridge(): AorsBridge {
 					return reply(400, {
 						error: "bad_request",
 						code: "PROJECT_UNBORN",
-						message: "Orchestrator needs a Git repository with an initial commit before it can create agent workspaces.",
+						message: "orc needs a Git repository with an initial commit before it can create agent workspaces.",
 						details: { path, suggestedFix: 'Run `git commit --allow-empty -m "initial commit"` in this folder, then try again.' },
 					});
 				}

@@ -14,6 +14,7 @@ declare const MAIN_WINDOW_VITE_NAME: string;
 // under ~/.ao, never the OS default app-data folder (see CLAUDE.md). Must run
 // before the app is ready. Development gets its own profile so it can run
 // beside a packaged build.
+app.setName("orc");
 app.setPath("userData", resolveUserDataDir(process.env, os.homedir(), app.isPackaged));
 
 if (!app.requestSingleInstanceLock()) {
@@ -108,7 +109,7 @@ function createWindow(): void {
 		height: 720,
 		minWidth: 720,
 		minHeight: 480,
-		title: "Orchestrator (Rust preview)",
+		title: "orc",
 		backgroundColor: "#1c1c1b",
 		show: false,
 		webPreferences: {
