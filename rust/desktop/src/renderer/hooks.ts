@@ -179,6 +179,27 @@ export function useSessions(projectId: string | null, daemon: DaemonState): { se
 	return { sessions, loaded, refresh };
 }
 
+/** Every project's chats, newest first, kept current by session events (for the sidebar). */
+export function useAllSessions(daemon: DaemonState): SessionView[] {
+	const [sessions, setSessions] = useState<SessionView[]>([]);
+	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
+
+	const refresh = useCoalescedLoader(async () => {
+		const res = await api.listAllSessions();
+		if (res.ok) setSessions(res.data.sessions);
+	}, 250);
+
+	useEffect(() => {
+		if (daemonKey) refresh();
+	}, [daemonKey, refresh]);
+
+	useDaemonEvents((event) => {
+		if (event.type.startsWith("session_") || event.type.startsWith("project_")) refresh();
+	});
+
+	return sessions;
+}
+
 /** A chat's conversation, refreshed on its session's events. */
 export function useConversation(sessionId: string, daemon: DaemonState): { conversation: ConversationSnapshot | null; error: string | null; refresh: () => void } {
 	const [conversation, setConversation] = useState<ConversationSnapshot | null>(null);

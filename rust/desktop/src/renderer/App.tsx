@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getBridge } from "./bridge";
-import { useDaemonState, useProjects, useSessions } from "./hooks";
+import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { ChatPage } from "./components/ChatPage";
 import { HomePage } from "./components/HomePage";
@@ -31,6 +31,7 @@ export function App() {
 	const projectId = view.kind === "project" ? view.id : view.kind === "session" ? view.projectId : null;
 	const project = projectId ? projects.find((p) => p.id === projectId) : undefined;
 	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemon);
+	const allSessions = useAllSessions(daemon);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
 	// Leave a page once a list loaded after it opened no longer has its project
@@ -126,13 +127,13 @@ export function App() {
 						projects={projects}
 						loading={loading}
 						selectedId={view.kind === "project" ? (project?.id ?? null) : null}
-						expandedId={project?.id ?? null}
-						sessions={sessions}
+						activeProjectId={project?.id ?? null}
+						sessions={allSessions}
 						selectedSessionId={view.kind === "session" ? view.id : null}
 						adding={adding}
 						onHome={() => go(() => setView({ kind: "home" }))}
 						onSelect={(id) => go(() => openProject(id))}
-						onSelectSession={(id) => project && go(() => openSession(project.id, id))}
+						onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
 						onAdd={addProject}
 					/>
 				) : null}

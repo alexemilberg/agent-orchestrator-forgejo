@@ -1,4 +1,5 @@
-import { Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronRight, Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
@@ -11,7 +12,7 @@ export function Sidebar({
 	projects,
 	loading,
 	selectedId,
-	expandedId,
+	activeProjectId,
 	sessions,
 	selectedSessionId,
 	adding,
@@ -24,17 +25,27 @@ export function Sidebar({
 	projects: ProjectSummary[];
 	loading: boolean;
 	selectedId: string | null;
-	/** The project whose chats are listed under it. */
-	expandedId: string | null;
+	/** The project of the page on screen (its own page or one of its chats); it opens when it changes. */
+	activeProjectId: string | null;
+	/** Every project's chats, newest first. */
 	sessions: SessionView[];
 	selectedSessionId: string | null;
 	adding: boolean;
 	onHome: () => void;
 	onSelect: (id: string) => void;
-	onSelectSession: (id: string) => void;
+	onSelectSession: (projectId: string, id: string) => void;
 	onAdd: () => void;
 }) {
 	const ready = daemon.phase === "ready";
+	const { expanded, toggle, expand } = useExpandedProjects();
+	useEffect(() => {
+		if (activeProjectId) expand(activeProjectId);
+	}, [activeProjectId, expand]);
+	const sessionsByProject = useMemo(() => {
+		const byProject = new Map<string, SessionView[]>();
+		for (const s of sessions) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
+		return byProject;
+	}, [sessions]);
 	return (
 		<aside className="flex w-[240px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
 			<div className="flex h-9 shrink-0 items-center pr-1.5">
@@ -64,48 +75,83 @@ export function Sidebar({
 					<ul className="m-0 flex list-none flex-col p-0">
 						{projects.map((project) => {
 							const selected = project.id === selectedId;
+							const open = expanded.has(project.id);
+							const chats = sessionsByProject.get(project.id) ?? [];
 							const Icon = project.folderMissing ? FolderX : Folder;
 							return (
 								<li key={project.id}>
-									<button
-										type="button"
-										aria-current={selected ? "page" : undefined}
-										title={project.folderMissing ? `${project.path} (folder missing)` : project.path}
-										onClick={() => onSelect(project.id)}
+									<div
 										className={cn(
-											"flex h-8 w-full items-center gap-2 rounded-md px-1.5 text-left text-control text-muted-foreground outline-none",
-											"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+											"group/project flex h-8 items-center rounded-md text-control text-muted-foreground",
+											"hover:bg-interactive-hover hover:text-foreground",
 											selected && "bg-interactive-active text-foreground hover:bg-interactive-active",
 										)}
 									>
-										<Icon aria-hidden size={14} className={cn("shrink-0", project.folderMissing && "text-passive")} />
-										<span className="truncate">{project.name}</span>
-										{project.folderMissing ? <span className="sr-only">(folder missing)</span> : null}
-									</button>
-									{project.id === expandedId && sessions.length > 0 ? (
-										<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
-											{sessions.map((s) => {
-												const current = s.id === selectedSessionId;
-												return (
-													<li key={s.id}>
-														<button
-															type="button"
-															aria-current={current ? "page" : undefined}
-															title={`${sessionTitle(s)} (${s.displayStatus})`}
-															onClick={() => onSelectSession(s.id)}
-															className={cn(
-																"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-6 text-left text-label text-muted-foreground outline-none",
-																"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-																current && "bg-interactive-active text-foreground hover:bg-interactive-active",
-															)}
-														>
-															<SessionGlyph session={s} />
-															<span className="truncate">{sessionTitle(s)}</span>
-														</button>
-													</li>
-												);
-											})}
-										</ul>
+										{/* The folder turns into a chevron under the pointer; it shows or hides the project's chats. */}
+										<button
+											type="button"
+											aria-expanded={open}
+											aria-label={`${open ? "Hide" : "Show"} chats in ${project.name}`}
+											title={open ? "Hide chats" : "Show chats"}
+											onClick={() => toggle(project.id)}
+											className="grid size-7 shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										>
+											<Icon
+												aria-hidden
+												size={14}
+												className={cn("col-start-1 row-start-1 group-hover/project:opacity-0 group-has-[:focus-visible]/project:opacity-0", project.folderMissing && "text-passive")}
+											/>
+											<ChevronRight
+												aria-hidden
+												size={14}
+												className={cn(
+													"col-start-1 row-start-1 text-muted-foreground opacity-0 transition-[rotate] duration-150 ease-out group-hover/project:opacity-100 group-has-[:focus-visible]/project:opacity-100 motion-reduce:transition-none",
+													open && "rotate-90",
+												)}
+											/>
+										</button>
+										<button
+											type="button"
+											aria-current={selected ? "page" : undefined}
+											title={project.folderMissing ? `${project.path} (folder missing)` : project.path}
+											onClick={() => {
+												expand(project.id);
+												onSelect(project.id);
+											}}
+											className="flex h-full min-w-0 flex-1 items-center rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										>
+											<span className="truncate">{project.name}</span>
+											{project.folderMissing ? <span className="sr-only">(folder missing)</span> : null}
+										</button>
+									</div>
+									{open ? (
+										chats.length > 0 ? (
+											<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
+												{chats.map((s) => {
+													const current = s.id === selectedSessionId;
+													return (
+														<li key={s.id}>
+															<button
+																type="button"
+																aria-current={current ? "page" : undefined}
+																title={`${sessionTitle(s)} (${s.displayStatus})`}
+																onClick={() => onSelectSession(project.id, s.id)}
+																className={cn(
+																	"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
+																	"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+																	current && "bg-interactive-active text-foreground hover:bg-interactive-active",
+																)}
+															>
+																<SessionGlyph session={s} />
+																<span className="truncate">{sessionTitle(s)}</span>
+															</button>
+														</li>
+													);
+												})}
+											</ul>
+										) : (
+											<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">No chats yet</p>
+										)
 									) : null}
 								</li>
 							);
@@ -120,4 +166,41 @@ export function Sidebar({
 			</div>
 		</aside>
 	);
+}
+
+const EXPANDED_KEY = "aors.sidebar.expanded-projects";
+
+/** Which projects show their chats, as their ids, kept across restarts. */
+function useExpandedProjects(): { expanded: Set<string>; toggle: (id: string) => void; expand: (id: string) => void } {
+	const [expanded, setExpanded] = useState<Set<string>>(() => {
+		try {
+			const stored: unknown = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]");
+			return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
+		} catch {
+			return new Set();
+		}
+	});
+	const update = useCallback((change: (ids: Set<string>) => Set<string>) => {
+		setExpanded((current) => {
+			const next = change(current);
+			if (next === current) return current;
+			try {
+				localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next]));
+			} catch {
+				// Storage can be unavailable; the choice then lasts until the page reloads.
+			}
+			return next;
+		});
+	}, []);
+	const toggle = useCallback(
+		(id: string) =>
+			update((ids) => {
+				const next = new Set(ids);
+				if (!next.delete(id)) next.add(id);
+				return next;
+			}),
+		[update],
+	);
+	const expand = useCallback((id: string) => update((ids) => (ids.has(id) ? ids : new Set(ids).add(id))), [update]);
+	return { expanded, toggle, expand };
 }
