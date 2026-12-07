@@ -71,6 +71,9 @@ from settings, so these lines differ from upstream, each marked `# forgejo:`
 
 - `frontend.yml`: `mac-update-helper` and `mac-dmg-layout` are `if: false && ...`.
 - `cli-e2e.yml`: the `native` matrix drops `macos-latest`.
+- `ci.yml`: `paths-ignore` for `rust/**` and `.github/workflows/rust.yml` on
+  both triggers, so a change only to the Rust port does not start `CI` (see
+  "Rust port" below).
 
 `build-artifacts.yml` (upstream's manual release build) still lists macOS
 targets and needs upstream's WorkOS variable; do not dispatch it on the fork.
@@ -155,6 +158,48 @@ downloads the desktop app from upstream (`backend/internal/cli/start.go`
 `releaseRepo`), and the self-hosted host updater fetches upstream's install
 script (`backend/internal/hostupdate/hostupdate.go`). Install fork builds from
 this repository's Releases instead.
+
+## Rust port (experimental)
+
+`rust/` holds a fork-only, phase-by-phase port of the daemon to Rust and a
+slim Electron app for it (`rust/desktop`). See [`rust/README.md`](rust/README.md)
+for the phases, how to run it and where it keeps state (`~/.ao/rust`, apart
+from the Go daemon's). Apart from the `paths-ignore` lines in `ci.yml` it
+touches no upstream file, so it does not conflict with upstream syncs.
+
+Its CI is the fork-only `.github/workflows/rust.yml`, which runs only when
+`rust/` (or the shared `frontend/src/styles/tokens.css`) changes; it is not
+part of `ci-ok`. A pull request or push that changes only `rust/**` and
+`rust.yml` does not start `CI` at all (`paths-ignore`), so it waits on no
+Go or Electron lanes. Because `fork-release.yml` runs after `CI` on `main`, a
+Rust-only merge also releases nothing. A change that also touches anything
+else runs `CI` (and, on `main`, the release) as usual. Keep Rust PRs inside
+`rust/` to stay on the fast path; their docs belong in `rust/README.md`.
+
+- "Anything else" includes docs: a merge that also edits `FORK.md` or
+  `AGENTS.md` runs the full `CI` on `main` (a workflow or docs change picks
+  every lane) and then a fork release. Cancel that release run if it is not
+  wanted.
+- Retargeting a Rust-only PR to `main` (for instance to merge a stack at
+  once) makes `CI retarget` (upstream's `ci-retarget.yml`) fail at
+  `test -n "$id"`: it re-runs the PR's last `CI` run, and a Rust-only PR has
+  none. The failure is harmless; nothing else depends on it.
+
+## Working on Windows
+
+For agents and people working on the fork from a Windows machine:
+
+- Node from fnm is not on Git Bash's `PATH`. Run `node`, `npm` and `npx`
+  from PowerShell after
+  `fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression`.
+- PowerShell's default execution policy blocks `npm.ps1` and `npx.ps1`: call
+  `npm.cmd` and `npx.cmd`, or run
+  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+- Python may not be installed; write helper scripts in Node instead (Node 24
+  and newer include `node:sqlite`).
+- Go tooling often rewrites `go.work.sum` as a side effect. Leave it out of
+  commits unless the change to it is the point.
+- Run Go tests from Git Bash (see the baseline below).
 
 ## Windows test baseline
 

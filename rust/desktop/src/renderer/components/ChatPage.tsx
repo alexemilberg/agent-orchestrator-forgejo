@@ -1,0 +1,529 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+	ArrowUp,
+	Ban,
+	Brain,
+	Check,
+	Circle,
+	CircleAlert,
+	CircleCheck,
+	CircleDot,
+	FilePen,
+	Info,
+	ListChecks,
+	LoaderCircle,
+	ShieldCheck,
+	ShieldX,
+	Square,
+	SquareTerminal,
+	Wrench,
+	X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
+import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
+import { useConversation, useModels } from "../hooks";
+import { buildTimeline, type TimelineItem } from "../lib/timeline";
+import { getBridge } from "../bridge";
+import { api } from "../lib/api";
+import { worktreeOutcome } from "../lib/workspace";
+import { ChatMarkdown } from "./ChatMarkdown";
+import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
+import { ContextMeter } from "./ContextMeter";
+import { SessionGlyph, sessionTitle } from "./SessionStatus";
+
+type Item = TimelineItem;
+
+export function ChatPage({ session, daemon, onEnded }: { session: SessionView; daemon: DaemonState; onEnded: () => void }) {
+	const { conversation, error } = useConversation(session.id, daemon);
+	const items = useMemo(() => buildTimeline(conversation), [conversation]);
+	const controller = conversation?.controller ?? "connecting";
+	const busy = controller === "busy";
+	const running = conversation?.turns.some((t) => t.state === "running") ?? false;
+	const waitingOnApproval = conversation?.activities.some((a) => a.activityKind === "approval" && a.status === "pending") ?? false;
+
+	// Follow new content only while the reader is already at the bottom.
+	const scroller = useRef<HTMLDivElement>(null);
+	const atBottom = useRef(true);
+	useLayoutEffect(() => {
+		const el = scroller.current;
+		if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+	}, [conversation]);
+
+	// Only an ended chat refuses messages. Without a running agent (after a
+	// restart or a crash) a message starts it again and resumes the chat.
+	const disabledReason = session.isTerminated ? "This chat has ended." : null;
+	const asleep = controller === "hibernated" || controller === "stopped";
+	const hasHistory = (conversation?.messages.length ?? 0) > 1;
+	const placeholder = asleep
+		? "Send a message to resume this chat"
+		: busy
+			? "Send another message (it waits for this turn)"
+			: "Message Claude Code";
+
+	return (
+		<>
+			<header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2 pl-4">
+				<div className="flex min-w-0 flex-1 items-center gap-2">
+					<SessionGlyph session={session} />
+					<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
+					{session.branch ? (
+						<span className="min-w-0 max-w-[45%] shrink-0 truncate font-mono text-caption text-muted-foreground" title={session.branch}>
+							{session.branch}
+						</span>
+					) : null}
+					<span className="shrink-0 text-caption text-muted-foreground">{session.displayStatus}</span>
+				</div>
+				{!session.isTerminated ? <EndChatButton sessionId={session.id} onEnded={onEnded} /> : null}
+			</header>
+			<WorktreeNote session={session} />
+
+			<div
+				ref={scroller}
+				onScroll={(e) => {
+					const el = e.currentTarget;
+					atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+				}}
+				className="min-h-0 flex-1 overflow-y-auto"
+			>
+				<div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-6 py-6">
+					{session.provisionError ? (
+						<Banner tone="error" title="The agent did not start.">
+							<pre className="m-0 max-h-48 overflow-auto font-mono text-caption whitespace-pre-wrap text-muted-foreground">{session.provisionError}</pre>
+						</Banner>
+					) : null}
+					{error ? <Banner tone="error" title={error} /> : null}
+					{items.map((item) => (
+						<TimelineItem key={item.key} item={item} sessionId={session.id} />
+					))}
+					{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
+					{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
+				</div>
+			</div>
+
+			<Composer
+				sessionId={session.id}
+				busy={busy}
+				disabledReason={disabledReason}
+				placeholder={placeholder}
+				conversation={conversation}
+				online={daemon.phase === "ready"}
+			/>
+		</>
+	);
+}
+
+function WorktreeNote({ session }: { session: SessionView }) {
+	const outcome = worktreeOutcome(session);
+	const [error, setError] = useState<string | null>(null);
+	if (!outcome) return null;
+	const open = async () => {
+		if (!outcome.folder) return;
+		setError(null);
+		const res = await getBridge().openPath(outcome.folder);
+		if (!res.ok) setError(res.message ?? "Could not open the folder.");
+	};
+	return (
+		<div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-4">
+			<Banner tone="info" title={outcome.message}>
+				{outcome.folder ? (
+					<div className="flex flex-col items-start gap-1.5 pl-6">
+						<Button variant="secondary" size="sm" onClick={() => void open()}>
+							Open folder
+						</Button>
+						{error ? (
+							<p role="alert" className="m-0 text-label text-destructive">
+								{error}
+							</p>
+						) : null}
+					</div>
+				) : null}
+			</Banner>
+		</div>
+	);
+}
+
+function WorkingRow({ label }: { label: string }) {
+	return (
+		<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
+			<LoaderCircle aria-hidden size={14} className="animate-spin text-status-working motion-reduce:animate-none" />
+			{label}
+		</div>
+	);
+}
+
+function Banner({ tone, title, children }: { tone: "error" | "info"; title: string; children?: ReactNode }) {
+	return (
+		<div role={tone === "error" ? "alert" : "status"} className="flex flex-col gap-1.5 rounded-md bg-card px-3 py-2.5">
+			<div className="flex items-start gap-2 text-body">
+				<CircleAlert aria-hidden size={16} className={cn("mt-0.5 shrink-0", tone === "error" ? "text-destructive" : "text-muted-foreground")} />
+				<span>{title}</span>
+			</div>
+			{children}
+		</div>
+	);
+}
+
+function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
+	switch (item.kind) {
+		case "message":
+			return item.message.role === "user" ? (
+				<div className="max-w-[85%] self-end rounded-lg bg-card px-3 py-2 text-body whitespace-pre-wrap">{item.message.text}</div>
+			) : (
+				<ChatMarkdown text={item.message.text} streaming={item.message.streaming} />
+			);
+		case "turn-end":
+			return <TurnEnd turn={item.turn} />;
+		case "activity":
+			return <ActivityItem activity={item.activity} sessionId={sessionId} />;
+	}
+}
+
+function TurnEnd({ turn }: { turn: ConversationTurn }) {
+	if (turn.state === "failed") {
+		return (
+			<div role="alert" className="flex items-start gap-2 text-label text-destructive">
+				<CircleAlert aria-hidden size={14} className="mt-0.5 shrink-0" />
+				<span className="whitespace-pre-wrap">{turn.errorMessage || "This turn failed."}</span>
+			</div>
+		);
+	}
+	return (
+		<div className="flex items-center gap-2 text-label text-muted-foreground">
+			<Square aria-hidden size={12} className="shrink-0" />
+			{turn.failureCode === "DAEMON_RESTARTED" ? "Stopped when the daemon restarted" : turn.state === "interrupted" ? "Stopped" : "Cancelled"}
+		</div>
+	);
+}
+
+const ACTIVITY_ICONS: Record<string, typeof Wrench> = {
+	command: SquareTerminal,
+	file_change: FilePen,
+	reasoning: Brain,
+	plan: ListChecks,
+	mcp_tool: Wrench,
+};
+
+function ActivityStatus({ status }: { status: string }) {
+	switch (status) {
+		case "running":
+		case "pending":
+			return <LoaderCircle role="img" aria-label="Running" size={12} className="shrink-0 animate-spin text-status-working motion-reduce:animate-none" />;
+		case "completed":
+		case "resolved":
+			return <Check role="img" aria-label="Done" size={12} className="shrink-0 text-passive" />;
+		case "failed":
+			return <X role="img" aria-label="Failed" size={12} className="shrink-0 text-destructive" />;
+		default:
+			return <Ban role="img" aria-label="Cancelled" size={12} className="shrink-0 text-passive" />;
+	}
+}
+
+function ActivityItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
+	if (activity.activityKind === "approval") return <ApprovalItem activity={activity} sessionId={sessionId} />;
+	if (activity.activityKind === "system") {
+		return (
+			<div role="note" className="flex items-start gap-2 text-label text-muted-foreground">
+				<Info aria-hidden size={14} className="mt-0.5 shrink-0" />
+				<span>{activity.summary}</span>
+			</div>
+		);
+	}
+	if (activity.activityKind === "plan") return <PlanItem activity={activity} />;
+
+	const Icon = ACTIVITY_ICONS[activity.activityKind] ?? Wrench;
+	const body = typeof activity.detail?.text === "string" ? activity.detail.text.slice(0, 4000) : "";
+	const row = (
+		<>
+			<Icon aria-hidden size={14} className="shrink-0" />
+			<span className="min-w-0 flex-1 truncate">{activity.summary}</span>
+			<ActivityStatus status={activity.status} />
+		</>
+	);
+	if (!body) {
+		return <div className="flex items-center gap-2 text-label text-muted-foreground">{row}</div>;
+	}
+	return (
+		<details className="group text-label text-muted-foreground">
+			<summary className="flex cursor-pointer list-none items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">{row}</summary>
+			<pre
+				className={cn(
+					"mt-1.5 mb-0 ml-5.5 max-h-60 overflow-auto rounded-md bg-card p-2.5 text-caption whitespace-pre-wrap",
+					activity.activityKind === "reasoning" ? "font-sans" : "font-mono",
+				)}
+			>
+				{body}
+			</pre>
+		</details>
+	);
+}
+
+function PlanItem({ activity }: { activity: ConversationActivity }) {
+	const entries = activity.detail?.entries ?? [];
+	return (
+		<div className="flex flex-col gap-1.5 text-label">
+			<div className="flex items-center gap-2 text-muted-foreground">
+				<ListChecks aria-hidden size={14} className="shrink-0" />
+				Plan
+			</div>
+			<ul className="m-0 ml-5.5 flex list-none flex-col gap-1 p-0">
+				{entries.map((entry, i) => {
+					const Mark = entry.status === "completed" ? CircleCheck : entry.status === "in_progress" ? CircleDot : Circle;
+					return (
+						<li key={i} className={cn("flex items-start gap-2", entry.status === "completed" && "text-muted-foreground")}>
+							<Mark aria-label={entry.status.replace("_", " ")} size={12} className={cn("mt-0.5 shrink-0", entry.status === "in_progress" && "text-status-working")} />
+							<span>{entry.content}</span>
+						</li>
+					);
+				})}
+			</ul>
+		</div>
+	);
+}
+
+function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
+	const [deciding, setDeciding] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const options = activity.detail?.options ?? [];
+
+	if (activity.status !== "pending") {
+		const chosen = options.find((o) => o.id === activity.detail?.decision);
+		const allowed = chosen?.kind.startsWith("allow");
+		const Icon = allowed ? ShieldCheck : ShieldX;
+		const verb = activity.status === "resolved" ? (chosen?.name ?? "Decided") : "No decision (the turn ended)";
+		return (
+			<div className="flex items-center gap-2 text-label text-muted-foreground">
+				<Icon aria-hidden size={14} className="shrink-0" />
+				<span className="min-w-0 flex-1 truncate">
+					{verb}: {activity.summary}
+				</span>
+			</div>
+		);
+	}
+
+	const decide = async (optionId: string) => {
+		if (!activity.requestId) return;
+		setDeciding(optionId);
+		setError(null);
+		const res = await api.resolveApproval(sessionId, activity.requestId, optionId);
+		if (!res.ok) {
+			setError(res.error.message);
+			setDeciding(null);
+		}
+	};
+
+	return (
+		<div role="group" aria-label="Permission request" className="flex flex-col gap-2.5 rounded-lg bg-card p-3">
+			<div className="flex items-start gap-2 text-body">
+				<span aria-hidden className="w-3.5 shrink-0 text-center font-semibold text-status-in-review">
+					?
+				</span>
+				<span>
+					Claude Code asks to: <span className="font-medium">{activity.summary}</span>
+				</span>
+			</div>
+			<div className="flex flex-wrap gap-2 pl-5.5">
+				{options.map((option, i) => (
+					<Button
+						key={option.id}
+						size="sm"
+						variant={i === 0 && option.kind.startsWith("allow") ? "primary" : "secondary"}
+						disabled={deciding !== null}
+						onClick={() => void decide(option.id)}
+					>
+						{deciding === option.id ? "…" : option.name}
+					</Button>
+				))}
+			</div>
+			{error ? (
+				<p role="alert" className="m-0 pl-5.5 text-label text-destructive">
+					{error}
+				</p>
+			) : null}
+		</div>
+	);
+}
+
+function Composer({
+	sessionId,
+	busy,
+	disabledReason,
+	placeholder,
+	conversation,
+	online,
+}: {
+	sessionId: string;
+	busy: boolean;
+	disabledReason: string | null;
+	placeholder: string;
+	conversation: ConversationSnapshot | null;
+	online: boolean;
+}) {
+	const [text, setText] = useState("");
+	const [sending, setSending] = useState(false);
+	const [stopping, setStopping] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const area = useRef<HTMLTextAreaElement>(null);
+
+	// The settings as the daemon reports them; a pick shows at once, until the
+	// next snapshot (or a failure) replaces it.
+	const reported = conversation?.settings ?? {};
+	const [pending, setPending] = useState<TurnSettings | null>(null);
+	const settings = pending ?? reported;
+	const reportedKey = JSON.stringify(reported);
+	useEffect(() => setPending(null), [reportedKey]);
+	const catalog = useModels(sessionId, `${conversation?.controller ?? ""}|${reportedKey}`, online);
+	const changeSettings = async (change: TurnSettings) => {
+		setPending({ ...settings, ...change });
+		setError(null);
+		const res = await api.setSessionSettings(sessionId, change);
+		if (!res.ok) {
+			setPending(null);
+			setError(res.error.message);
+		}
+	};
+
+	useLayoutEffect(() => {
+		const el = area.current;
+		if (!el) return;
+		el.style.height = "auto";
+		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+	}, [text]);
+
+	const send = async () => {
+		const message = text.trim();
+		if (!message || sending || disabledReason) return;
+		setSending(true);
+		setError(null);
+		const res = await api.sendMessage(sessionId, message, crypto.randomUUID());
+		setSending(false);
+		if (res.ok) setText("");
+		else setError(res.error.message);
+	};
+
+	const stop = async () => {
+		setStopping(true);
+		const res = await api.interrupt(sessionId);
+		setStopping(false);
+		if (!res.ok && res.error.code !== "CHAT_NO_ACTIVE_TURN") setError(res.error.message);
+	};
+
+	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+			e.preventDefault();
+			void send();
+		}
+	};
+
+	return (
+		<div className="shrink-0 border-t border-border px-6 py-3">
+			<div className="mx-auto flex w-full max-w-[720px] flex-col gap-1.5">
+				<div className="flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+					<textarea
+						ref={area}
+						rows={1}
+						value={text}
+						disabled={disabledReason !== null}
+						onChange={(e) => setText(e.target.value)}
+						onKeyDown={onKeyDown}
+						aria-label="Message"
+						placeholder={disabledReason ?? placeholder}
+						className="max-h-[200px] min-h-8 resize-none bg-transparent px-1.5 py-1.5 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
+					/>
+					<div className="flex h-7 items-center justify-between gap-2">
+						{disabledReason === null ? (
+							<AgentModelPicker catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+						) : (
+							<span />
+						)}
+						<div className="flex shrink-0 items-center gap-1">
+							{disabledReason === null ? (
+								<>
+									<PermissionPicker catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+									<PlanPill settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+								</>
+							) : null}
+							<ContextMeter usage={conversation?.usage} />
+							{busy ? (
+								<Button variant="secondary" size="icon-sm" aria-label="Stop" title="Stop" onClick={() => void stop()} disabled={stopping}>
+									<Square className="size-3" />
+								</Button>
+							) : null}
+							<Button
+								size="icon-sm"
+								aria-label="Send"
+								title="Send (Enter)"
+								onClick={() => void send()}
+								disabled={!text.trim() || sending || disabledReason !== null}
+							>
+								{sending ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <ArrowUp />}
+							</Button>
+						</div>
+					</div>
+				</div>
+				{error ? (
+					<p role="alert" className="m-0 text-label text-destructive">
+						{error}
+					</p>
+				) : null}
+			</div>
+		</div>
+	);
+}
+
+function EndChatButton({ sessionId, onEnded }: { sessionId: string; onEnded: () => void }) {
+	const [open, setOpen] = useState(false);
+	const [ending, setEnding] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	const end = async () => {
+		setEnding(true);
+		setError(null);
+		const res = await api.endSession(sessionId);
+		setEnding(false);
+		if (res.ok) {
+			setOpen(false);
+			onEnded();
+		} else {
+			setError(res.error.message);
+		}
+	};
+
+	return (
+		<Dialog
+			open={open}
+			onOpenChange={(next) => {
+				setOpen(next);
+				if (!next) setError(null);
+			}}
+		>
+			<Button variant="destructive-ghost" size="sm" onClick={() => setOpen(true)}>
+				End chat
+			</Button>
+			<DialogContent className="max-w-md" showCloseButton={false}>
+				<DialogHeader>
+					<DialogTitle className="text-subtitle">End this chat?</DialogTitle>
+					<DialogDescription className="text-body">
+						The agent stops, along with anything it is doing. The conversation stays here, but you cannot send to it again.
+					</DialogDescription>
+				</DialogHeader>
+				{error ? (
+					<p role="alert" className="m-0 text-label text-destructive">
+						{error}
+					</p>
+				) : null}
+				<DialogFooter className="flex-row justify-end">
+					<DialogClose asChild>
+						<Button variant="secondary" size="sm" disabled={ending}>
+							Cancel
+						</Button>
+					</DialogClose>
+					<Button variant="destructive" size="sm" onClick={() => void end()} disabled={ending}>
+						{ending ? "Ending…" : "End chat"}
+					</Button>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
+	);
+}

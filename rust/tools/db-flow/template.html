@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Rust daemon's database, write by write</title>
+<style>
+	:root {
+		--bg: #ffffff; --panel: #f6f7f9; --panel-2: #eceef2; --text: #1d2430; --muted: #5b6575; --faint: #8a93a3; --line: #d9dde5;
+		--blue: #2f6da4; --blue-bg: #e6f0fa; --green: #2e6b3e; --green-bg: #dff1e5; --amber: #87660f; --amber-bg: #fbf0cf;
+		--red: #a13c37; --red-bg: #fbe5e3; --violet: #6b4c9a; --violet-bg: #efe8fa; --mono: "Cascadia Code", "SF Mono", Consolas, monospace;
+	}
+	@media (prefers-color-scheme: dark) {
+		:root {
+			--bg: #17191d; --panel: #1f2227; --panel-2: #282c33; --text: #e6e8ec; --muted: #9aa3b2; --faint: #6c7584; --line: #343941;
+			--blue: #66a4de; --blue-bg: #1c2a38; --green: #6fcf8f; --green-bg: #183021; --amber: #e5c34b; --amber-bg: #342b12;
+			--red: #f08a85; --red-bg: #3a2120; --violet: #c3a6ee; --violet-bg: #2a2238;
+		}
+	}
+	* { box-sizing: border-box; }
+	body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+	.layout { display: grid; grid-template-columns: 290px 1fr; min-height: 100vh; }
+	aside { border-right: 1px solid var(--line); padding: 20px 14px; position: sticky; top: 0; height: 100vh; overflow-y: auto; background: var(--panel); }
+	aside h1 { font-size: 16px; margin: 0 0 4px; }
+	aside .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 16px; }
+	.chapter { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--text); font: inherit; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+	.chapter:hover { background: var(--panel-2); }
+	.chapter.on { background: var(--blue-bg); color: var(--blue); }
+	.chapter .n { display: inline-block; width: 20px; color: var(--faint); font-variant-numeric: tabular-nums; }
+	.chapter.on .n { color: var(--blue); }
+	.chapter .dots { display: block; padding-left: 20px; margin-top: 3px; line-height: 0; }
+	.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--line); margin: 0 3px 0 0; }
+	.dot.on { background: var(--blue); }
+	main { padding: 24px 32px 80px; min-width: 0; }
+	.top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: sticky; top: 0; background: var(--bg); padding: 10px 0 12px; z-index: 2; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+	.top button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+	.top button:hover:not(:disabled) { background: var(--panel-2); }
+	.top button:disabled { opacity: 0.4; cursor: default; }
+	.top input[type=range] { flex: 1; min-width: 160px; accent-color: var(--blue); }
+	.top .pos { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; min-width: 110px; text-align: right; }
+	h2 { font-size: 22px; margin: 0 0 6px; }
+	.desc { max-width: 820px; margin: 0 0 12px; }
+	.desc p { margin: 6px 0; }
+	.calls { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 14px; }
+	.call { font-family: var(--mono); font-size: 12.5px; background: var(--panel); border-radius: 8px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; }
+	.call .m { color: var(--violet); font-weight: 700; } .call .st { color: var(--green); } .call .bd { color: var(--muted); }
+	.code { color: var(--muted); font-size: 13px; } .code code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+	.frames { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 8px; }
+	.fchip { border: 1px solid var(--line); background: var(--bg); color: var(--muted); font: 12.5px var(--mono); border-radius: 14px; padding: 3px 10px; cursor: pointer; }
+	.fchip.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+	.changes { background: var(--panel); border-radius: 10px; padding: 10px 14px; margin: 8px 0 18px; }
+	.changes h3 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; text-transform: none; }
+	.changes ul { margin: 0; padding-left: 18px; }
+	.changes li { margin: 2px 0; }
+	.changes .none { color: var(--muted); }
+	.grid { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; gap: 18px; align-items: start; }
+	@media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } .layout { grid-template-columns: 1fr; } aside { position: static; height: auto; } }
+	.card { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 16px; }
+	.card > header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+	.card > header b { font-family: var(--mono); font-size: 13px; }
+	.card > header span { color: var(--muted); font-size: 12px; }
+	.card.dim { opacity: 0.55; }
+	.kv { display: grid; grid-template-columns: 150px 1fr; font-size: 12.5px; }
+	.kv div { padding: 3px 10px; border-bottom: 1px solid var(--line); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.kv .k { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+	.kv .v { font-family: var(--mono); font-size: 12px; }
+	.empty { padding: 14px; color: var(--faint); font-style: italic; font-size: 13px; }
+	table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+	th { text-align: left; font-weight: 600; color: var(--muted); font-size: 11.5px; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+	td { padding: 4px 8px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	tbody tr { cursor: pointer; }
+	tbody tr:hover td { background: var(--panel); }
+	.table-wrap { overflow-x: auto; }
+	tr.new td { background: var(--green-bg) !important; }
+	td.chg, .kv .chg { background: var(--amber-bg); }
+	td.chg .was, .kv .chg .was { color: var(--faint); text-decoration: line-through; margin-right: 6px; }
+	.null { color: var(--faint); }
+	.pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11.5px; font-family: system-ui, sans-serif; font-weight: 600; }
+	.p-blue { color: var(--blue); background: var(--blue-bg); } .p-green { color: var(--green); background: var(--green-bg); } .p-amber { color: var(--amber); background: var(--amber-bg); } .p-red { color: var(--red); background: var(--red-bg); } .p-grey { color: var(--muted); background: var(--panel-2); } .p-violet { color: var(--violet); background: var(--violet-bg); }
+	.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); margin: 0 0 4px; }
+	.sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+	dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); width: min(760px, 92vw); max-height: 82vh; padding: 0; }
+	dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+	dialog header { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+	dialog header button { font: inherit; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 18px; }
+	dialog pre { margin: 0; padding: 12px 14px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; overflow-y: auto; max-height: calc(82vh - 50px); }
+	.note { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+	.kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<div class="layout">
+	<aside>
+		<h1>The database, write by write</h1>
+		<p class="sub">One chat's life in the Rust daemon, recorded from a real run (aors + the fake agent). Pick a step, or use <span class="kbd">←</span> <span class="kbd">→</span>.</p>
+		<nav id="chapters"></nav>
+	</aside>
+	<main>
+		<div class="top">
+			<button id="prev">← Back</button>
+			<button id="next">Next →</button>
+			<input id="slider" type="range" min="0" value="0" aria-label="Moment">
+			<span class="pos" id="pos"></span>
+		</div>
+		<div class="legend">
+			<span><span class="sw" style="background:var(--green-bg)"></span>row added at this moment</span>
+			<span><span class="sw" style="background:var(--amber-bg)"></span>value changed (old value struck through)</span>
+			<span>Click any row for its full contents.</span>
+		</div>
+		<h2 id="title"></h2>
+		<div class="desc" id="desc"></div>
+		<div class="calls" id="calls"></div>
+		<div class="code" id="code"></div>
+		<div class="frames" id="frames"></div>
+		<div class="changes" id="changes"></div>
+		<div class="grid">
+			<div id="left"></div>
+			<div id="right"></div>
+		</div>
+	</main>
+</div>
+<dialog id="detail"><header><b id="detail-title"></b><button id="detail-close" aria-label="Close">×</button></header><pre id="detail-body"></pre></dialog>
+
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const DATA = JSON.parse(document.getElementById("data").textContent);
+
+const META = {
+	"start": {
+		title: "The daemon starts",
+		desc: "<p>The desktop app starts <code>aors serve</code>. It opens <code>data/aors.db</code> and runs the six migrations, which create the tables. Nothing else is written: every table is empty.</p>",
+		code: ["server.rs · serve()", "ao-store · migrations.rs"],
+	},
+	"add-project": {
+		title: "Add a project",
+		desc: "<p>You add a folder. The daemon checks it is a git repository with a commit and derives the id <code>my-app</code> from the folder name. In <b>one transaction</b> it stores the <code>projects</code> row and a <code>project_created</code> row in <code>change_log</code>; that log row is what the event stream sends to the app.</p><p><code>session_prefix</code> is empty: it is worked out from the id when needed.</p>",
+		code: ["projects.rs · add()", "ao-store · Store::write()"],
+	},
+	"first-turn": {
+		title: "Start a chat with a first message",
+		desc: "<p>The busiest step. Each moment below is one database write; step through them:</p><p><b>session_created</b>: the chat row is reserved first (its id names the branch and folder): <code>activity_state</code> <i>starting</i>, <code>workspace_state</code> <i>preparing</i>.<br><b>Worktree ready</b>: branch <code>orchestrator/my-app-1</code>, base commit, <i>ready</i>; your message and a <i>queued</i> turn are stored.<br><b>Agent opened</b>: <code>provider_session_id</code> (Claude Code's own conversation id), the settings catalog, model and mode are recorded; then the turn starts <i>running</i> and the chat is <i>active</i>.<br><b>Updates</b>: a thought (<i>reasoning</i>) and a tool call (<i>mcp_tool</i>) become activities; the reply text streams into an assistant message.<br><b>Done</b>: turn <i>completed</i>, message no longer streaming, chat <i>idle</i>, the agent's title and context usage stored.</p><p>Some writes land too close together to catch separately, so a moment can show several at once.</p>",
+		code: ["sessions.rs · create()", "worktree.rs · create()", "chat.rs · start(), start_next_turn(), update(), turn_finished()"],
+	},
+	"needs-approval": {
+		title: "A message that needs permission",
+		desc: "<p>Your message is stored with its <code>client_message_id</code> (<code>c-2</code>), which stops a double-click sending it twice. The agent starts an edit (a <i>file_change</i> activity, <i>running</i>) and asks permission: that becomes an <i>approval</i> activity, <i>pending</i>, holding the choices it offered. The chat goes to <i>waiting_input</i> (\"Needs input\"). The turn stays <i>running</i>: the agent is waiting on you.</p>",
+		code: ["sessions.rs · send()", "chat.rs · permission()"],
+	},
+	"approved": {
+		title: "Approve it",
+		desc: "<p>You click Allow. The approval becomes <i>resolved</i> and its <code>detail_json</code> gains <code>decision: \"allow\"</code>; the daemon answers the agent, which finishes the edit (<i>completed</i>), replies, and the turn completes. Note the <code>revision</code> counters: every change to a message or activity bumps it, so the app can tell what changed.</p>",
+		code: ["chat.rs · resolve()", "chat.rs · update(), turn_finished()"],
+	},
+	"settings": {
+		title: "Change the model and permission mode",
+		desc: "<p>No conversation rows change: settings live on the chat row. The daemon asks the running agent to switch (<code>session/set_config_option</code>, once for the model and once for the mode); each answer carries the agent's full settings catalog, which is stored in <code>config_options</code>, hence two writes. <code>model</code> becomes <i>haiku</i> and <code>permission_mode</code> <i>acceptEdits</i> (Claude Code's name for \"accept-edits\").</p>",
+		code: ["sessions.rs · set_settings()", "chat.rs · change_settings()", "settings.rs"],
+	},
+	"streaming": {
+		title: "A long reply, streaming",
+		desc: "<p>While the agent streams, the assistant message has <code>streaming = 1</code> and its text grows. Text is written as it arrives but announced at most every 100 ms, so each moment here is one announcement, with the message's <code>revision</code> going up each time.</p>",
+		code: ["chat.rs · update() (AgentMessageChunk), quiet() + flush"],
+	},
+	"interrupted": {
+		title: "Stop it",
+		desc: "<p>You press Stop. The daemon sends <code>session/cancel</code>; the agent ends the turn as cancelled. The turn becomes <i>interrupted</i>, the half-written reply keeps its text but stops streaming, and the chat is <i>idle</i> again.</p>",
+		code: ["chat.rs · Command::Interrupt", "chat.rs · turn_finished()"],
+	},
+	"stopped": {
+		title: "Quit the app",
+		desc: "<p>The daemon shuts down and kills the agent. <b>Nothing is written</b>: the chat row still says <i>idle</i> and still holds <code>provider_session_id</code>. That id is what lets the chat be resumed later.</p>",
+		code: ["server.rs · shutdown"],
+	},
+	"restarted": {
+		title: "Start the app again",
+		desc: "<p>On start-up no agents are running, so the daemon tidies up: a chat whose agent had a conversation gets <code>hibernated_at</code> (a message will resume it); one that never got that far would be marked <i>exited</i>, and any turn still running would become <i>interrupted</i>.</p>",
+		code: ["sessions.rs · recover()", "ao-store sessions.rs · close_out_after_restart()"],
+	},
+	"resumed": {
+		title: "Send a message: the chat resumes",
+		desc: "<p>No agent is running, so the message starts one (<i>starting</i>). It reopens the same conversation with <code>session/resume</code> and the stored <code>provider_session_id</code>, gets the chat's model and mode back (the new agent process starts at its defaults), and clears <code>hibernated_at</code>. The reply starts with \"(resumed)\": the fake agent says so when it reopened a conversation.</p>",
+		code: ["sessions.rs · send()", "chat.rs · start() (resume), apply_stored_settings()"],
+	},
+	"ended": {
+		title: "End the chat",
+		desc: "<p>The agent is stopped and the chat marked <code>is_terminated = 1</code>, <i>exited</i>. Then its worktree is cleaned up: it had no uncommitted changes, so the folder is removed (<code>workspace_state</code> <i>removed</i>), and its branch is deleted because it never moved from its starting commit. The conversation stays in the database, readable.</p>",
+		code: ["sessions.rs · terminate(), retire_worktree()", "worktree.rs · remove()"],
+	},
+};
+
+// ── Frames: every recorded moment, in order ────────────────────────────────
+// A copy taken just after one write can already include the next, so a later
+// copy may be identical: those are dropped. A step with no writes keeps one
+// moment, to show that nothing changed.
+const frames = [];
+const newestSeq = (tables) => Math.max(0, ...tables.change_log.rows.map((r) => r.seq));
+DATA.steps.forEach((step, si) => {
+	const candidates = [...step.micro.map((m) => m.tables), step.tables];
+	let kept = 0;
+	for (const tables of candidates) {
+		const prev = frames[frames.length - 1];
+		if (prev && JSON.stringify(prev.tables) === JSON.stringify(tables)) continue;
+		frames.push({ step: si, seq: newestSeq(tables), tables });
+		kept++;
+	}
+	if (!kept) frames.push({ step: si, seq: 0, tables: step.tables, quiet: true });
+});
+frames.forEach((f, i) => (f.index = i));
+
+const KEY = { change_log: "seq", projects: "id" };
+const keyOf = (table, row) => row[KEY[table] ?? "id"];
+const JSON_COLS = new Set(["payload", "detail_json", "config_options"]);
+
+function diff(table, cur, prev) {
+	const before = new Map((prev?.tables[table]?.rows ?? []).map((r) => [keyOf(table, r), r]));
+	const status = new Map();
+	for (const r of cur.tables[table].rows) {
+		const old = before.get(keyOf(table, r));
+		if (!old) status.set(keyOf(table, r), { added: true });
+		else {
+			const changed = new Map();
+			for (const c of cur.tables[table].columns) if (JSON.stringify(old[c]) !== JSON.stringify(r[c])) changed.set(c, old[c]);
+			if (changed.size) status.set(keyOf(table, r), { changed });
+		}
+	}
+	return status;
+}
+
+// ── Formatting ─────────────────────────────────────────────────────────────
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const TIME = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2}(\.\d{1,3})?)\d*Z$/;
+const STATE_PILL = {
+	starting: "p-blue", active: "p-blue", running: "p-blue", queued: "p-grey", waiting_input: "p-amber", pending: "p-amber",
+	idle: "p-green", completed: "p-green", resolved: "p-green", ready: "p-green", exited: "p-red", failed: "p-red",
+	interrupted: "p-amber", cancelled: "p-grey", preparing: "p-blue", removed: "p-grey", kept: "p-amber",
+};
+const PILL_COLS = new Set(["activity_state", "state", "status", "workspace_state", "activity_kind", "role", "event_type"]);
+function shortId(v) {
+	return /^(turn|msg|act|req)-[0-9a-f]{32}$/.test(v) ? v.slice(0, v.indexOf("-") + 7) + "…" : v;
+}
+function fmt(col, v) {
+	if (v === null || v === undefined) return '<span class="null">null</span>';
+	if (v === "") return '<span class="null">""</span>';
+	if (typeof v === "string") {
+		const t = TIME.exec(v);
+		if (t) return esc(t[1]);
+		if (JSON_COLS.has(col)) return esc(v.length > 70 ? v.slice(0, 70) + "…" : v);
+		if (PILL_COLS.has(col)) {
+			const cls = col === "activity_kind" ? "p-violet" : col === "event_type" ? "p-grey" : col === "role" ? (v === "user" ? "p-blue" : "p-violet") : STATE_PILL[v] ?? "p-grey";
+			return `<span class="pill ${cls}">${esc(v)}</span>`;
+		}
+		const s = shortId(v);
+		return esc(s.length > 60 ? s.slice(0, 60) + "…" : s);
+	}
+	return esc(v);
+}
+function cell(col, v, status) {
+	const old = status?.changed?.get(col);
+	if (status?.changed?.has(col)) return `<span class="was">${old === null ? "null" : esc(TIME.test(old ?? "") ? TIME.exec(old)[1] : String(old).slice(0, 40))}</span>${fmt(col, v)}`;
+	return fmt(col, v);
+}
+
+// ── What changed, in words ─────────────────────────────────────────────────
+const TABLE_NAME = { projects: "projects", sessions: "the chat (sessions)", conversation_turns: "turns", conversation_messages: "messages", conversation_activities: "activities", change_log: "change_log" };
+function describe(cur, prev) {
+	const out = [];
+	for (const table of Object.keys(cur.tables)) {
+		const st = diff(table, cur, prev);
+		for (const [key, s] of st) {
+			const row = cur.tables[table].rows.find((r) => keyOf(table, r) === key);
+			if (s.added) {
+				if (table === "change_log") {
+					let activity = "";
+					try { activity = JSON.parse(row.payload).activity ?? ""; } catch {}
+					out.push(`<b>event ${row.seq}</b> <span class="pill p-grey">${esc(row.event_type)}</span>${activity ? ` (chat now <i>${esc(activity)}</i>)` : ""}`);
+				} else if (table === "conversation_turns") out.push(`new <b>turn</b> for “${esc(row.prompt)}”: ${fmt("state", row.state)}`);
+				else if (table === "conversation_messages") out.push(`new <b>${esc(row.role)} message</b>: “${esc((row.text || "").slice(0, 50))}”${row.streaming ? " (streaming)" : ""}`);
+				else if (table === "conversation_activities") out.push(`new <b>activity</b> ${fmt("activity_kind", row.activity_kind)} “${esc(row.summary)}”: ${fmt("status", row.status)}`);
+				else out.push(`new row in <b>${TABLE_NAME[table]}</b>: <code>${esc(key)}</code>`);
+			} else {
+				const cols = [...s.changed.keys()].filter((c) => !["updated_at", "last_activity_at"].includes(c));
+				if (!cols.length) continue;
+				const what = table === "sessions" ? "the chat" : table === "conversation_turns" ? `turn “${esc(row.prompt)}”` : table === "conversation_messages" ? `${esc(row.role)} message` : table === "conversation_activities" ? `activity “${esc(row.summary)}”` : `${TABLE_NAME[table]} ${esc(key)}`;
+				const parts = cols.map((c) => {
+					const old = s.changed.get(c);
+					if (JSON_COLS.has(c) || c === "text") return `<code>${c}</code> updated`;
+					return `<code>${c}</code> ${fmt(c, old)} → ${fmt(c, row[c])}`;
+				});
+				out.push(`${what}: ${parts.join(", ")}`);
+			}
+		}
+	}
+	// Events last, everything else first.
+	return out.sort((a, b) => a.startsWith("<b>event") - b.startsWith("<b>event"));
+}
+
+// ── Rendering ──────────────────────────────────────────────────────────────
+const SESSION_FIELDS = ["id", "display_name", "activity_state", "is_terminated", "hibernated_at", "workspace_state", "workspace_note", "branch", "base_sha", "workspace_path", "provider_session_id", "model", "permission_mode", "config_options", "context_used", "context_window", "latest_sequence", "last_turn_error", "provision_error", "created_at", "updated_at"];
+const COLUMNS = {
+	conversation_turns: ["sequence", "state", "prompt", "requested_at", "started_at", "completed_at", "failure_code"],
+	conversation_messages: ["sequence", "role", "text", "streaming", "revision", "client_message_id", "turn_id"],
+	conversation_activities: ["sequence", "activity_kind", "status", "summary", "revision", "request_id", "detail_json"],
+	change_log: ["seq", "event_type", "session_id", "payload", "created_at"],
+	projects: ["id", "display_name", "kind", "path", "session_prefix", "registered_at"],
+};
+const rowsIndex = new Map();
+let rowSeq = 0;
+
+function kvCard(title, sub, table, cur, prev, fields) {
+	const rows = cur.tables[table].rows;
+	if (!rows.length) return `<section class="card dim"><header><b>${title}</b><span>${sub}</span></header><div class="empty">No rows yet</div></section>`;
+	const st = diff(table, cur, prev);
+	return rows.map((row) => {
+		const s = st.get(keyOf(table, row));
+		const id = `r${rowSeq++}`;
+		rowsIndex.set(id, { table, row });
+		const body = fields.map((f) => {
+			const chg = s?.changed?.has(f) || s?.added;
+			return `<div class="k">${f}</div><div class="v ${s?.changed?.has(f) ? "chg" : ""}" style="${s?.added ? "background:var(--green-bg)" : ""}" title="${esc(row[f] ?? "null")}">${cell(f, row[f], s)}</div>`;
+		}).join("");
+		return `<section class="card" data-row="${id}" style="cursor:pointer"><header><b>${title}</b><span>${sub}</span></header><div class="kv">${body}</div></section>`;
+	}).join("");
+}
+
+function tableCard(table, title, sub, cur, prev, limit) {
+	const t = cur.tables[table];
+	const st = diff(table, cur, prev);
+	let rows = t.rows;
+	let hidden = 0;
+	if (limit && rows.length > limit) {
+		hidden = rows.length - limit;
+		rows = rows.slice(-limit);
+	}
+	const anyChange = st.size > 0;
+	if (!t.rows.length) return `<section class="card dim"><header><b>${title}</b><span>${sub}</span></header><div class="empty">No rows yet</div></section>`;
+	const cols = COLUMNS[table];
+	const head = cols.map((c) => `<th>${c}</th>`).join("");
+	const body = rows.map((row) => {
+		const s = st.get(keyOf(table, row));
+		const id = `r${rowSeq++}`;
+		rowsIndex.set(id, { table, row });
+		return `<tr data-row="${id}" class="${s?.added ? "new" : ""}">${cols.map((c) => `<td class="${s?.changed?.has(c) ? "chg" : ""}" title="${esc(row[c] ?? "null")}">${cell(c, row[c], s)}</td>`).join("")}</tr>`;
+	}).join("");
+	const more = hidden ? `<p class="note" style="padding:4px 10px">${hidden} older rows not shown</p>` : "";
+	return `<section class="card ${anyChange ? "" : "dim"}"><header><b>${title}</b><span>${t.rows.length} row${t.rows.length === 1 ? "" : "s"} · ${sub}</span></header>${more}<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></section>`;
+}
+
+let current = 0;
+function render() {
+	rowsIndex.clear();
+	rowSeq = 0;
+	const f = frames[current];
+	const prev = frames[current - 1];
+	const step = DATA.steps[f.step];
+	const meta = META[step.id] ?? { title: step.id, desc: "", code: [] };
+	document.getElementById("title").textContent = `${f.step + 1}. ${meta.title}`;
+	document.getElementById("desc").innerHTML = meta.desc;
+	document.getElementById("calls").innerHTML = step.calls.map((c) => {
+		const body = c.body ? ` <span class="bd">${esc(JSON.stringify(c.body))}</span>` : "";
+		const resp = c.response ? ` <span class="bd">→ ${esc(JSON.stringify(c.response).slice(0, 140))}${JSON.stringify(c.response).length > 140 ? "…" : ""}</span>` : "";
+		return `<div class="call"><span class="m">${c.method}</span> /api/v1${esc(c.path)}${body} <span class="st">${c.status}</span>${resp}</div>`;
+	}).join("") || '<div class="call bd">No API call: this happens on its own.</div>';
+	document.getElementById("code").innerHTML = meta.code.length ? `Code: ${meta.code.map((c) => `<code>${esc(c)}</code>`).join(" ")}` : "";
+	const inStep = frames.filter((x) => x.step === f.step);
+	document.getElementById("frames").innerHTML = inStep.length > 1 ? inStep.map((x) => {
+		// Label by the newest write the copy contains.
+		const ev = x.tables.change_log.rows.find((r) => r.seq === x.seq);
+		let label = `after event ${x.seq}`;
+		if (ev) {
+			let act = "";
+			try { act = JSON.parse(ev.payload).activity ?? ""; } catch {}
+			label += ` · ${ev.event_type.replace("session_", "")}${act ? " " + act : ""}`;
+		}
+		return `<button class="fchip ${x.index === current ? "on" : ""}" data-frame="${x.index}">${esc(label)}</button>`;
+	}).join("") : "";
+	const changes = describe(f, prev);
+	document.getElementById("changes").innerHTML = `<h3>What changed at this moment</h3>${changes.length ? `<ul>${changes.map((c) => `<li>${c}</li>`).join("")}</ul>` : '<p class="none">Nothing: no table changed.</p>'}`;
+	document.getElementById("left").innerHTML =
+		kvCard("sessions", "the chat", "sessions", f, prev, SESSION_FIELDS) +
+		kvCard("projects", "the project", "projects", f, prev, COLUMNS.projects);
+	document.getElementById("right").innerHTML =
+		tableCard("conversation_turns", "conversation_turns", "one per message you send", f, prev) +
+		tableCard("conversation_messages", "conversation_messages", "your text and the replies", f, prev) +
+		tableCard("conversation_activities", "conversation_activities", "thinking, tools, approvals", f, prev) +
+		tableCard("change_log", "change_log", "what the event stream sends", f, prev, 8);
+	document.getElementById("pos").textContent = `moment ${current + 1} of ${frames.length}`;
+	document.getElementById("slider").value = current;
+	document.getElementById("prev").disabled = current === 0;
+	document.getElementById("next").disabled = current === frames.length - 1;
+	for (const b of document.querySelectorAll(".chapter")) b.classList.toggle("on", Number(b.dataset.step) === f.step);
+	for (const d of document.querySelectorAll(".dot")) d.classList.toggle("on", Number(d.dataset.frame) === current);
+}
+
+function go(i) {
+	current = Math.max(0, Math.min(frames.length - 1, i));
+	render();
+}
+
+document.getElementById("chapters").innerHTML = DATA.steps.map((s, si) => {
+	const own = frames.filter((x) => x.step === si);
+	const dots = own.map((x) => `<span class="dot" data-frame="${x.index}"></span>`).join("");
+	return `<button class="chapter" data-step="${si}" data-first="${own[0].index}"><span class="n">${si + 1}</span>${esc(META[s.id]?.title ?? s.id)}<span class="dots">${dots}</span></button>`;
+}).join("");
+document.getElementById("chapters").addEventListener("click", (e) => {
+	const b = e.target.closest(".chapter");
+	if (b) go(Number(b.dataset.first));
+});
+document.getElementById("frames").addEventListener("click", (e) => {
+	const b = e.target.closest(".fchip");
+	if (b) go(Number(b.dataset.frame));
+});
+document.getElementById("prev").onclick = () => go(current - 1);
+document.getElementById("next").onclick = () => go(current + 1);
+const slider = document.getElementById("slider");
+slider.max = frames.length - 1;
+slider.oninput = () => go(Number(slider.value));
+document.addEventListener("keydown", (e) => {
+	if (document.getElementById("detail").open) return;
+	if (e.key === "ArrowRight") go(current + 1);
+	if (e.key === "ArrowLeft") go(current - 1);
+});
+const dialog = document.getElementById("detail");
+document.querySelector("main").addEventListener("click", (e) => {
+	const el = e.target.closest("[data-row]");
+	if (!el) return;
+	const { table, row } = rowsIndex.get(el.dataset.row);
+	const pretty = { ...row };
+	for (const c of JSON_COLS) if (typeof pretty[c] === "string" && pretty[c]) try { pretty[c] = JSON.parse(pretty[c]); } catch {}
+	document.getElementById("detail-title").textContent = `${table} · ${keyOf(table, row)}`;
+	document.getElementById("detail-body").textContent = JSON.stringify(pretty, null, 2);
+	dialog.showModal();
+});
+document.getElementById("detail-close").onclick = () => dialog.close();
+dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
+render();
+</script>
+</body>
+</html>

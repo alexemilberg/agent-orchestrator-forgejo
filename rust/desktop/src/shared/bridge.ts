@@ -1,0 +1,243 @@
+// The contract between the main process and the renderer.
+//
+// The renderer never talks to the daemon directly: it has no token and its
+// requests would carry an Origin, which the daemon refuses. It asks the main
+// process through `window.aors`, and the main process calls the daemon.
+
+export type DaemonState =
+	| { phase: "starting" }
+	| { phase: "ready"; pid: number; port: number; version: string; home: string }
+	| { phase: "failed"; message: string; detail?: string };
+
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface DaemonRequest {
+	method: HttpMethod;
+	/** Must start with `/api/v1/`. */
+	path: string;
+	body?: unknown;
+}
+
+export interface DaemonResponse<T = unknown> {
+	status: number;
+	ok: boolean;
+	/** Parsed JSON body; `null` when the response had none. */
+	body: T | null;
+}
+
+/** Error body in the Go daemon's envelope shape. */
+export interface ApiErrorBody {
+	error: string;
+	code: string;
+	message: string;
+	requestId?: string;
+	details?: Record<string, unknown>;
+}
+
+/** One change from `GET /api/v1/events` (the Go daemon's `cdc.Event`). */
+export interface ChangeEvent {
+	seq: number;
+	projectId: string;
+	sessionId?: string;
+	type: string;
+	payload: unknown;
+	createdAt: string;
+}
+
+/** `ProjectSummary` from `GET /api/v1/projects`. */
+export interface ProjectSummary {
+	id: string;
+	name: string;
+	path: string;
+	kind: string;
+	sessionPrefix: string;
+	folderMissing: boolean;
+}
+
+/** `Project` from `GET /api/v1/projects/{id}` and `POST /api/v1/projects`. */
+export interface Project {
+	id: string;
+	name: string;
+	kind: string;
+	path: string;
+	repo: string;
+	defaultBranch: string;
+	folderMissing: boolean;
+	agent: string;
+}
+
+
+/** `ControllersSessionView`, the fields the slim app reads. */
+export interface SessionView {
+	id: string;
+	projectId: string;
+	displayName: string;
+	mode: string;
+	harness: string;
+	/** `working`, `needs_input`, `idle`, `exited` or `terminated`. */
+	status: string;
+	displayStatus: string;
+	activity: { state: string; lastActivityAt: string };
+	isTerminated: boolean;
+	provisionState?: "provisioning" | "ready" | "failed";
+	provisionError?: string;
+	lastTurnError?: string;
+	/** Set while the agent is stopped but the conversation can be resumed (after a restart). */
+	hibernatedAt?: string;
+	/** `orchestrator/<session id>`, once the worktree's branch exists. */
+	branch?: string;
+	workspacePath?: string;
+	/**
+	 * Rust-only. `state` is `preparing`, `ready`, `removed` or `kept`.
+	 * `note` explains a preparing worktree, uncommitted changes, or a kept branch.
+	 */
+	workspace?: {
+		kind: string;
+		path?: string;
+		base?: { ref: string; sha: string };
+		state: string;
+		note?: string;
+	};
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface ConversationTurn {
+	id: string;
+	/** `queued`, `running`, `completed`, `interrupted`, `failed` or `cancelled`. */
+	state: string;
+	requestedAt: string;
+	startedAt?: string;
+	completedAt?: string;
+	errorMessage?: string;
+	failureCode?: string;
+	anchorSequence: number;
+}
+
+export interface ConversationMessage {
+	kind: "message";
+	id: string;
+	sequence: number;
+	revision: number;
+	role: "user" | "assistant";
+	origin: string;
+	text: string;
+	streaming: boolean;
+	createdAt: string;
+	turnId?: string;
+	clientMessageId?: string;
+}
+
+export interface ApprovalOption {
+	id: string;
+	name: string;
+	/** `allow_once`, `allow_always`, `reject_once` or `reject_always`. */
+	kind: string;
+}
+
+export interface ConversationActivity {
+	kind: "activity";
+	id: string;
+	sequence: number;
+	revision: number;
+	/** `command`, `file_change`, `reasoning`, `plan`, `approval`, `mcp_tool`, ... */
+	activityKind: string;
+	/** `running`, `completed`, `failed`, `cancelled`, `pending` or `resolved`. */
+	status: string;
+	summary: string;
+	createdAt: string;
+	turnId?: string;
+	requestId?: string;
+	detail?: {
+		text?: string;
+		options?: ApprovalOption[];
+		decision?: string;
+		entries?: { content: string; status: string; priority: string }[];
+		locations?: string[];
+		[key: string]: unknown;
+	};
+}
+
+/** `ConversationSnapshotResponse`, the fields the slim app reads. */
+export interface ConversationSnapshot {
+	conversationId: string;
+	sessionId: string;
+	/**
+	 * `connecting`, `ready`, `busy`, `hibernated` (no agent running; a message
+	 * resumes the conversation) or `stopped` (no agent; a message starts one).
+	 */
+	controller: string;
+	title: string;
+	latestSequence: number;
+	turns: ConversationTurn[];
+	messages: ConversationMessage[];
+	activities: ConversationActivity[];
+	/** The model and permission mode the chat runs with. */
+	settings?: TurnSettings;
+	/** How full the context window is; null until the agent reports it. */
+	usage?: ConversationUsage | null;
+}
+
+/** `ConversationTurnSettingsPayload` (the parts this port uses). */
+export interface TurnSettings {
+	/** The agent's model id (`opus`, ...); absent for its default. */
+	model?: string;
+	/** `default`, `accept-edits`, `auto` or `bypass-permissions`. */
+	approvalMode?: string;
+	planMode?: boolean;
+}
+
+export interface ConversationUsage {
+	contextUsed: number;
+	contextWindow: number;
+}
+
+export interface ChatModel {
+	id: string;
+	displayName: string;
+	description?: string;
+	default: boolean;
+}
+
+/** One permission mode the agent offers, in the Go API's terms. */
+export interface PermissionModeChoice {
+	approvalMode: string;
+	planMode: boolean;
+	/** The agent's own name for it ("Manual", "Accept Edits", ...). */
+	name: string;
+	description?: string;
+}
+
+/** `GET .../conversation/models` and `GET /api/v1/agents/{agent}/models`. */
+export interface ModelsResponse {
+	models: ChatModel[];
+	selected: TurnSettings;
+	permissionModes: PermissionModeChoice[];
+}
+
+export interface AorsBridge {
+	getDaemonState(): Promise<DaemonState>;
+	/** Returns an unsubscribe function. */
+	onDaemonState(listener: (state: DaemonState) => void): () => void;
+	restartDaemon(): Promise<void>;
+	request<T = unknown>(req: DaemonRequest): Promise<DaemonResponse<T>>;
+	/** Live changes from the daemon. Returns an unsubscribe function. */
+	onDaemonEvent(listener: (event: ChangeEvent) => void): () => void;
+	/** The native folder picker; `null` when cancelled. */
+	pickFolder(): Promise<string | null>;
+	/** Opens a folder in the system file manager. */
+	openPath(path: string): Promise<{ ok: boolean; message?: string }>;
+	/** Puts text on the system clipboard; false when it could not. */
+	copyText(text: string): Promise<boolean>;
+}
+
+export const IPC = {
+	getState: "aors:daemon:get-state",
+	stateChanged: "aors:daemon:state-changed",
+	restart: "aors:daemon:restart",
+	request: "aors:daemon:request",
+	event: "aors:daemon:event",
+	pickFolder: "aors:dialog:pick-folder",
+	openPath: "aors:shell:open-path",
+	copyText: "aors:clipboard:write-text",
+} as const;

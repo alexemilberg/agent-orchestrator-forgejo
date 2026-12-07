@@ -1,0 +1,40 @@
+import { LoaderCircle } from "lucide-react";
+import { cn } from "@/lib/utils";
+import type { SessionView } from "../../shared/bridge";
+
+/**
+ * One fixed status slot (DESIGN.md, status glyph rules): a blue spinner
+ * while working, an amber question mark while it waits on the user, a muted
+ * dot when idle, a hollow ring once it has stopped. Shape and color both
+ * carry the meaning; the label is for assistive technology and tooltips.
+ */
+export function SessionGlyph({ session, className }: { session: Pick<SessionView, "status" | "displayStatus">; className?: string }) {
+	const label = session.displayStatus;
+	switch (session.status) {
+		case "working":
+			return (
+				<LoaderCircle
+					role="img"
+					aria-label={label}
+					size={12}
+					className={cn("shrink-0 animate-spin text-status-working motion-reduce:animate-none", className)}
+				/>
+			);
+		case "needs_input":
+			return (
+				<span role="img" aria-label={label} className={cn("inline-flex w-3 shrink-0 justify-center text-caption leading-none font-semibold text-status-in-review", className)}>
+					?
+				</span>
+			);
+		case "exited":
+		case "terminated":
+			return <span role="img" aria-label={label} className={cn("inline-block size-2 shrink-0 rounded-full border border-passive", className)} />;
+		default:
+			return <span role="img" aria-label={label} className={cn("inline-block size-2 shrink-0 rounded-full bg-passive", className)} />;
+	}
+}
+
+/** A chat's name, or a stand-in until it has one. */
+export function sessionTitle(session: Pick<SessionView, "displayName" | "id">): string {
+	return session.displayName.trim() || `Chat ${session.id.split("-").pop() ?? ""}`.trim();
+}

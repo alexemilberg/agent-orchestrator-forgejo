@@ -4,6 +4,8 @@ Operational guidance for coding agents working in this repository. Keep changes 
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md) before choosing an issue or starting work.
 
+<!-- forgejo: --> This repository is a fork: also read [FORK.md](FORK.md) for its branches, CI and releases, the Rust port in `rust/`, and notes for working on Windows.
+
 ## Repo layout
 
 - `backend/`: Go rewrite of Agent Orchestrator with the Cobra `ao` CLI, loopback HTTP daemon, services, SQLite storage, lifecycle/reaper, runtime/workspace/agent/tracker adapters, terminal mux, and tests.
