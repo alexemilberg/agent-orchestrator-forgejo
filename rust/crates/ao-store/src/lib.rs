@@ -113,7 +113,7 @@ impl Store {
         migrations::run(&mut conn)?;
         // Room for every statement the store runs, so each is compiled once.
         conn.set_prepared_statement_cache_capacity(64);
-        let (live, _)= broadcast::channel(LIVE_BUFFER);
+        let (live, _) = broadcast::channel(LIVE_BUFFER);
         Ok(Self {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
