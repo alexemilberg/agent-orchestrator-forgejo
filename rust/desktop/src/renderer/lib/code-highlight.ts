@@ -69,4 +69,17 @@ function skipOversized() {
 
 const options: Options = { languages: LANGUAGES, aliases: ALIASES, plainText: PLAIN, detect: false };
 
-export const highlightPlugins: PluggableList = [skipOversized, [rehypeHighlight, options]];
+type Transformer = ReturnType<typeof rehypeHighlight>;
+let shared: Transformer | undefined;
+
+/**
+ * rehype-highlight, set up once. On its own it registers every language in a
+ * new highlight.js instance each time a reply renders, and that instance then
+ * compiles each grammar again on first use. Shared, the grammars compile once.
+ */
+function highlight(): Transformer {
+	shared ??= rehypeHighlight(options);
+	return shared;
+}
+
+export const highlightPlugins: PluggableList = [skipOversized, highlight];
