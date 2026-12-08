@@ -29,7 +29,7 @@ export function TabStrip({ label, className, children }: { label: string; classN
 			role="tablist"
 			aria-label={label}
 			onKeyDown={onKeyDown}
-			className={cn("flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}
+			className={cn("flex h-full min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}
 		>
 			{children}
 		</div>
@@ -59,7 +59,8 @@ export function Tab({ active, onSelect, onClose, closeLabel = "Close tab", title
 			data-active={active}
 			title={title}
 			className={cn(
-				"relative flex h-control-md min-w-0 shrink-0 items-center rounded-(--radius-control) text-label text-muted-foreground",
+				// Editor tabs: as tall as the bar, square, flat; a hairline between them.
+				"group/tab relative flex h-full min-w-0 shrink-0 items-center border-r border-border text-label text-muted-foreground",
 				"hover:bg-interactive-hover hover:text-foreground data-[active=true]:bg-interactive-active data-[active=true]:text-foreground",
 				className,
 			)}
@@ -84,14 +85,14 @@ export function Tab({ active, onSelect, onClose, closeLabel = "Close tab", title
 					}
 				}}
 				className={cn(
-					"flex h-full min-w-0 flex-1 items-center gap-2 rounded-[inherit] pl-2 outline-none select-none focus-visible:ring-2 focus-visible:ring-ring",
-					onClose ? "pr-1" : "pr-2",
+					"flex h-full min-w-0 flex-1 items-center gap-2 pl-3 outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+					onClose ? "pr-1" : "pr-3",
 				)}
 			>
 				{children}
 			</button>
 			{onClose ? (
-				<Button variant="quiet" size="icon-xs" tabIndex={-1} aria-label={closeLabel} title={closeLabel} onClick={onClose} className="mr-1 size-5 [&_svg]:size-3">
+				<Button variant="quiet" size="icon-xs" tabIndex={-1} aria-label={closeLabel} title={closeLabel} onClick={onClose} className="mr-1.5 size-5 opacity-0 group-hover/tab:opacity-100 group-data-[active=true]/tab:opacity-100 focus-visible:opacity-100 [&_svg]:size-3">
 					<X />
 				</Button>
 			) : null}

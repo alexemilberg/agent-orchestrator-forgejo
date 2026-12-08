@@ -17,6 +17,17 @@ describe("diffLines", () => {
 		expect(show(diffLines("a\nb\nc\n", "a\nB\nc\n"))).toEqual([" a", "-b", "+B", " c"]);
 	});
 
+	it("numbers each line on its own side", () => {
+		const lines = diffLines("a\nb\nc\n", "a\nB\nc\nd\n");
+		expect(lines.map((l) => [l.kind, l.oldNo, l.newNo])).toEqual([
+			["same", 1, 1],
+			["del", 2, undefined],
+			["add", undefined, 2],
+			["same", 3, 3],
+			["add", undefined, 4],
+		]);
+	});
+
 	it("handles a new file and a deleted one", () => {
 		expect(show(diffLines("", "x\ny\n"))).toEqual(["+x", "+y"]);
 		expect(show(diffLines("x\ny\n", ""))).toEqual(["-x", "-y"]);

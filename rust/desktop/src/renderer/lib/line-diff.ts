@@ -5,7 +5,7 @@
  * rewrite stays quick.
  */
 
-export type DiffLine = { kind: "same" | "add" | "del"; text: string };
+export type DiffLine = { kind: "same" | "add" | "del"; text: string; /** 1-based in the old text (not on an added line). */ oldNo?: number; /** 1-based in the new text (not on a removed line). */ newNo?: number };
 /** A line, or a run of unchanged lines folded away. */
 export type DiffRow = DiffLine | { kind: "gap"; count: number };
 
@@ -30,11 +30,11 @@ export function diffLines(oldText: string, newText: string, maxEdits = 4000): Di
 		...midA.map((text): DiffLine => ({ kind: "del", text })),
 		...midB.map((text): DiffLine => ({ kind: "add", text })),
 	];
-	return [
+	return numbered([
 		...a.slice(0, start).map((text): DiffLine => ({ kind: "same", text })),
 		...middle,
 		...a.slice(a.length - end).map((text): DiffLine => ({ kind: "same", text })),
-	];
+	]);
 }
 
 /** The shortest edit script from `a` to `b`, or null past `max` edits. Deletions come before additions. */
@@ -120,4 +120,15 @@ export function countChanges(lines: readonly DiffLine[]): { additions: number; d
 		else if (line.kind === "del") deletions += 1;
 	}
 	return { additions, deletions };
+}
+
+/** Numbers each line on its side(s): `oldNo` in the old text, `newNo` in the new. */
+function numbered(lines: DiffLine[]): DiffLine[] {
+	let oldNo = 0;
+	let newNo = 0;
+	return lines.map((line) => {
+		if (line.kind === "add") return { ...line, newNo: ++newNo };
+		if (line.kind === "del") return { ...line, oldNo: ++oldNo };
+		return { ...line, oldNo: ++oldNo, newNo: ++newNo };
+	});
 }
