@@ -3,6 +3,8 @@
 //! - `POST /api/v1/sessions`, `GET /api/v1/sessions[?project=]`
 //! - `GET/DELETE /api/v1/sessions/{id}`
 //! - `GET /api/v1/sessions/{id}/conversation`
+//! - `GET /api/v1/sessions/{id}/conversation/file-diff?path=&turnId=` (see
+//!   [`crate::file_diff`])
 //! - `POST /api/v1/sessions/{id}/conversation/messages`
 //! - `POST /api/v1/sessions/{id}/conversation/interrupt`
 //! - `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve`
@@ -505,6 +507,32 @@ impl Sessions {
         let session = session.ok_or_else(not_found)?;
         let live = self.sender(&session.id).is_some();
         Ok(snapshot_view(&session, &conv, live))
+    }
+
+    /// `GET .../conversation/file-diff`: one file's edits, in order, for the
+    /// whole chat or one turn (see [`crate::file_diff`]).
+    pub async fn file_diff(&self, id: &str, q: FileDiffQuery) -> Result<Value, ApiError> {
+        let path = q.path.trim().to_string();
+        if path.is_empty() {
+            return Err(ApiError::bad_request(
+                "WORKSPACE_PATH_REQUIRED",
+                "path is required",
+            ));
+        }
+        let id = id.to_string();
+        let (session, conv) = self
+            .store
+            .read(move |c| Ok((sessions::get(c, &id)?, conversation::load(c, &id)?)))
+            .await
+            .map_err(internal)?;
+        session.ok_or_else(not_found)?;
+        let turn = q.turn_id.filter(|t| !t.is_empty());
+        let edits = crate::file_diff::file_edits(&conv.activities, &path, turn.as_deref());
+        let mut out = json!({ "path": path, "edits": edits });
+        if let Some(t) = turn {
+            out["turnId"] = json!(t);
+        }
+        Ok(out)
     }
 
     pub async fn send(&self, id: &str, input: SendInput) -> Result<Value, ApiError> {
@@ -1042,6 +1070,7 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
         "ready"
     };
     let some = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let mut diffs = crate::diff_stats::turn_diffs(&conv.activities);
     let turns: Vec<Value> = conv
         .turns
         .iter()
@@ -1061,6 +1090,10 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
             }
             if let Some(c) = some(&t.failure_code) {
                 v["failureCode"] = json!(c);
+            }
+            // What the turn's edit tools changed, so far. Absent without an edit.
+            if let Some(diff) = diffs.remove(&t.id) {
+                v["diff"] = diff;
             }
             v
         })
@@ -1086,7 +1119,7 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
             let mut v = json!({
                 "kind": "activity", "id": a.id, "sequence": a.sequence, "revision": a.revision,
                 "activityKind": a.activity_kind, "status": a.status, "summary": a.summary,
-                "createdAt": a.created_at, "detail": a.detail,
+                "createdAt": a.created_at, "detail": crate::file_diff::without_edit_text(&a.detail),
             });
             if let Some(t) = &a.turn_id {
                 v["turnId"] = json!(t);
@@ -1189,6 +1222,23 @@ pub async fn conversation_handler(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(s.snapshot(&id).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiffQuery {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+}
+
+pub async fn file_diff_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<FileDiffQuery>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.file_diff(&id, q).await?))
 }
 
 pub async fn send_handler(

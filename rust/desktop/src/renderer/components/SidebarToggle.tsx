@@ -11,6 +11,8 @@ import { Button } from "@/components/ui/button";
 interface SidebarState {
 	open: boolean;
 	toggle: () => void;
+	/** True in a window with no sidebar at all (a chat in its own window): no toggle shows. */
+	absent?: boolean;
 }
 
 const SidebarContext = createContext<SidebarState>({ open: true, toggle: () => {} });
@@ -54,6 +56,15 @@ export function useSidebarState(): SidebarState {
 
 export const SidebarProvider = SidebarContext.Provider;
 
+/** For a window without a sidebar. */
+export const NO_SIDEBAR: SidebarState = { open: false, toggle: () => {}, absent: true };
+
+/** Whether page headers lead with the show-sidebar button: the sidebar exists but is hidden. */
+export function useHeaderSidebarToggle(): boolean {
+	const { open, absent } = useContext(SidebarContext);
+	return !open && !absent;
+}
+
 export function useSidebar(): SidebarState {
 	return useContext(SidebarContext);
 }
@@ -63,8 +74,8 @@ export function useSidebar(): SidebarState {
  * hidden (page headers); `when="open"` only while it shows (the sidebar itself).
  */
 export function SidebarToggle({ when }: { when: "open" | "closed" }) {
-	const { open, toggle } = useSidebar();
-	if (open !== (when === "open")) return null;
+	const { open, toggle, absent } = useSidebar();
+	if (absent || open !== (when === "open")) return null;
 	const label = open ? "Hide sidebar" : "Show sidebar";
 	return (
 		<Button variant="quiet" size="icon-sm" aria-label={label} aria-expanded={open} title={`${label} (${SIDEBAR_SHORTCUT})`} onClick={toggle}>

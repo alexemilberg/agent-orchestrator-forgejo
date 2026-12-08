@@ -1,3 +1,6 @@
+import type { ChatWindowTarget } from "./chat-window";
+import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
+
 // The contract between the main process and the renderer.
 //
 // The renderer never talks to the daemon directly: it has no token and its
@@ -112,6 +115,45 @@ export interface ConversationTurn {
 	errorMessage?: string;
 	failureCode?: string;
 	anchorSequence: number;
+	/** What the turn's edit tools changed so far; absent when it made no edit. */
+	diff?: TurnDiff;
+}
+
+/** A turn's changed files (`ConversationTurnDiff`). */
+export interface TurnDiff {
+	files: DiffFile[];
+	truncated?: boolean;
+}
+
+export interface DiffFile {
+	/** As the agent reported it: usually absolute. */
+	path: string;
+	/** `added`, `modified`, `deleted` or `renamed`. */
+	status: string;
+	additions: number;
+	deletions: number;
+}
+
+/** One edit of a file (`GET .../conversation/file-diff`). */
+export interface FileEdit {
+	activityId: string;
+	turnId?: string;
+	at: string;
+	/** `added`, `modified` or `deleted`. */
+	status: string;
+	/** The text the edit replaced: absent for a file it created, or when omitted. */
+	oldText?: string;
+	/** The text after the edit: absent when omitted. Often a snippet, not the whole file. */
+	newText?: string;
+	/** The edit happened but its text was not kept. */
+	omitted?: boolean;
+}
+
+/** A file's edits in order, for the whole chat or one turn. */
+export interface FileDiffResponse {
+	path: string;
+	turnId?: string;
+	edits: FileEdit[];
 }
 
 export interface ConversationMessage {
@@ -229,6 +271,18 @@ export interface AorsBridge {
 	openPath(path: string): Promise<{ ok: boolean; message?: string }>;
 	/** Puts text on the system clipboard; false when it could not. */
 	copyText(text: string): Promise<boolean>;
+	/** `process.platform`, or the browser's platform string in the preview. */
+	platform: string;
+	getWindowState(): Promise<DesktopWindowState>;
+	/** Returns an unsubscribe function. */
+	onWindowState(listener: (state: DesktopWindowState) => void): () => void;
+	/** Minimize, toggle maximize, or close the desktop window. */
+	windowControl(action: WindowControl): Promise<boolean>;
+	getWindowBounds(): Promise<WindowBounds>;
+	/** Moves or resizes the window. False when the bounds were rejected. */
+	setWindowBounds(bounds: WindowBounds): Promise<boolean>;
+	/** Opens a chat in a window of its own, or brings its window forward. False when refused. */
+	openChatWindow(target: ChatWindowTarget): Promise<boolean>;
 }
 
 export const IPC = {
@@ -240,4 +294,10 @@ export const IPC = {
 	pickFolder: "aors:dialog:pick-folder",
 	openPath: "aors:shell:open-path",
 	copyText: "aors:clipboard:write-text",
+	windowGetState: "aors:window:get-state",
+	windowState: "aors:window:state",
+	windowControl: "aors:window:control",
+	windowGetBounds: "aors:window:get-bounds",
+	windowSetBounds: "aors:window:set-bounds",
+	windowOpenChat: "aors:window:open-chat",
 } as const;

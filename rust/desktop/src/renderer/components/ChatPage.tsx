@@ -4,10 +4,12 @@ import {
 	Ban,
 	Brain,
 	Check,
+	ChevronRight,
 	Circle,
 	CircleAlert,
 	CircleCheck,
 	CircleDot,
+	FileDiff,
 	FilePen,
 	Info,
 	ListChecks,
@@ -21,25 +23,43 @@ import {
 	X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tab, TabStrip } from "@/components/ui/tab";
 import { cn } from "@/lib/utils";
 import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
 import { useConversation, useModels } from "../hooks";
-import { buildTimeline, type TimelineItem } from "../lib/timeline";
+import { buildTimeline, presentTimeline, workLabel, type TimelineItem } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
-import { ChatInspector, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH } from "./ChatInspector";
+import { CHAT_TAB, NO_TABS, closeTab, fileName, openDiff, scopeLabel, selectTab, type ChatTabs, type DiffTab } from "../lib/chat-tabs";
+import { displayPath } from "../lib/inspector";
+import { FileDiffView } from "./FileDiffView";
+import {
+	clampInspectorWidth,
+	loadInspectorPrefs,
+	railView,
+	saveInspectorPrefs,
+	withSectionToggled,
+	withSessionOpen,
+	withWidth,
+	type InspectorPrefsFile,
+	type InspectorSection,
+	type RailView,
+} from "../lib/inspector-prefs";
+import { ChatInspector } from "./ChatInspector";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
-import { SidebarToggle, useSidebar } from "./SidebarToggle";
+import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
+import { TurnFiles } from "./TurnFiles";
 
 type Item = TimelineItem;
 
 export function ChatPage({ session, daemon }: { session: SessionView; daemon: DaemonState }) {
 	const { conversation, error } = useConversation(session.id, daemon);
 	const items = useMemo(() => buildTimeline(conversation), [conversation]);
+	const entries = useMemo(() => presentTimeline(items, conversation?.turns ?? []), [items, conversation?.turns]);
 	const controller = conversation?.controller ?? "connecting";
 	const busy = controller === "busy";
 	const running = conversation?.turns.some((t) => t.state === "running") ?? false;
@@ -64,15 +84,51 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			? "Send another message (it waits for this turn)"
 			: "Message Claude Code";
 
-	const [rail, setRail, saveRail] = useInspectorPrefs();
-	const { open: sidebarOpen } = useSidebar();
+	const rail = useSessionRail(session.id);
+	const headerToggle = useHeaderSidebarToggle();
+
+	const root = session.workspacePath ?? session.workspace?.path;
+	const [tabs, setTabs] = useChatTabs(session.id);
+	const activeDiff = tabs.tabs.find((t) => t.key === tabs.active);
+	// Diff tabs load again when the chat's edits change.
+	const editsKey = useMemo(
+		() =>
+			(conversation?.activities ?? [])
+				.filter((a) => a.activityKind === "file_change")
+				.map((a) => `${a.id}:${a.revision}:${a.status}`)
+				.join(","),
+		[conversation?.activities],
+	);
+	const openFile = (path: string, turnId?: string) => {
+		const index = turnId ? (conversation?.turns.findIndex((t) => t.id === turnId) ?? -1) : -1;
+		setTabs((s) => openDiff(s, { path, display: displayPath(path, root), turnId, turnNumber: index >= 0 ? index + 1 : undefined }));
+	};
+
+	// A jump from the rail while a diff shows goes back to the chat first.
+	const pendingJump = useRef<string | null>(null);
+	useEffect(() => {
+		if (tabs.active !== CHAT_TAB) return;
+		const el = scroller.current;
+		if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+		const id = pendingJump.current;
+		pendingJump.current = null;
+		if (id) jumpTo(id);
+	}, [tabs.active]);
+	const jumpFromRail = (activityId: string) => {
+		if (tabs.active === CHAT_TAB) return jumpTo(activityId);
+		pendingJump.current = activityId;
+		setTabs((s) => selectTab(s, CHAT_TAB));
+	};
 
 	// From the rail: bring that step into view, open its output, and flash it.
 	const jumpTo = (activityId: string) => {
-		const el = scroller.current?.querySelector<HTMLElement>(`[data-activity-id="${CSS.escape(activityId)}"]`);
-		if (!el) return;
-		const details = el.querySelector("details");
-		if (details) details.open = true;
+		const root = scroller.current;
+		const el = root?.querySelector<HTMLElement>(`[data-activity-id="${CSS.escape(activityId)}"]`);
+		if (!el || !root) return;
+		// The step may sit inside the turn's folded work, and its own output is a disclosure too.
+		for (let node: HTMLElement | null = el; node && node !== root; node = node.parentElement) {
+			if (node instanceof HTMLDetailsElement) node.open = true;
+		}
 		el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 		el.animate([{ backgroundColor: "var(--color-interactive-active)" }, { backgroundColor: "transparent" }], { duration: 1200, easing: "ease-out" });
 	};
@@ -80,103 +136,210 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	return (
 		<div className="flex min-h-0 flex-1">
 			<div className="flex min-w-0 flex-1 flex-col">
-				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", sidebarOpen ? "pl-4" : "pl-1.5")}>
-					<div className="flex min-w-0 flex-1 items-center gap-2">
+				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-0")}>
+					<div className="flex h-full min-w-0 flex-1 items-center gap-1">
 						<SidebarToggle when="closed" />
-						<SessionGlyph session={session} />
-						<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
-						{session.branch ? (
-							<span className="min-w-0 max-w-[45%] shrink-0 truncate font-mono text-caption text-muted-foreground" title={session.branch}>
-								{session.branch}
-							</span>
-						) : null}
-						<span className="shrink-0 text-caption text-muted-foreground">{session.displayStatus}</span>
+						<TabStrip label="Chat tabs" className="flex-1">
+							<Tab
+								active={tabs.active === CHAT_TAB}
+								onSelect={() => setTabs((s) => selectTab(s, CHAT_TAB))}
+								title={[sessionTitle(session), session.branch, session.displayStatus].filter(Boolean).join(" · ")}
+								pinned
+								// Gives way to the diff tabs, down to a floor; then the strip scrolls under it.
+								className="min-w-40 max-w-[min(26rem,60%)] shrink"
+							>
+								<SessionGlyph session={session} />
+								<span className="min-w-12 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
+								{session.branch ? <span className="min-w-0 max-w-[45%] shrink-[40] truncate font-mono text-caption text-muted-foreground">{session.branch}</span> : null}
+								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{session.displayStatus}</span>
+							</Tab>
+							{tabs.tabs.map((tab) => (
+								<DiffTabButton
+									key={tab.key}
+									tab={tab}
+									active={tabs.active === tab.key}
+									ambiguous={tabs.tabs.some((other) => other !== tab && fileName(other.display) === fileName(tab.display))}
+									onSelect={() => setTabs((s) => selectTab(s, tab.key))}
+									onClose={() => setTabs((s) => closeTab(s, tab.key))}
+								/>
+							))}
+						</TabStrip>
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
 						{/* While the rail shows, its own header has the hide button. */}
 						{!rail.open ? (
-							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title="Show details" onClick={() => setRail({ ...rail, open: true })}>
+							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title="Show details" onClick={() => rail.setOpen(true)}>
 								<PanelRight />
 							</Button>
 						) : null}
 					</div>
 				</header>
-				<WorktreeNote session={session} />
+				{/* The chat stays mounted under a diff tab, so its scroll and draft survive. */}
+				<div className="relative flex min-h-0 flex-1 flex-col">
+					<div inert={activeDiff !== undefined} className="flex min-h-0 flex-1 flex-col">
+						<WorktreeNote session={session} />
 
-				<div
-					ref={scroller}
-					onScroll={(e) => {
-						const el = e.currentTarget;
-						atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-					}}
-					className="min-h-0 flex-1 overflow-y-auto"
-				>
-					<div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-6 py-6">
-						{session.provisionError ? (
-							<Banner tone="error" title="The agent did not start.">
-								<pre className="m-0 max-h-48 overflow-auto font-mono text-caption whitespace-pre-wrap text-muted-foreground">{session.provisionError}</pre>
-							</Banner>
-						) : null}
-						{error ? <Banner tone="error" title={error} /> : null}
-						{items.map((item) => (
-							<TimelineItem key={item.key} item={item} sessionId={session.id} />
-						))}
-						{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
-						{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
+						<div
+							ref={scroller}
+							onScroll={(e) => {
+								const el = e.currentTarget;
+								atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+							}}
+							className="min-h-0 flex-1 overflow-y-auto"
+						>
+							<div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-6 py-6">
+								{session.provisionError ? (
+									<Banner tone="error" title="The agent did not start.">
+										<pre className="m-0 max-h-48 overflow-auto font-mono text-caption whitespace-pre-wrap text-muted-foreground">{session.provisionError}</pre>
+									</Banner>
+								) : null}
+								{error ? <Banner tone="error" title={error} /> : null}
+								{entries.map((entry) =>
+									entry.kind === "work" ? (
+										<WorkBundle key={entry.key} items={entry.items} sessionId={session.id} />
+									) : entry.kind === "files" ? (
+										<TurnFiles key={entry.key} files={entry.files} root={root} onOpen={(file) => openFile(file.path, entry.turnId)} />
+									) : (
+										<TimelineItem key={entry.key} item={entry} sessionId={session.id} />
+									),
+								)}
+								{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
+								{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
+							</div>
+						</div>
+
+						<Composer
+							sessionId={session.id}
+							busy={busy}
+							disabledReason={disabledReason}
+							placeholder={placeholder}
+							conversation={conversation}
+							online={daemon.phase === "ready"}
+						/>
 					</div>
+					{activeDiff ? (
+						<div role="tabpanel" aria-label={`${activeDiff.display}, ${scopeLabel(activeDiff)}`} className="absolute inset-0 z-10 flex flex-col bg-background">
+							<FileDiffView key={activeDiff.key} sessionId={session.id} tab={activeDiff} refreshKey={editsKey} />
+						</div>
+					) : null}
 				</div>
-
-				<Composer
-					sessionId={session.id}
-					busy={busy}
-					disabledReason={disabledReason}
-					placeholder={placeholder}
-					conversation={conversation}
-					online={daemon.phase === "ready"}
-				/>
 			</div>
 			{rail.open ? (
-				<ChatInspector session={session} conversation={conversation} width={rail.width} onResize={(width) => setRail({ ...rail, width }, false)} onResizeEnd={saveRail} onJump={jumpTo} onClose={() => setRail({ ...rail, open: false })} />
+				<ChatInspector
+					session={session}
+					conversation={conversation}
+					width={rail.width}
+					sections={rail.sections}
+					onToggleSection={rail.toggleSection}
+					onResize={rail.setWidth}
+					onResizeEnd={rail.saveWidth}
+					onJump={jumpFromRail}
+					onOpenFile={(path) => openFile(path)}
+					onClose={() => rail.setOpen(false)}
+				/>
 			) : null}
 		</div>
 	);
 }
 
-interface InspectorPrefs {
-	open: boolean;
-	width: number;
+function prefsStorage(): Storage | null {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return null;
+		return window.localStorage;
+	} catch {
+		return null;
+	}
 }
 
-const INSPECTOR_PREFS_KEY = "aors.chat-inspector";
-const DEFAULT_PREFS: InspectorPrefs = { open: true, width: 300 };
-
-/** Whether the details rail is open, and how wide, shared by every chat and kept across restarts. */
-function useInspectorPrefs(): [InspectorPrefs, (next: InspectorPrefs, persist?: boolean) => void, () => void] {
-	const [prefs, setPrefs] = useState<InspectorPrefs>(() => {
-		try {
-			const stored = JSON.parse(localStorage.getItem(INSPECTOR_PREFS_KEY) ?? "null") as Partial<InspectorPrefs> | null;
-			const width = typeof stored?.width === "number" ? Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, stored.width)) : DEFAULT_PREFS.width;
-			return { open: typeof stored?.open === "boolean" ? stored.open : DEFAULT_PREFS.open, width };
-		} catch {
-			return DEFAULT_PREFS;
-		}
-	});
-	// The newest value, so a save after a drag writes where it ended.
-	const latest = useRef(prefs);
-	const save = () => {
-		try {
-			localStorage.setItem(INSPECTOR_PREFS_KEY, JSON.stringify(latest.current));
-		} catch {
-			// Storage can be unavailable; the choice then lasts until the page reloads.
-		}
-	};
-	/** `persist: false` while a drag is under way; `save` then stores the result once. */
-	const update = (next: InspectorPrefs, persist = true) => {
+/**
+ * This chat's details rail: whether it is open, which sections are open, and
+ * the shared width. Open and the sections are read again when the chat
+ * changes, so one chat cannot carry another's rail across.
+ */
+function useSessionRail(sessionId: string) {
+	const [view, setView] = useState<RailView>(() => railView(loadInspectorPrefs(prefsStorage()), sessionId));
+	const latest = useRef(view);
+	const shown = useRef(sessionId);
+	if (shown.current !== sessionId) {
+		shown.current = sessionId;
+		const next = railView(loadInspectorPrefs(prefsStorage()), sessionId);
 		latest.current = next;
-		setPrefs(next);
-		if (persist) save();
+		setView(next);
+	} else {
+		latest.current = view;
+	}
+
+	const commit = (change: (prefs: InspectorPrefsFile) => InspectorPrefsFile, next: RailView) => {
+		const storage = prefsStorage();
+		const prev = loadInspectorPrefs(storage);
+		const stored = change(prev);
+		if (stored !== prev) saveInspectorPrefs(storage, stored);
+		latest.current = next;
+		setView(next);
 	};
-	return [prefs, update, save];
+
+	const setOpen = (open: boolean) => {
+		if (latest.current.open === open) return;
+		commit((prefs) => withSessionOpen(prefs, sessionId, open), { ...latest.current, open });
+	};
+	const toggleSection = (section: InspectorSection) => {
+		const sections = { ...latest.current.sections, [section]: !latest.current.sections[section] };
+		commit((prefs) => withSectionToggled(prefs, sessionId, section), { ...latest.current, sections });
+	};
+	// A drag updates the width live and stores it once, when the drag ends.
+	const setWidth = (width: number) => {
+		const next = clampInspectorWidth(width);
+		if (next === latest.current.width) return;
+		const view = { ...latest.current, width: next };
+		latest.current = view;
+		setView(view);
+	};
+	const saveWidth = () => {
+		const storage = prefsStorage();
+		const prev = loadInspectorPrefs(storage);
+		const stored = withWidth(prev, latest.current.width);
+		if (stored !== prev) saveInspectorPrefs(storage, stored);
+	};
+
+	return { open: view.open, width: view.width, sections: view.sections, setOpen, toggleSection, setWidth, saveWidth };
+}
+
+/** Each chat's tabs for this run of the app, so leaving a chat and coming back keeps them. */
+const tabsByChat = new Map<string, ChatTabs>();
+
+function useChatTabs(sessionId: string): [ChatTabs, (change: (state: ChatTabs) => ChatTabs) => void] {
+	const [state, setState] = useState<ChatTabs>(() => tabsByChat.get(sessionId) ?? NO_TABS);
+	const update = (change: (state: ChatTabs) => ChatTabs) =>
+		setState((prev) => {
+			const next = change(prev);
+			tabsByChat.set(sessionId, next);
+			return next;
+		});
+	return [state, update];
+}
+
+function DiffTabButton({
+	tab,
+	active,
+	ambiguous,
+	onSelect,
+	onClose,
+}: {
+	tab: DiffTab;
+	active: boolean;
+	/** Another open tab has the same file name: say which folder or turn this one is. */
+	ambiguous: boolean;
+	onSelect: () => void;
+	onClose: () => void;
+}) {
+	const name = fileName(tab.display);
+	return (
+		<Tab active={active} onSelect={onSelect} onClose={onClose} closeLabel={`Close ${name}`} title={`${tab.display} · ${scopeLabel(tab)}`} className="max-w-60">
+			<FileDiff aria-hidden size={14} className="shrink-0" />
+			<span className="min-w-0 truncate font-mono text-caption">{name}</span>
+			{ambiguous ? <span className="shrink-0 text-caption text-passive">{scopeLabel(tab)}</span> : null}
+		</Tab>
+	);
 }
 
 function WorktreeNote({ session }: { session: SessionView }) {
@@ -227,6 +390,22 @@ function Banner({ tone, title, children }: { tone: "error" | "info"; title: stri
 			</div>
 			{children}
 		</div>
+	);
+}
+
+function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: string }) {
+	return (
+		<details className="group/work text-label text-muted-foreground">
+			<summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+				<ChevronRight aria-hidden size={14} className="shrink-0 transition-transform group-open/work:rotate-90 motion-reduce:transition-none" />
+				{workLabel(items)}
+			</summary>
+			<div className="mt-2 ml-1.5 flex flex-col gap-2 border-l border-border pl-3">
+				{items.map((item) => (
+					<TimelineItem key={item.key} item={item} sessionId={sessionId} />
+				))}
+			</div>
+		</details>
 	);
 }
 

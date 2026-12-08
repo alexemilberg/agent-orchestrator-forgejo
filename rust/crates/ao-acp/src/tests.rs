@@ -172,11 +172,13 @@ async fn handshake_session_and_a_streamed_turn() {
     assert_eq!(call.status.as_deref(), Some("pending"));
     assert_eq!(call.text, "# Title");
     assert_eq!(call.locations, vec!["/repo/README.md".to_string()]);
+    assert!(call.diffs.is_empty());
     let SessionUpdate::ToolCallUpdate(change) = &updates[2] else {
         panic!()
     };
     assert_eq!(change.status.as_deref(), Some("completed"));
     assert_eq!(change.title, None, "absent fields stay None");
+    assert_eq!(change.diffs, None);
     assert_eq!(
         updates[3],
         SessionUpdate::AgentMessageChunk { text: "Hi".into() }
@@ -303,6 +305,44 @@ async fn rpc_errors_cancel_and_close() {
     assert!(matches!(waiting.await.unwrap(), Err(AcpError::Closed(_))));
     assert!(matches!(next(&mut events).await, Incoming::Closed { .. }));
     assert!(client.prompt("s1", "z").await.is_err());
+}
+
+#[test]
+fn diff_blocks_become_file_diffs() {
+    let change = ToolCallUpdate::from_wire(&json!({
+        "toolCallId": "t1",
+        "content": [
+            { "type": "diff", "path": "/repo/a.rs", "oldText": "a\n", "newText": "b\n" },
+            { "type": "content", "content": { "type": "text", "text": "note" } },
+            { "type": "diff", "path": "/repo/new.rs", "newText": "x\n" },
+            { "type": "diff", "path": "", "newText": "nameless" }
+        ]
+    }));
+    assert_eq!(
+        change.diffs,
+        Some(vec![
+            FileDiff {
+                path: "/repo/a.rs".into(),
+                old_text: Some("a\n".into()),
+                new_text: "b\n".into()
+            },
+            FileDiff {
+                path: "/repo/new.rs".into(),
+                old_text: None,
+                new_text: "x\n".into()
+            },
+        ])
+    );
+    assert_eq!(
+        change.text.as_deref(),
+        Some("Edited /repo/a.rs\nnote\nEdited /repo/new.rs")
+    );
+    // Content without an edit says nothing about the edits.
+    let text_only = ToolCallUpdate::from_wire(&json!({
+        "toolCallId": "t1",
+        "content": [{ "type": "content", "content": { "type": "text", "text": "done" } }]
+    }));
+    assert_eq!(text_only.diffs, None);
 }
 
 #[test]

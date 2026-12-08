@@ -1,9 +1,9 @@
 {
 	"name": "aors-desktop",
-	"productName": "Orchestrator (Rust preview)",
+	"productName": "orc",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Slim Electron supervisor for the Rust port of Agent Orchestrator",
+	"description": "Desktop app for the Rust daemon",
 	"license": "Apache-2.0",
 	"main": ".vite/build/main.js",
 	"scripts": {

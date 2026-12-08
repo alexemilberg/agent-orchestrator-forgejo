@@ -1,4 +1,6 @@
 import type { AorsBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project } from "../shared/bridge";
+import { chatWindowQuery } from "../shared/chat-window";
+import type { DesktopWindowState } from "../shared/window-chrome";
 import { createPreviewChats } from "./preview-chats";
 
 /**
@@ -40,6 +42,8 @@ function previewBridge(): AorsBridge {
 	}
 	let seq = 0;
 	let picks = 0;
+	let desktopWindow: DesktopWindowState = { maximized: false, fullScreen: false };
+	const windowListeners = new Set<(state: DesktopWindowState) => void>();
 	const listeners = new Set<(e: ChangeEvent) => void>();
 	const emit = (type: string, projectId: string, sessionId?: string) => {
 		const event: ChangeEvent = { seq: ++seq, projectId, sessionId, type, payload: { projectId, sessionId }, createdAt: new Date().toISOString() };
@@ -63,6 +67,28 @@ function previewBridge(): AorsBridge {
 		},
 		openPath: async () => ({ ok: false, message: "Opening a folder needs the desktop app." }),
 		copyText: (text) => navigator.clipboard.writeText(text).then(() => true, () => false),
+		platform: typeof navigator === "undefined" ? "win32" : navigator.platform,
+		getWindowState: async () => desktopWindow,
+		onWindowState: (listener) => {
+			windowListeners.add(listener);
+			return () => windowListeners.delete(listener);
+		},
+		windowControl: async (action) => {
+			if (action === "toggle-maximize") {
+				desktopWindow = { ...desktopWindow, maximized: !desktopWindow.maximized };
+				windowListeners.forEach((listener) => listener(desktopWindow));
+			}
+			return true;
+		},
+		getWindowBounds: async () => ({ x: 0, y: 0, width: 1100, height: 720 }),
+		setWindowBounds: async () => true,
+		// A browser tab with the chat route. Its in-memory daemon starts fresh,
+		// so only the seeded chat is there.
+		openChatWindow: async (target) => {
+			const query = new URLSearchParams(window.location.search);
+			for (const [key, value] of Object.entries(chatWindowQuery(target))) query.set(key, value);
+			return window.open(`${window.location.pathname}?${query}`, "_blank") !== null;
+		},
 		request: async <T,>(req: DaemonRequest): Promise<DaemonResponse<T>> => {
 			await new Promise((r) => setTimeout(r, 120));
 			const chat = chats.handle(req);
@@ -83,7 +109,7 @@ function previewBridge(): AorsBridge {
 					return reply(400, {
 						error: "bad_request",
 						code: "PROJECT_UNBORN",
-						message: "Orchestrator needs a Git repository with an initial commit before it can create agent workspaces.",
+						message: "orc needs a Git repository with an initial commit before it can create agent workspaces.",
 						details: { path, suggestedFix: 'Run `git commit --allow-empty -m "initial commit"` in this folder, then try again.' },
 					});
 				}

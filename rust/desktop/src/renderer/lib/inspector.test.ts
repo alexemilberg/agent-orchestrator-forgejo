@@ -91,6 +91,26 @@ describe("changedFiles", () => {
 			{ path: "src/lib.rs", edits: 1, running: false },
 		]);
 	});
+
+	it("adds up each edit's diff, keeping a created file added", () => {
+		const diff = (path: string, status: string, additions: number, deletions: number) => ({ path: `C:\\wt\\s\\${path}`, status, additions, deletions });
+		const files = changedFiles(
+			[
+				act("e1", 1, "file_change", "completed", "Write new.rs", { locations: ["C:\\wt\\s\\new.rs"], diff: [diff("new.rs", "added", 10, 0)] }),
+				act("e2", 2, "file_change", "completed", "Edit a.rs", { locations: ["C:\\wt\\s\\a.rs"], diff: [diff("a.rs", "modified", 3, 1)] }),
+				act("e3", 3, "file_change", "failed", "Edit a.rs", { locations: ["C:\\wt\\s\\a.rs"], diff: [diff("a.rs", "modified", 50, 50)] }),
+				act("e4", 4, "file_change", "completed", "Edit new.rs", { locations: ["C:\\wt\\s\\new.rs"], diff: [diff("new.rs", "modified", 2, 4)] }, "t2"),
+				// A diff without locations still names the file.
+				act("e5", 5, "file_change", "completed", "Edit", { diff: [diff("old.rs", "deleted", 0, 7)] }, "t2"),
+			],
+			"C:\\wt\\s",
+		);
+		expect(files).toEqual([
+			{ path: "old.rs", edits: 1, running: false, status: "deleted", additions: 0, deletions: 7 },
+			{ path: "new.rs", edits: 2, running: false, status: "added", additions: 12, deletions: 4 },
+			{ path: "a.rs", edits: 1, running: false, status: "modified", additions: 3, deletions: 1 },
+		]);
+	});
 });
 
 describe("activityFeed", () => {

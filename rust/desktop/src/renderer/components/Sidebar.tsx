@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -7,6 +7,7 @@ import { StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
+import { ChatContextMenu } from "./ChatContextMenu";
 
 export function Sidebar({
 	daemon,
@@ -46,6 +47,7 @@ export function Sidebar({
 	useEffect(() => {
 		if (ready && !loading) keepOnly(projectIds ? projectIds.split("|") : []);
 	}, [ready, loading, projectIds, keepOnly]);
+	const [width, setWidth, saveWidth] = useSidebarWidth();
 	/** The chat whose End chat confirmation is open. */
 	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
 	useEffect(() => {
@@ -57,7 +59,8 @@ export function Sidebar({
 		return byProject;
 	}, [sessions]);
 	return (
-		<aside className="flex w-[240px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
+		<aside style={{ width }} className="relative flex max-w-[45%] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
+			<SidebarResizeHandle width={width} onResize={(next) => setWidth(next, false)} onResizeEnd={saveWidth} />
 			{/* The toggle leads the row, so it sits where the page header's show button does when the sidebar is hidden. */}
 			<div className="flex h-9 shrink-0 items-center pl-1.5">
 				<SidebarToggle when="open" />
@@ -67,8 +70,7 @@ export function Sidebar({
 					onClick={onHome}
 					className="flex h-full min-w-0 flex-1 items-center gap-1.5 pr-3 pl-1.5 text-left text-control outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 				>
-					<span className="font-semibold">Orchestrator</span>
-					<span className="truncate text-passive">Rust preview</span>
+					<span className="font-semibold">orc</span>
 				</button>
 			</div>
 
@@ -142,39 +144,41 @@ export function Sidebar({
 													const current = s.id === selectedSessionId;
 													const title = sessionTitle(s);
 													return (
-														<li key={s.id} className="group/chat relative">
-															<button
-																type="button"
-																aria-current={current ? "page" : undefined}
-																title={`${title} (${s.displayStatus})`}
-																onClick={() => onSelectSession(project.id, s.id)}
-																className={cn(
-																	"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
-																	"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-																	"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
-																	!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
-																	current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
-																)}
-															>
-																<SessionGlyph session={s} />
-																<span className="truncate">{title}</span>
-															</button>
-															{!s.isTerminated ? (
-																// Row actions show under the pointer or keyboard focus, as in the main app.
-																<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
-																	<Button
-																		variant="quiet"
-																		size="icon-xs"
-																		aria-label={`End chat ${title}`}
-																		title="End chat"
-																		onClick={() => setEnding({ id: s.id, title })}
-																		className="hover:text-destructive focus-visible:text-destructive"
-																	>
-																		<CircleStop />
-																	</Button>
-																</div>
-															) : null}
-														</li>
+														<ChatContextMenu key={s.id} session={s}>
+															<li className="group/chat relative">
+																<button
+																	type="button"
+																	aria-current={current ? "page" : undefined}
+																	title={`${title} (${s.displayStatus})`}
+																	onClick={() => onSelectSession(project.id, s.id)}
+																	className={cn(
+																		"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
+																		"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+																		"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
+																		!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
+																		current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
+																	)}
+																>
+																	<SessionGlyph session={s} />
+																	<span className="truncate">{title}</span>
+																</button>
+																{!s.isTerminated ? (
+																	// Row actions show under the pointer or keyboard focus, as in the main app.
+																	<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
+																		<Button
+																			variant="quiet"
+																			size="icon-xs"
+																			aria-label={`End chat ${title}`}
+																			title="End chat"
+																			onClick={() => setEnding({ id: s.id, title })}
+																			className="hover:text-destructive focus-visible:text-destructive"
+																		>
+																			<CircleStop />
+																		</Button>
+																	</div>
+																) : null}
+															</li>
+														</ChatContextMenu>
 													);
 												})}
 											</ul>
@@ -197,6 +201,86 @@ export function Sidebar({
 				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
 			) : null}
 		</aside>
+	);
+}
+
+/** 180–520px, the same ceiling as the details rail, so either side can grow and still leave the page visible. */
+export const SIDEBAR_MIN_WIDTH = 180;
+export const SIDEBAR_MAX_WIDTH = 520;
+const SIDEBAR_DEFAULT_WIDTH = 240;
+const WIDTH_KEY = "aors.sidebar-width";
+
+function clampSidebarWidth(width: number): number {
+	return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
+}
+
+/** The project sidebar's width, kept across restarts. A drag stores it once, when the pointer is released. */
+function useSidebarWidth(): [number, (width: number, persist?: boolean) => void, () => void] {
+	const [width, setWidth] = useState(() => {
+		try {
+			const stored = Number(localStorage.getItem(WIDTH_KEY));
+			return Number.isFinite(stored) && stored > 0 ? clampSidebarWidth(stored) : SIDEBAR_DEFAULT_WIDTH;
+		} catch {
+			return SIDEBAR_DEFAULT_WIDTH;
+		}
+	});
+	const latest = useRef(width);
+	const save = () => {
+		try {
+			localStorage.setItem(WIDTH_KEY, String(latest.current));
+		} catch {
+			// Storage can be unavailable; the choice then lasts until the page reloads.
+		}
+	};
+	/** `persist: false` while a drag is under way; `save` then stores the result once. */
+	const update = (next: number, persist = true) => {
+		const clamped = clampSidebarWidth(next);
+		latest.current = clamped;
+		setWidth(clamped);
+		if (persist) save();
+	};
+	return [width, update, save];
+}
+
+/** Drag the sidebar's right edge to resize it; arrow keys do the same from the keyboard. */
+function SidebarResizeHandle({ width, onResize, onResizeEnd }: { width: number; onResize: (width: number) => void; onResizeEnd: () => void }) {
+	const drag = useRef<{ x: number; width: number } | null>(null);
+	const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (e.button !== 0) return;
+		e.currentTarget.setPointerCapture(e.pointerId);
+		drag.current = { x: e.clientX, width };
+	};
+	const endDrag = () => {
+		if (!drag.current) return;
+		drag.current = null;
+		onResizeEnd();
+	};
+	return (
+		<div
+			role="separator"
+			aria-orientation="vertical"
+			aria-label="Resize sidebar"
+			aria-valuemin={SIDEBAR_MIN_WIDTH}
+			aria-valuemax={SIDEBAR_MAX_WIDTH}
+			aria-valuenow={width}
+			tabIndex={0}
+			onPointerDown={onPointerDown}
+			onPointerMove={(e) => {
+				if (drag.current) onResize(clampSidebarWidth(drag.current.width + e.clientX - drag.current.x));
+			}}
+			onPointerUp={endDrag}
+			onPointerCancel={endDrag}
+			onKeyDown={(e) => {
+				if (e.key === "ArrowRight") onResize(clampSidebarWidth(width + 16));
+				else if (e.key === "ArrowLeft") onResize(clampSidebarWidth(width - 16));
+				else return;
+				e.preventDefault();
+				onResizeEnd();
+			}}
+			className="group absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize outline-none"
+		>
+			<span className="pointer-events-none absolute inset-y-0 right-[3px] w-0.5 bg-ring opacity-0 transition-opacity duration-150 group-hover:opacity-60 group-focus-visible:opacity-100" />
+		</div>
 	);
 }
 

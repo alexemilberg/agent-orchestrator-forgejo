@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -81,6 +81,13 @@ impl Store {
     /// Opens (creating if needed) the database file and migrates it.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        // Before any other statement. A daemon that just released this file
+        // can still be checkpointing WAL, and the next open's first pragma
+        // then fails at once with "database is locked" unless a busy timeout
+        // is already set. The test that restarts a daemon on the same home
+        // hits that race.
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .context("set busy timeout")?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .context("enable WAL")?;
         Self::init(conn)
@@ -136,7 +143,7 @@ impl Store {
         F: FnOnce(&Connection) -> Result<(R, Vec<NewEvent>)> + Send + 'static,
     {
         self.with_conn(move |conn, live| {
-            let tx = conn.transaction()?;
+            let tx = begin_write(conn)?;
             let (value, events) = f(&tx)?;
             let changes = events
                 .into_iter()
@@ -199,7 +206,7 @@ impl Store {
         event: NewEvent,
     ) -> Result<ChangeEvent> {
         self.with_conn(move |conn, live| {
-            let tx = conn.transaction()?;
+            let tx = begin_write(conn)?;
             tx.execute(
                 "INSERT INTO projects
                      (id, path, display_name, kind, repo_origin_url, session_prefix, registered_at, archived_at)
@@ -241,7 +248,7 @@ impl Store {
     ) -> Result<Option<ChangeEvent>> {
         let id = id.to_string();
         self.with_conn(move |conn, live| {
-            let tx = conn.transaction()?;
+            let tx = begin_write(conn)?;
             let changed = tx
                 .execute(
                     "UPDATE projects SET archived_at = ?2 WHERE id = ?1 AND archived_at IS NULL",
@@ -283,6 +290,18 @@ impl Store {
         })
         .await
     }
+}
+
+/// A write transaction that takes the database's write lock up front.
+///
+/// A deferred transaction that reads before it writes cannot wait for another
+/// connection's write under WAL: SQLite answers "database is locked" at once,
+/// without the busy timeout. Another connection does write while a daemon
+/// starts on a home whose previous daemon's chat tasks are still finishing
+/// (a restart), so the first write there failed now and then. `BEGIN
+/// IMMEDIATE` waits for the lock like any other statement.
+pub(crate) fn begin_write(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 fn insert_event(tx: &Connection, event: NewEvent) -> Result<ChangeEvent> {

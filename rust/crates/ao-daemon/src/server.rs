@@ -112,7 +112,22 @@ pub async fn serve(
 /// lifetime, so two daemons never share one home (and, from Phase 1, one
 /// database). The OS drops the lock when the process exits, even on a crash,
 /// so a stale lock file never blocks a restart.
-fn acquire_instance_lock(paths: &Paths) -> Result<File> {
+///
+/// The lock is released explicitly when the daemon stops, not left to the
+/// file's close. On Unix it belongs to the open file description, and a child
+/// another thread is forking holds a copy of every descriptor until it execs;
+/// closing ours would then leave the lock held a moment longer, and a daemon
+/// started right after on the same home would be refused. Unlocking releases
+/// it whatever copies exist.
+struct InstanceLock(File);
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn acquire_instance_lock(paths: &Paths) -> Result<InstanceLock> {
     let path = paths.home.join("aors.lock");
     let file = File::options()
         .create(true)
@@ -121,7 +136,7 @@ fn acquire_instance_lock(paths: &Paths) -> Result<File> {
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(InstanceLock(file)),
         Err(TryLockError::WouldBlock) => {
             let detail = match runfile::read(&paths.run_file) {
                 Ok(Some(info)) => format!(" (pid {}, port {})", info.pid, info.port),
@@ -209,7 +224,7 @@ mod tests {
     async fn start(paths: Paths) -> Running {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
+        let mut task = tokio::spawn(async move {
             serve(
                 &paths,
                 ServeOptions::default(),
@@ -222,11 +237,29 @@ mod tests {
             )
             .await
         });
-        let info = ready_rx.await.expect("daemon did not become ready");
+        // Prefer the ready signal. If the task ends first, its error is the
+        // reason the daemon never became ready (a dropped ready channel says
+        // only that the sender went away).
+        let info = tokio::select! {
+            biased;
+            info = ready_rx => match info {
+                Ok(info) => info,
+                Err(_) => panic!("daemon did not become ready: {}", task_failure(task.await)),
+            },
+            result = &mut task => panic!("daemon did not become ready: {}", task_failure(result)),
+        };
         Running {
             info,
             stop: stop_tx,
             task,
+        }
+    }
+
+    fn task_failure(result: Result<Result<()>, tokio::task::JoinError>) -> String {
+        match result {
+            Ok(Ok(())) => "daemon exited before it was ready".to_string(),
+            Ok(Err(err)) => format!("{err:#}"),
+            Err(err) => format!("daemon task panicked: {err}"),
         }
     }
 

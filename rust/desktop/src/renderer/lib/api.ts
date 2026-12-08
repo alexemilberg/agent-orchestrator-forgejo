@@ -1,4 +1,4 @@
-import type { ApiErrorBody, ConversationSnapshot, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
+import type { ApiErrorBody, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -40,6 +40,9 @@ export const api = {
 	setSessionSettings: (id: string, settings: TurnSettings) => call<TurnSettings>("PATCH", `${sessionPath(id)}/conversation/settings`, settings),
 	endSession: (id: string) => call<{ ok: boolean; sessionId: string }>("DELETE", sessionPath(id)),
 	getConversation: (id: string) => call<ConversationSnapshot>("GET", `${sessionPath(id)}/conversation`),
+	/** One file's edits; `turnId` limits them to that turn. */
+	getFileDiff: (id: string, path: string, turnId?: string) =>
+		call<FileDiffResponse>("GET", `${sessionPath(id)}/conversation/file-diff?path=${encodeURIComponent(path)}${turnId ? `&turnId=${encodeURIComponent(turnId)}` : ""}`),
 	sendMessage: (id: string, text: string, clientMessageId: string) =>
 		call<{ duplicate: boolean; turnId: string; state: string }>("POST", `${sessionPath(id)}/conversation/messages`, { text, clientMessageId }),
 	interrupt: (id: string) => call<unknown>("POST", `${sessionPath(id)}/conversation/interrupt`),

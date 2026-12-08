@@ -38,6 +38,8 @@ use chrono::Utc;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+
+use crate::{diff_stats, file_diff};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::envelope::ApiError;
@@ -192,13 +194,18 @@ fn tool_status(status: Option<&str>) -> &'static str {
 }
 
 fn tool_detail(call: &ToolCall) -> Value {
-    json!({
+    let mut detail = json!({
         "toolCallId": call.tool_call_id,
         "toolKind": call.kind,
         "rawInput": call.raw_input,
         "text": call.text,
         "locations": call.locations,
-    })
+    });
+    if !call.diffs.is_empty() {
+        detail["diff"] = diff_stats::tool_files_value(&call.diffs);
+        detail["edits"] = file_diff::tool_edits_value(&call.diffs);
+    }
+    detail
 }
 
 impl Actor {
@@ -1292,6 +1299,7 @@ fn update_tool(
             text: change.text.clone().unwrap_or_default(),
             raw_input: change.raw_input.clone(),
             locations: change.locations.clone().unwrap_or_default(),
+            diffs: change.diffs.clone().unwrap_or_default(),
         };
         return insert_tool(c, session, turn, &call);
     };
@@ -1310,6 +1318,10 @@ fn update_tool(
     }
     if let Some(locations) = &change.locations {
         detail["locations"] = json!(locations);
+    }
+    if let Some(diffs) = &change.diffs {
+        detail["diff"] = diff_stats::tool_files_value(diffs);
+        detail["edits"] = file_diff::tool_edits_value(diffs);
     }
     conversation::update_activity(
         c,

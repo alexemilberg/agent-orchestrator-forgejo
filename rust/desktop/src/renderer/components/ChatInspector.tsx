@@ -5,7 +5,14 @@ import { cn } from "@/lib/utils";
 import type { ConversationSnapshot, SessionView } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 import { contextReading, formatTokens } from "../lib/composer-settings";
-import { buildInspector, feedTime, formatDuration, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
+import { buildInspector, feedTime, formatDuration, type ChangedFile, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
+import { INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, type InspectorSection } from "../lib/inspector-prefs";
+import { ChangeCounts, StatusMark } from "./ChangeMarks";
+import { FilePath } from "./FilePath";
+import { ShowAllFiles } from "./TurnFiles";
+
+/** Changed files the rail lists before "Show all"; the rest open in place. */
+export const RAIL_FILES_SHOWN = 5;
 
 /**
  * The chat's right rail (after the main app's session inspector): what the
@@ -13,9 +20,6 @@ import { buildInspector, feedTime, formatDuration, type ChatStatusTone, type Fee
  * and permission requests, and where it works. Clicking a feed row scrolls
  * the chat to that step.
  */
-
-export const INSPECTOR_MIN_WIDTH = 240;
-export const INSPECTOR_MAX_WIDTH = 520;
 
 const STATUS_DOT: Record<ChatStatusTone, string> = {
 	working: "bg-status-working animate-pulse motion-reduce:animate-none",
@@ -49,7 +53,10 @@ export function ChatInspector({
 	onResize,
 	onResizeEnd,
 	onJump,
+	onOpenFile,
 	onClose,
+	sections,
+	onToggleSection,
 }: {
 	session: SessionView;
 	conversation: ConversationSnapshot | null;
@@ -58,7 +65,12 @@ export function ChatInspector({
 	/** A resize ended: store the width. */
 	onResizeEnd: () => void;
 	onJump: (activityId: string) => void;
+	/** A "Files changed" row: open that file's diff across the chat. */
+	onOpenFile: (path: string) => void;
 	onClose: () => void;
+	/** Which sections this chat left open. */
+	sections: Record<InspectorSection, boolean>;
+	onToggleSection: (section: InspectorSection) => void;
 }) {
 	const model = buildInspector(session, conversation);
 	const reading = contextReading(conversation?.usage);
@@ -79,7 +91,7 @@ export function ChatInspector({
 				</Button>
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto py-2">
-				<Section title="Status">
+				<Section title="Status" open={sections.status} onToggle={() => onToggleSection("status")}>
 					<div className="flex flex-col gap-1.5 px-1.5">
 						<div className="flex items-center gap-2 text-body">
 							<span aria-hidden className={cn("inline-block size-2 shrink-0 rounded-full", STATUS_DOT[model.status.tone])} />
@@ -103,7 +115,7 @@ export function ChatInspector({
 				</Section>
 
 				{model.plan ? (
-					<Section title="Plan" meta={`${model.plan.done}/${model.plan.total}`}>
+					<Section title="Plan" meta={`${model.plan.done}/${model.plan.total}`} open={sections.plan} onToggle={() => onToggleSection("plan")}>
 						<ul className="m-0 flex list-none flex-col gap-1 px-1.5 text-label">
 							{model.plan.entries.map((entry, i) => {
 								const Mark = entry.status === "completed" ? CircleCheck : entry.status === "in_progress" ? CircleDot : Circle;
@@ -118,27 +130,15 @@ export function ChatInspector({
 					</Section>
 				) : null}
 
-				<Section title="Files changed" meta={model.files.length ? String(model.files.length) : undefined}>
+				<Section title="Files changed" meta={model.files.length ? String(model.files.length) : undefined} open={sections.files} onToggle={() => onToggleSection("files")}>
 					{model.files.length === 0 ? (
 						<Empty>No edits yet.</Empty>
 					) : (
-						<ul className="m-0 flex list-none flex-col p-0">
-							{model.files.map((file) => (
-								<li key={file.path} className="flex h-7 items-center gap-2 rounded-md px-1.5 text-label" title={file.path}>
-									{file.running ? (
-										<LoaderCircle aria-label="Editing" size={12} className="shrink-0 animate-spin text-status-working motion-reduce:animate-none" />
-									) : (
-										<FilePen aria-hidden size={12} className="shrink-0 text-muted-foreground" />
-									)}
-									<FilePath path={file.path} />
-									{file.edits > 1 ? <span className="shrink-0 font-mono text-caption tabular-nums text-passive">×{file.edits}</span> : null}
-								</li>
-							))}
-						</ul>
+						<RailFiles key={session.id} files={model.files} onOpenFile={onOpenFile} />
 					)}
 				</Section>
 
-				<Section title="Activity" meta={model.feedTotal > model.feed.length ? `${model.feed.length} of ${model.feedTotal}` : model.feed.length ? String(model.feed.length) : undefined}>
+				<Section title="Activity" meta={model.feedTotal > model.feed.length ? `${model.feed.length} of ${model.feedTotal}` : model.feed.length ? String(model.feed.length) : undefined} open={sections.activity} onToggle={() => onToggleSection("activity")}>
 					{model.feed.length === 0 ? (
 						<Empty>Commands, edits and permission requests show up here.</Empty>
 					) : (
@@ -150,7 +150,7 @@ export function ChatInspector({
 					)}
 				</Section>
 
-				<Section title="Workspace">
+				<Section title="Workspace" open={sections.workspace} onToggle={() => onToggleSection("workspace")}>
 					<dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 px-1.5 text-label">
 						{session.branch ? <Fact label="Branch" value={session.branch} mono /> : null}
 						{session.workspace?.base ? <Fact label="Based on" value={`${session.workspace.base.ref} @ ${session.workspace.base.sha.slice(0, 8)}`} mono /> : null}
@@ -166,8 +166,7 @@ export function ChatInspector({
 	);
 }
 
-function Section({ title, meta, children }: { title: string; meta?: string; children: ReactNode }) {
-	const [open, setOpen] = useState(true);
+function Section({ title, meta, open, onToggle, children }: { title: string; meta?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
 	const id = useId();
 	const Chevron = open ? ChevronDown : ChevronRight;
 	return (
@@ -177,7 +176,7 @@ function Section({ title, meta, children }: { title: string; meta?: string; chil
 					type="button"
 					aria-expanded={open}
 					aria-controls={id}
-					onClick={() => setOpen((v) => !v)}
+					onClick={onToggle}
 					className="flex w-full items-center gap-2 rounded-md p-1.5 text-left text-label text-muted-foreground outline-none select-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
 				>
 					<span className="min-w-0 flex-1">{title}</span>
@@ -191,6 +190,48 @@ function Section({ title, meta, children }: { title: string; meta?: string; chil
 				</div>
 			) : null}
 		</section>
+	);
+}
+
+/**
+ * The chat's changed files, newest first: the first {@link RAIL_FILES_SHOWN},
+ * and the rest behind "Show all". Clicking one opens its diff across the chat.
+ */
+function RailFiles({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile: (path: string) => void }) {
+	const [expanded, setExpanded] = useState(false);
+	const listId = useId();
+	const shown = expanded ? files : files.slice(0, RAIL_FILES_SHOWN);
+	return (
+		<div className="flex flex-col">
+			<ul id={listId} className="m-0 flex list-none flex-col p-0">
+				{shown.map((file) => (
+					<li key={file.path} title={`${file.path}: show the diff`}>
+						<button
+							type="button"
+							onClick={() => onOpenFile(file.path)}
+							className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left text-label outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							{file.running ? (
+								<span className="flex w-3.5 shrink-0 justify-center">
+									<LoaderCircle aria-label="Editing" size={12} className="animate-spin text-status-working motion-reduce:animate-none" />
+								</span>
+							) : (
+								<StatusMark status={file.status} />
+							)}
+							<FilePath path={file.path} />
+							{file.additions || file.deletions ? (
+								<ChangeCounts additions={file.additions} deletions={file.deletions} />
+							) : file.edits > 1 ? (
+								<span className="shrink-0 font-mono text-caption tabular-nums text-passive">×{file.edits}</span>
+							) : null}
+						</button>
+					</li>
+				))}
+			</ul>
+			{files.length > RAIL_FILES_SHOWN ? (
+				<ShowAllFiles total={files.length} expanded={expanded} listId={listId} onToggle={() => setExpanded((open) => !open)} />
+			) : null}
+		</div>
 	);
 }
 
@@ -209,20 +250,10 @@ function Fact({ label, value, mono = false, className }: { label: string; value:
 	);
 }
 
-/** The file name stays whole; a long folder is cut at its start. */
-function FilePath({ path }: { path: string }) {
-	const cut = path.lastIndexOf("/");
-	const dir = cut >= 0 ? path.slice(0, cut + 1) : "";
-	const name = cut >= 0 ? path.slice(cut + 1) : path;
-	return (
-		<span className="flex min-w-0 flex-1 font-mono text-caption">
-			{/* Right-to-left so a long folder loses its start; the marks keep the slashes in place. */}
-			{dir ? <span className="min-w-0 truncate text-passive [direction:rtl]">{`‎${dir}‎`}</span> : null}
-			<span className="shrink-0">{name}</span>
-		</span>
-	);
-}
-
+/**
+ * A long folder is cut at its start first; the file name is cut at its end
+ * only once the folder is gone, so the row never overflows the rail.
+ */
 function TurnLine({ turn }: { turn: TurnSummary }) {
 	const now = useNow(turn.running);
 	const end = turn.completedAt ? Date.parse(turn.completedAt) : now;
