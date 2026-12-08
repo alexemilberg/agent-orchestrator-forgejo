@@ -1,43 +1,22 @@
 # CLAUDE.md
 
-Read and follow [`AGENTS.md`](AGENTS.md) for repository layout, commands, coding conventions, and hard rules.
+Read and follow [`AGENTS.md`](AGENTS.md) for repository layout, commands,
+coding conventions, and hard rules. The product is the Rust port in `rust/`;
+`legacy/agent-orchestrator` is the old app, kept read-only for reference.
 
 ## App state lives under `~/.ao` only
 
-All app state, the daemon's data dir, `running.json`, worktrees, and the Electron
-supervisor's `userData` (Chromium cache, cookies, local/session storage, crash
-dumps), must resolve under `~/.ao` (overridable via `AO_DATA_DIR`/`AO_RUN_FILE`).
-Never write AO state to `~/Library/Application Support` or any other OS-default
-app-data location. The read exceptions are an explicit user-initiated import
-from a validated Chrome, Firefox, or Safari profile: read known source files
-without modifying them and keep snapshots and results under `~/.ao`; and chat
-import reading Conductor's `com.conductor.app/conductor.db` with SQLite
-`mode=ro`, never writing or checkpointing it. One
-write exception is Chrome mode's native-messaging host manifest, which Chrome
-only reads from its own `NativeMessagingHosts` directory: written only by an
-explicit `ao browser chrome setup`, removed by `remove`, pointing at a wrapper
-under `~/.ao` and holding no AO state. Likewise `ao service install` writes
-one launchd/systemd user service file (removed by `ao service uninstall`)
-holding only the `ao serve --foreground` command line and environment.
-`frontend/src/main.ts` pins Electron's `userData` to
-`~/.ao/electron`; do not remove that override. See the hard rule in `AGENTS.md`.
+All of orc's state, the `aors` daemon's home (`~/.ao/rust`, overridable via
+`AORS_HOME`), its run file, worktrees, and the Electron app's `userData`
+(Chromium cache, cookies, local/session storage, crash dumps), must resolve
+under `~/.ao`. Never write state to `~/Library/Application Support`,
+`%APPDATA%` or any other OS-default app-data location. `rust/desktop/src/main.ts`
+pins Electron's `userData` under `~/.ao`; do not remove that override.
 
 ## Design system
 
-Always read [`DESIGN.md`](DESIGN.md) before making any visual or UI decision.
-`DESIGN.md` is the current design standard and review guide. Use the approved,
-repo-local reference files listed in its "Reference implementation map". Do not
-infer a visual rule from another screen just because that screen exists today.
-When current code conflicts with the guide, preserve functional behavior and
-move the surface toward the guide in the smallest safe change. Build new UI
-from shadcn primitives (`components/ui/*`) where a component fits, and log a
-targeted migration when an existing mismatch needs broader work.
-
-When showing or demoing frontend changes, run `ao preview [url]` from inside the
-session so the change renders in the desktop browser panel (the inspector rail's
-Browser tab); do not just describe it. A new `ao preview` target, `ao browser open`,
-or `ao browser tab new` reveals Browser for the session being viewed. Revealing
-opens the inspector and selects Browser without changing the routed session,
-project, or OS window focus. Passive browser activity (`snapshot`, `click`,
-`fill`, `errors`, etc.) only badges a hidden Browser tab as unseen. Mention
-"check the Browser tab" when passive activity is the only update.
+Read [`DESIGN.md`](DESIGN.md) before making any visual or UI decision. Its
+reference files are in the old app (`legacy/agent-orchestrator`, fetch it with
+`git submodule update --init legacy/agent-orchestrator`). Build new UI from the
+shadcn primitives in `rust/desktop/src/renderer/components/ui` where a
+component fits.

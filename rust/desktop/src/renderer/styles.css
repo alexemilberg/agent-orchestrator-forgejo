@@ -1,21 +1,21 @@
 /*
  * Renderer styles for the slim Rust-preview app.
  *
- * Design tokens come straight from the main app (frontend/src/styles/tokens.css)
- * so both apps share one palette, type scale and spacing. The @theme mapping
- * and the classic filled-button rules below are copied verbatim from
- * frontend/src/renderer/styles.css so the copied shadcn primitives render the
- * same; refresh them from there when they change. See DESIGN.md.
+ * Design tokens (./tokens.css) were taken over from the old Electron app
+ * (legacy/agent-orchestrator/frontend/src/styles/tokens.css), and the @theme
+ * mapping and classic filled-button rules below were copied from its
+ * frontend/src/renderer/styles.css, so the copied shadcn primitives render the
+ * same. They are maintained here now. See DESIGN.md.
  */
 @import "tailwindcss";
-@import "../../../../frontend/src/styles/tokens.css";
+@import "./tokens.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 @import "./components/ui/button.css";
 
 @custom-variant dark (&:is(.dark *, :root:not([data-theme="light"]) *));
 
-/* ── Copied from frontend/src/renderer/styles.css: @theme inline ── */
+/* ── Copied from the old app's frontend/src/renderer/styles.css: @theme inline ── */
 @theme inline {
 	--font-sans: var(--font-family-base);
 	--font-mono: var(--font-family-mono);

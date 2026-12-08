@@ -1,4 +1,8 @@
-[submodule "private/ao-cloud"]
-	path = private/ao-cloud
-	url = https://github.com/Untrivial-ai/ao-cloud.git
-	update = none
+# The old Go + Electron Agent Orchestrator app (the fork of
+# OrchestratorInc/agent-orchestrator with Forgejo support), kept for reference
+# only. It is pinned to the last main commit that still contained it.
+# Fetch it with: git submodule update --init legacy/agent-orchestrator
+[submodule "legacy/agent-orchestrator"]
+	path = legacy/agent-orchestrator
+	url = https://github.com/alexemilberg/agent-orchestrator-forgejo.git
+	shallow = true
