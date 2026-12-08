@@ -1,0 +1,228 @@
+name: Rust port release
+
+# Fork-only workflow: builds orc, the Rust port's desktop app (rust/desktop
+# with the aors daemon and the Claude Code ACP runtime inside), and publishes
+# it as a GitHub Release. The port has its own version, kept in rust/Cargo.toml
+# and rust/desktop/package.json (rust/tools/release/version.mjs checks and sets
+# it), and its own tags: orc-v<version>, apart from the fork's v<version>
+# desktop releases.
+#
+# - A push to main that passes the "Rust port" workflow releases the version in
+#   the code if it has no release yet; any other push is a no-op. So: bump the
+#   version in a PR, merge it, and the release follows.
+# - Run it by hand from the Actions tab to release a ref whose version has no
+#   release yet.
+# - Pull requests that change the release machinery build without releasing.
+#
+# Windows x64 only for now: a portable zip. Builds are unsigned, so Windows
+# SmartScreen warns on first launch.
+
+on:
+  workflow_run:
+    workflows: [Rust port]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to build"
+        type: string
+        default: main
+  pull_request:
+    paths:
+      - ".github/workflows/rust-release.yml"
+      - "rust/tools/release/**"
+      - "rust/desktop/forge.config.ts"
+      - "rust/desktop/scripts/prepare-package.mjs"
+      - "rust/desktop/package.json"
+
+permissions:
+  contents: read
+
+# One release at a time; a pull request's newer run replaces its older one.
+concurrency:
+  group: rust-release-${{ github.event.pull_request.number || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    # Automatic releases only follow a green "Rust port" run for a push to this
+    # repository's main (the branch filter alone also matches another
+    # repository's main in a pull request).
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      release: ${{ steps.decide.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || inputs.ref || github.sha }}
+
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - id: version
+        name: Read the version
+        run: node rust/tools/release/version.mjs check --github-output
+
+      - id: decide
+        name: Decide whether to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            echo "Pull request: build only."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            if [ "$EVENT" = "workflow_dispatch" ]; then
+              echo "::error::$TAG already exists. Bump the version (node rust/tools/release/version.mjs set <version>) first."
+              exit 1
+            fi
+            echo "$TAG already exists: nothing to release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Releasing $TAG."
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: prepare
+    # A push that changes no version needs no build.
+    if: needs.prepare.outputs.release == 'true' || github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: rust-release-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: rust-release-${{ runner.os }}-
+
+      # Node 24: Electron Forge 7 cannot package on Node 26 (see
+      # rust/desktop/scripts/prepare-package.mjs).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            rust/desktop/package-lock.json
+            frontend/acp-runtime/package-lock.json
+
+      - name: Install
+        working-directory: rust/desktop
+        run: npm ci --no-audit --no-fund
+
+      # premake builds the release aors and the ACP runtime, then Forge
+      # packages the app and zips it.
+      - name: Make
+        working-directory: rust/desktop
+        run: npm run make
+
+      - name: Check the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          resources=rust/desktop/out/orc-win32-x64/resources
+          test -f "$resources/aors.exe"
+          test -f "$resources/acp-runtime/node/node.exe"
+          test -f "$resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+          reported="$("$resources/aors.exe" --version)"
+          echo "$reported"
+          test "$reported" = "aors $VERSION"
+
+      - name: Name the zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist
+          zips=(rust/desktop/out/make/zip/win32/x64/*.zip)
+          test "${#zips[@]}" -eq 1
+          name="orc-$VERSION-windows-x64.zip"
+          mv "${zips[0]}" "dist/$name"
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          ls -l dist
+          cat dist/*.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orc-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
+
+  release:
+    needs: [prepare, windows]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: orc-windows-x64
+          path: dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          orc $VERSION, the desktop app for the Rust port of Agent Orchestrator.
+
+          **Windows x64:** download \`orc-$VERSION-windows-x64.zip\`, unpack it anywhere and run \`orc.exe\`. The build is unsigned, so Windows SmartScreen asks for confirmation on first launch ("More info" → "Run anyway").
+
+          orc drives your own Claude Code: install it and sign in first (\`claude\` on PATH or \`~/.local/bin/claude\`). Its state lives in \`~/.ao/rust\`.
+          EOF
+          args=(--repo "$GITHUB_REPOSITORY" --target "$SHA" --title "orc $VERSION" --notes-file notes.md)
+          [ "$PRERELEASE" = "true" ] && args+=(--prerelease) || args+=(--latest=false)
+          # Changes since the previous orc release, when there is one.
+          previous="$(git tag --list 'orc-v*' --sort=-v:refname | grep -vx "$TAG" | head -n 1 || true)"
+          if [ -n "$previous" ]; then
+            args+=(--generate-notes --notes-start-tag "$previous")
+          fi
+          gh release create "$TAG" "${args[@]}" dist/*
