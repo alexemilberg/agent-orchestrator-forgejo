@@ -1,8 +1,9 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { IPC, type ChangeEvent, type DaemonState } from "./shared/bridge";
+import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatWindowTarget } from "./shared/chat-window";
 import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
@@ -22,13 +23,23 @@ if (!app.requestSingleInstanceLock()) {
 	app.quit();
 }
 
+/** The full app: sidebar and every page. */
 let mainWindow: BrowserWindow | null = null;
+/** Chats opened in windows of their own, by session id. Opening one again brings its window forward. */
+const chatWindows = new Map<string, BrowserWindow>();
+/** Every window this app made. Only these may call the IPC handlers. */
+const appWindows = new Set<BrowserWindow>();
 
-// Live changes from the daemon, forwarded to the window.
+/** Sends to every open window: each one shows the same daemon. */
+function broadcast(channel: string, payload: unknown): void {
+	for (const win of appWindows) {
+		if (!win.isDestroyed()) win.webContents.send(channel, payload);
+	}
+}
+
+// Live changes from the daemon, forwarded to every window.
 const events = new EventStream({
-	onEvent: (event: ChangeEvent) => {
-		mainWindow?.webContents.send(IPC.event, event);
-	},
+	onEvent: (event: ChangeEvent) => broadcast(IPC.event, event),
 });
 
 const daemon = new DaemonSupervisor({
@@ -43,30 +54,32 @@ const daemon = new DaemonSupervisor({
 			exists: existsSync,
 		}),
 	onState: (state: DaemonState) => {
-		mainWindow?.webContents.send(IPC.stateChanged, state);
+		broadcast(IPC.stateChanged, state);
 		const connection = daemon.connection();
 		if (connection) events.start(connection.port, connection.token);
 		else events.stop();
 	},
 });
 
-/** Only our own window may call the IPC handlers. */
-function fromMainWindow(event: IpcMainInvokeEvent): boolean {
-	return mainWindow !== null && event.sender === mainWindow.webContents;
+/** The app window that sent `event`. Anything else (another page, a frame) is refused. */
+function senderWindow(event: IpcMainInvokeEvent): BrowserWindow {
+	const win = BrowserWindow.fromWebContents(event.sender);
+	if (!win || win.isDestroyed() || !appWindows.has(win) || win.webContents !== event.sender) throw new Error("forbidden");
+	return win;
 }
 
 ipcMain.handle(IPC.getState, (event) => {
-	if (!fromMainWindow(event)) throw new Error("forbidden");
+	senderWindow(event);
 	return daemon.getState();
 });
 
 ipcMain.handle(IPC.restart, async (event) => {
-	if (!fromMainWindow(event)) throw new Error("forbidden");
+	senderWindow(event);
 	await daemon.restart();
 });
 
 ipcMain.handle(IPC.request, (event, raw: unknown) => {
-	if (!fromMainWindow(event)) throw new Error("forbidden");
+	senderWindow(event);
 	const checked = validateDaemonRequest(raw);
 	if (!checked.ok) {
 		return { status: 400, ok: false, body: { error: "bad_request", code: "INVALID_BRIDGE_REQUEST", message: checked.reason } };
@@ -75,13 +88,13 @@ ipcMain.handle(IPC.request, (event, raw: unknown) => {
 });
 
 ipcMain.handle(IPC.pickFolder, async (event) => {
-	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
-	const result = await dialog.showOpenDialog(mainWindow, { title: "Add project", properties: ["openDirectory"] });
+	const win = senderWindow(event);
+	const result = await dialog.showOpenDialog(win, { title: "Add project", properties: ["openDirectory"] });
 	return result.canceled ? null : (result.filePaths[0] ?? null);
 });
 
 ipcMain.handle(IPC.openPath, async (event, raw: unknown) => {
-	if (!fromMainWindow(event)) throw new Error("forbidden");
+	senderWindow(event);
 	const checked = validateOpenPath(raw);
 	if (!checked.ok) return { ok: false, message: checked.reason };
 	const error = await shell.openPath(checked.path);
@@ -91,41 +104,46 @@ ipcMain.handle(IPC.openPath, async (event, raw: unknown) => {
 // The native clipboard, not `navigator.clipboard`: that needs the document
 // focused and a permission the renderer cannot prompt for.
 ipcMain.handle(IPC.copyText, (event, raw: unknown) => {
-	if (!fromMainWindow(event)) throw new Error("forbidden");
+	senderWindow(event);
 	const checked = validateClipboardText(raw);
 	if (!checked.ok) return false;
 	clipboard.writeText(checked.text);
 	return true;
 });
 
-ipcMain.handle(IPC.windowGetState, (event) => {
-	if (!fromMainWindow(event)) throw new Error("forbidden");
-	return currentWindowState();
-});
+// Window controls act on the window that asked.
+ipcMain.handle(IPC.windowGetState, (event) => windowState(senderWindow(event)));
 
 ipcMain.handle(IPC.windowControl, (event, raw: unknown) => {
-	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
+	const win = senderWindow(event);
 	if (!isWindowControl(raw)) return false;
-	if (raw === "minimize") mainWindow.minimize();
+	if (raw === "minimize") win.minimize();
 	else if (raw === "toggle-maximize") {
-		if (mainWindow.isMaximized()) mainWindow.unmaximize();
-		else mainWindow.maximize();
-	} else mainWindow.close();
+		if (win.isMaximized()) win.unmaximize();
+		else win.maximize();
+	} else win.close();
 	return true;
 });
 
 ipcMain.handle(IPC.windowGetBounds, (event) => {
-	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
-	const bounds = mainWindow.getBounds();
+	const bounds = senderWindow(event).getBounds();
 	return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
 });
 
 ipcMain.handle(IPC.windowSetBounds, (event, raw: unknown) => {
-	if (!fromMainWindow(event) || !mainWindow) throw new Error("forbidden");
-	if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return false;
+	const win = senderWindow(event);
+	if (win.isMaximized() || win.isFullScreen()) return false;
 	const bounds = validateWindowBounds(raw);
 	if (!bounds) return false;
-	mainWindow.setBounds(bounds);
+	win.setBounds(bounds);
+	return true;
+});
+
+ipcMain.handle(IPC.windowOpenChat, (event, raw: unknown) => {
+	const from = senderWindow(event);
+	const target = validateChatWindowTarget(raw);
+	if (!target) return false;
+	openChatWindow(target, from);
 	return true;
 });
 
@@ -135,22 +153,32 @@ function devServerUrl(): string | undefined {
 		: undefined;
 }
 
-function currentWindowState(): DesktopWindowState {
-	const win = mainWindow;
-	if (!win) return { maximized: false, fullScreen: false };
+function windowState(win: BrowserWindow): DesktopWindowState {
 	return { maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
 }
 
-function publishWindowState(): void {
-	const win = mainWindow;
-	if (!win || win.isDestroyed()) return;
-	win.webContents.send(IPC.windowState, currentWindowState());
+/**
+ * The window and taskbar icon on Windows and Linux, and the Dock icon when
+ * running unpackaged on macOS. A development run reads `assets/` beside the
+ * build output (`.vite/build`); a packaged app reads the copy Forge put in
+ * Resources.
+ */
+function windowIconPath(): string | undefined {
+	const file = process.platform === "win32" ? "icon.ico" : "icon.png";
+	const candidate = app.isPackaged
+		? path.join(process.resourcesPath, file)
+		: path.join(__dirname, "../../assets", file);
+	return existsSync(candidate) ? candidate : undefined;
 }
 
-function createWindow(): void {
-	mainWindow = new BrowserWindow({
-		width: WINDOW_DEFAULT.width,
-		height: WINDOW_DEFAULT.height,
+/**
+ * A window showing the renderer: the main app, or one chat when `query`
+ * names it. Every window gets the same frame, guards and preload.
+ */
+function createAppWindow(options: { bounds: { x?: number; y?: number; width: number; height: number }; query?: Record<string, string> }): BrowserWindow {
+	const win = new BrowserWindow({
+		...options.bounds,
+		icon: windowIconPath(),
 		minWidth: WINDOW_MIN.width,
 		minHeight: WINDOW_MIN.height,
 		title: "orc",
@@ -167,23 +195,25 @@ function createWindow(): void {
 			nodeIntegration: false,
 		},
 	});
+	appWindows.add(win);
 
-	mainWindow.once("ready-to-show", () => mainWindow?.show());
-	mainWindow.on("maximize", publishWindowState);
-	mainWindow.on("unmaximize", publishWindowState);
-	mainWindow.on("enter-full-screen", publishWindowState);
-	mainWindow.on("leave-full-screen", publishWindowState);
-	if (process.platform !== "darwin") mainWindow.setMenuBarVisibility(false);
-	mainWindow.on("closed", () => {
-		mainWindow = null;
-	});
+	const publishState = () => {
+		if (!win.isDestroyed()) win.webContents.send(IPC.windowState, windowState(win));
+	};
+	win.once("ready-to-show", () => win.show());
+	win.on("maximize", publishState);
+	win.on("unmaximize", publishState);
+	win.on("enter-full-screen", publishState);
+	win.on("leave-full-screen", publishState);
+	if (process.platform !== "darwin") win.setMenuBarVisibility(false);
+	win.on("closed", () => appWindows.delete(win));
 
 	// The window shows only the app. Links to the web open in the browser.
-	mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+	win.webContents.setWindowOpenHandler(({ url }) => {
 		if (url.startsWith("https://")) void shell.openExternal(url);
 		return { action: "deny" };
 	});
-	mainWindow.webContents.on("will-navigate", (event, url) => {
+	win.webContents.on("will-navigate", (event, url) => {
 		const dev = devServerUrl();
 		if (dev && url.startsWith(dev)) return;
 		event.preventDefault();
@@ -191,26 +221,64 @@ function createWindow(): void {
 
 	const dev = devServerUrl();
 	if (dev) {
-		void mainWindow.loadURL(dev);
+		const url = new URL(dev);
+		for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
+		void win.loadURL(url.toString());
 	} else {
-		void mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+		void win.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { query: options.query });
 	}
+	return win;
+}
+
+function createMainWindow(): void {
+	const win = createAppWindow({ bounds: { width: WINDOW_DEFAULT.width, height: WINDOW_DEFAULT.height } });
+	mainWindow = win;
+	win.on("closed", () => {
+		if (mainWindow === win) mainWindow = null;
+	});
+}
+
+function bringForward(win: BrowserWindow): void {
+	if (win.isMinimized()) win.restore();
+	win.show();
+	win.focus();
+}
+
+/** Opens `target` in its own window, centred on the screen of the window it came from. */
+function openChatWindow(target: ChatWindowTarget, from: BrowserWindow): void {
+	const existing = chatWindows.get(target.sessionId);
+	if (existing && !existing.isDestroyed()) {
+		bringForward(existing);
+		return;
+	}
+	const area = screen.getDisplayMatching(from.getBounds()).workArea;
+	const win = createAppWindow({ bounds: chatWindowBounds(area), query: chatWindowQuery(target) });
+	chatWindows.set(target.sessionId, win);
+	win.on("closed", () => {
+		if (chatWindows.get(target.sessionId) === win) chatWindows.delete(target.sessionId);
+	});
 }
 
 app.on("second-instance", () => {
-	if (!mainWindow) return;
-	if (mainWindow.isMinimized()) mainWindow.restore();
-	mainWindow.focus();
+	if (mainWindow) bringForward(mainWindow);
+	else createMainWindow();
 });
 
 app.whenReady().then(() => {
+	// A packaged macOS app takes its Dock icon from the bundle.
+	if (process.platform === "darwin" && !app.isPackaged) {
+		const iconPath = windowIconPath();
+		if (iconPath) app.dock?.setIcon(nativeImage.createFromPath(iconPath));
+	}
 	daemon.start();
-	createWindow();
+	createMainWindow();
 	app.on("activate", () => {
-		if (BrowserWindow.getAllWindows().length === 0) createWindow();
+		if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
 	});
 });
 
+// Chat windows keep the app running after the main window closes; the app
+// quits once the last window is gone (except on macOS).
 app.on("window-all-closed", () => {
 	if (process.platform !== "darwin") app.quit();
 });

@@ -9,6 +9,11 @@ const config: ForgeConfig = {
 		name: "orc",
 		executableName: "orc",
 		asar: true,
+		// The packager adds the platform's extension (.ico on Windows, .png
+		// on Linux). macOS needs an .icns, which is not made yet.
+		icon: "assets/icon",
+		// The window and taskbar icon at runtime; see windowIconPath() in main.ts.
+		extraResource: ["assets/icon.png", "assets/icon.ico"],
 	},
 	plugins: [
 		new VitePlugin({

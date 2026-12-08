@@ -130,6 +130,10 @@ pub fn build(
             get(sessions::conversation_handler),
         )
         .route(
+            "/sessions/{id}/conversation/file-diff",
+            get(sessions::file_diff_handler),
+        )
+        .route(
             "/sessions/{id}/conversation/messages",
             post(sessions::send_handler),
         )

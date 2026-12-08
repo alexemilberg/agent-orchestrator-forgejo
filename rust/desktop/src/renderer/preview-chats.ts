@@ -9,6 +9,8 @@ import type {
 	ConversationTurn,
 	DaemonRequest,
 	DaemonResponse,
+	FileDiffResponse,
+	FileEdit,
 	ModelsResponse,
 	SessionView,
 	TurnSettings,
@@ -105,8 +107,13 @@ export function createPreviewChats(emit: Emit) {
 		conv.activities.push(act(t1.id, "reasoning", "completed", "Thinking", { text: "The user wants the empty-input path. Read lib.rs first." }));
 		conv.activities.push(act(t1.id, "mcp_tool", "completed", "Read src/lib.rs", { text: "pub fn parse(input: &str) -> Result<Ast> {\n    if input.is_empty() { return Ok(Ast::default()); }\n    ..." }));
 		conv.activities.push(act(t1.id, "command", "completed", "rg -n \"is_empty\" src", { text: "src/lib.rs:2:    if input.is_empty() { return Ok(Ast::default()); }" }));
-		conv.activities.push(act(t1.id, "file_change", "completed", "Edit src/parser/tokens.rs", { locations: [`${worktree}/src/parser/tokens.rs`] }));
-		conv.activities.push(act(t1.id, "file_change", "completed", "Edit README.md", { locations: [`${worktree}/README.md`] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit src/parser/tokens.rs", { locations: [`${worktree}/src/parser/tokens.rs`], diff: [{ path: `${worktree}/src/parser/tokens.rs`, status: "modified", additions: 18, deletions: 4 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit README.md", { locations: [`${worktree}/README.md`], diff: [{ path: `${worktree}/README.md`, status: "modified", additions: 3, deletions: 1 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Write src/parser/empty.rs", { locations: [`${worktree}/src/parser/empty.rs`], diff: [{ path: `${worktree}/src/parser/empty.rs`, status: "added", additions: 42, deletions: 0 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit src/lib.rs", { locations: [`${worktree}/src/lib.rs`], diff: [{ path: `${worktree}/src/lib.rs`, status: "modified", additions: 2, deletions: 2 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Delete src/parser/legacy_whitespace_handling_for_old_inputs.rs", { locations: [`${worktree}/src/parser/legacy_whitespace_handling_for_old_inputs.rs`], diff: [{ path: `${worktree}/src/parser/legacy_whitespace_handling_for_old_inputs.rs`, status: "deleted", additions: 0, deletions: 57 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Write tests/parse_empty.rs", { locations: [`${worktree}/tests/parse_empty.rs`], diff: [{ path: `${worktree}/tests/parse_empty.rs`, status: "added", additions: 25, deletions: 0 }] }));
+		conv.activities.push(act(t1.id, "file_change", "completed", "Edit Cargo.toml", { locations: [`${worktree}/Cargo.toml`], diff: [{ path: `${worktree}/Cargo.toml`, status: "modified", additions: 1, deletions: 0 }] }));
 		conv.activities.push(act(t1.id, "plan", "completed", "Plan", { entries: [
 			{ content: "Read the parser", status: "completed", priority: "high" },
 			{ content: "Explain the empty case", status: "completed", priority: "medium" },
@@ -225,6 +232,12 @@ export function createPreviewChats(emit: Emit) {
 			if (parts[2] !== "conversation") return notFound();
 			if (parts.length === 3) return ok(200, structuredClone(chat.conv));
 			if (parts[3] === "models" && req.method === "GET") return ok(200, { ...CATALOG, selected: chat.conv.settings ?? {} });
+			if (parts[3] === "file-diff" && req.method === "GET") {
+				const params = new URLSearchParams(query);
+				const path = params.get("path") ?? "";
+				if (!path) return ok(400, { error: "bad_request", code: "WORKSPACE_PATH_REQUIRED", message: "path is required" });
+				return ok(200, previewFileDiff(chat.conv, path, params.get("turnId") ?? undefined));
+			}
 			if (parts[3] === "settings" && req.method === "PATCH") {
 				if (chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
 				const change = (req.body ?? {}) as TurnSettings;
@@ -273,4 +286,38 @@ export function createPreviewChats(emit: Emit) {
 			return notFound();
 		},
 	};
+}
+
+/** Made-up edits for a file the seeded chat changed, shaped by its turn's counts. */
+function previewFileDiff(conv: ConversationSnapshot, path: string, turnId?: string): FileDiffResponse {
+	const same = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+	const edits: FileEdit[] = [];
+	for (const turn of conv.turns) {
+		if (turnId && turn.id !== turnId) continue;
+		const file = turn.diff?.files.find((f) => same(f.path, path));
+		if (!file) continue;
+		const name = path.split("/").pop() ?? path;
+		const at = turn.completedAt ?? turn.requestedAt;
+		const lines = (n: number, word: string) => Array.from({ length: n }, (_, i) => `    ${word}_${i + 1}();\n`).join("");
+		if (file.status === "added") {
+			edits.push({ activityId: `${turn.id}-${name}`, turnId: turn.id, at, status: "added", newText: `// ${name}\n${lines(Math.max(0, file.additions - 1), "step")}` });
+		} else if (file.status === "deleted") {
+			edits.push({ activityId: `${turn.id}-${name}`, turnId: turn.id, at, status: "deleted", oldText: lines(file.deletions, "legacy"), newText: "" });
+		} else {
+			const context = "fn parse(input: &str) -> Result<Ast> {\n    let input = input.trim();\n";
+			const tail = "    Ok(ast)\n}\n";
+			edits.push({
+				activityId: `${turn.id}-${name}-1`,
+				turnId: turn.id,
+				at,
+				status: "modified",
+				oldText: `${context}${lines(file.deletions, "old_check")}${tail}`,
+				newText: `${context}    if input.is_empty() {\n        return Ok(Ast::default());\n    }\n${lines(Math.max(0, file.additions - 3), "new_check")}${tail}`,
+			});
+			if (file.additions > 10) {
+				edits.push({ activityId: `${turn.id}-${name}-2`, turnId: turn.id, at, status: "modified", oldText: "use std::fmt;\n", newText: "use std::fmt;\nuse std::str::Chars;\n" });
+			}
+		}
+	}
+	return { path, turnId, edits };
 }

@@ -1,4 +1,4 @@
-import type { ConversationActivity, ConversationSnapshot, ConversationTurn, SessionView } from "../../shared/bridge";
+import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DiffFile, SessionView } from "../../shared/bridge";
 
 /**
  * What the chat's right rail shows, worked out from the conversation snapshot
@@ -39,6 +39,11 @@ export interface ChangedFile {
 	edits: number;
 	/** The newest edit is still running. */
 	running: boolean;
+	/** `added`, `modified`, `deleted` or `renamed`, when the edits carried a diff. */
+	status?: string;
+	/** Lines added and removed over all its edits, when they carried a diff. */
+	additions?: number;
+	deletions?: number;
 }
 
 export type FeedTone = "now" | "good" | "warn" | "bad" | "neutral";
@@ -116,15 +121,44 @@ export function editedPaths(activity: ConversationActivity): string[] {
 	return match ? [match[1]] : [];
 }
 
-/** Files edited in this chat, most recently edited first. Failed and cancelled edits do not count. */
+/** The files one tool call changed and by how much (`detail.diff`), when the agent sent its edits as diffs. */
+function toolDiff(activity: ConversationActivity): DiffFile[] {
+	const diff = activity.detail?.diff;
+	if (!Array.isArray(diff)) return [];
+	return diff.filter(
+		(f): f is DiffFile =>
+			typeof f === "object" &&
+			f !== null &&
+			typeof f.path === "string" &&
+			typeof f.status === "string" &&
+			typeof f.additions === "number" &&
+			typeof f.deletions === "number",
+	);
+}
+
+/**
+ * Files edited in this chat, most recently edited first. Failed and cancelled
+ * edits do not count. Where the edits carried diffs their counts add up, and a
+ * file the chat created stays added however often it is edited after, as the
+ * daemon sums a turn's diff.
+ */
 export function changedFiles(activities: ConversationActivity[], root: string | undefined): ChangedFile[] {
 	const files = new Map<string, ChangedFile & { last: number }>();
-	for (const a of activities) {
-		if (a.activityKind !== "file_change" || a.status === "failed" || a.status === "cancelled") continue;
-		for (const raw of editedPaths(a)) {
-			const path = displayPath(raw, root);
+	const ordered = [...activities].sort((a, b) => a.sequence - b.sequence);
+	for (const a of ordered) {
+		if (a.status === "failed" || a.status === "cancelled") continue;
+		const diffs = new Map(toolDiff(a).map((d) => [displayPath(d.path, root), d]));
+		const paths = new Set(diffs.keys());
+		if (a.activityKind === "file_change") for (const raw of editedPaths(a)) paths.add(displayPath(raw, root));
+		for (const path of paths) {
 			const file = files.get(path) ?? { path, edits: 0, running: false, last: -1 };
 			file.edits += 1;
+			const diff = diffs.get(path);
+			if (diff) {
+				file.additions = (file.additions ?? 0) + diff.additions;
+				file.deletions = (file.deletions ?? 0) + diff.deletions;
+				if (!(file.status === "added" && diff.status === "modified")) file.status = diff.status;
+			}
 			if (a.sequence > file.last) {
 				file.last = a.sequence;
 				file.running = a.status === "running" || a.status === "pending";

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { CircleAlert, Info, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { SidebarToggle, useSidebar } from "./SidebarToggle";
+import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
 
 export interface Notice {
 	tone: "error" | "info";
@@ -27,10 +27,10 @@ export function Page({
 	onDismissNotice?: () => void;
 	children: ReactNode;
 }) {
-	const { open: sidebarOpen } = useSidebar();
+	const headerToggle = useHeaderSidebarToggle();
 	return (
 		<>
-			<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", sidebarOpen ? "pl-4" : "pl-1.5")}>
+			<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-4")}>
 				<div className="flex min-w-0 items-center gap-1.5">
 					<SidebarToggle when="closed" />
 					<span className="truncate text-control font-medium">{title}</span>
