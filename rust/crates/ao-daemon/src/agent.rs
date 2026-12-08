@@ -30,6 +30,10 @@ pub struct AgentSettings {
     pub runtime_dir: Option<PathBuf>,
     pub node: Option<PathBuf>,
     pub claude_executable: Option<PathBuf>,
+    /// The Claude Code config folder usage limits are read from (as
+    /// `CLAUDE_CONFIG_DIR`). `None`: Claude Code's own choice, `~/.claude`
+    /// unless `CLAUDE_CONFIG_DIR` is set. Chats do not use it.
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 /// Runs the adapter under an `AORS_ACP_NODE`, which may be Node or an
@@ -57,6 +61,7 @@ impl AgentSettings {
             runtime_dir: path("AORS_ACP_RUNTIME_DIR"),
             node: path("AORS_ACP_NODE"),
             claude_executable: path("AORS_CLAUDE_EXECUTABLE"),
+            claude_config_dir: None,
         }
     }
 
@@ -118,19 +123,7 @@ impl AgentSettings {
             })?
         };
 
-        let claude = self
-            .claude_executable
-            .clone()
-            .or_else(|| find_on_path("claude"))
-            .or_else(|| {
-                let home = std::env::home_dir()?;
-                let name = if cfg!(windows) { "claude.exe" } else { "claude" };
-                Some(home.join(".local").join("bin").join(name)).filter(|p| p.is_file())
-            })
-            .ok_or_else(|| {
-                "Claude Code is not installed. Install it and sign in, or set AORS_CLAUDE_EXECUTABLE."
-                    .to_string()
-            })?;
+        let claude = self.claude_executable()?;
 
         let mut env = vec![(
             "CLAUDE_CODE_EXECUTABLE".to_string(),
@@ -161,6 +154,23 @@ impl AgentSettings {
             env,
             cwd: cwd.to_path_buf(),
         })
+    }
+
+    /// The user's own Claude Code: `claude_executable`, else `claude` on
+    /// `PATH`, else `~/.local/bin/claude`.
+    pub fn claude_executable(&self) -> Result<PathBuf, String> {
+        self.claude_executable
+            .clone()
+            .or_else(|| find_on_path("claude"))
+            .or_else(|| {
+                let home = std::env::home_dir()?;
+                let name = if cfg!(windows) { "claude.exe" } else { "claude" };
+                Some(home.join(".local").join("bin").join(name)).filter(|p| p.is_file())
+            })
+            .ok_or_else(|| {
+                "Claude Code is not installed. Install it and sign in, or set AORS_CLAUDE_EXECUTABLE."
+                    .to_string()
+            })
     }
 }
 

@@ -1,4 +1,4 @@
-import type { ApiErrorBody, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
+import type { AgentAccount, ApiErrorBody, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -35,6 +35,8 @@ export const api = {
 	getSession: (id: string) => call<{ session: SessionView }>("GET", sessionPath(id)),
 	createSession: (projectId: string, prompt: string, settings: StartSettings = {}, harness = "claude-code") =>
 		call<{ session: SessionView }>("POST", "/api/v1/sessions", { projectId, prompt, harness, mode: "chat", ...settings }),
+	/** `refresh` asks Claude Code again unless the daemon's reading is seconds old. */
+	listAgentAccounts: (refresh = false) => call<{ accounts: AgentAccount[] }>("GET", `/api/v1/agents/accounts${refresh ? "?refresh=true" : ""}`),
 	getAgentModels: (agent: string) => call<ModelsResponse>("GET", `/api/v1/agents/${encodeURIComponent(agent)}/models`),
 	getSessionModels: (id: string) => call<ModelsResponse>("GET", `${sessionPath(id)}/conversation/models`),
 	setSessionSettings: (id: string, settings: TurnSettings) => call<TurnSettings>("PATCH", `${sessionPath(id)}/conversation/settings`, settings),

@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::accounts::{self, Accounts};
 use crate::auth::{self, Token};
 use crate::envelope::ApiError;
 use crate::events;
@@ -65,6 +66,7 @@ struct AppState {
     store: Store,
     projects: Arc<Projects>,
     sessions: Arc<Sessions>,
+    accounts: Arc<Accounts>,
     stopping: Stopping,
 }
 
@@ -86,6 +88,12 @@ impl FromRef<AppState> for Arc<Sessions> {
     }
 }
 
+impl FromRef<AppState> for Arc<Accounts> {
+    fn from_ref(state: &AppState) -> Self {
+        state.accounts.clone()
+    }
+}
+
 impl FromRef<AppState> for Stopping {
     fn from_ref(state: &AppState) -> Self {
         state.stopping.clone()
@@ -97,12 +105,14 @@ pub fn build(
     token: Arc<str>,
     store: Store,
     sessions: Arc<Sessions>,
+    accounts: Arc<Accounts>,
     stopping: Stopping,
 ) -> Router {
     let state = AppState {
         info: Arc::new(info),
         projects: Arc::new(Projects::new(store.clone())),
         sessions,
+        accounts,
         store,
         stopping,
     };
@@ -153,6 +163,7 @@ pub fn build(
             "/sessions/{id}/conversation/settings",
             patch(sessions::settings_handler),
         )
+        .route("/agents/accounts", get(accounts::list_handler))
         .route(
             "/agents/{agent}/models",
             get(sessions::agent_models_handler),
@@ -223,6 +234,7 @@ mod tests {
                 crate::agent::AgentSettings::default(),
                 PathBuf::from("/tmp/aors/data/worktrees"),
             ),
+            Accounts::new(crate::agent::AgentSettings::default()),
             Stopping::never(),
         )
     }

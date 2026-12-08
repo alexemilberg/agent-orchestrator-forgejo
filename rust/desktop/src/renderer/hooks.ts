@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
+import type { AgentAccount, ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { api } from "./lib/api";
 import { getBridge } from "./bridge";
 
@@ -21,6 +21,60 @@ export function useModels(sessionId: string | null, key: string, enabled: boolea
 		};
 	}, [sessionId, key, enabled]);
 	return models;
+}
+
+/** How often the sidebar asks for Claude's limits; the daemon keeps a reading as long. */
+const USAGE_POLL_MS = 60_000;
+
+export interface ClaudeUsageState {
+	/** The computer's own Claude Code login (`device-claude`), once read. */
+	account: AgentAccount | null;
+	/** Why the last request failed, when it did and nothing was read before. */
+	error: string | null;
+	refreshing: boolean;
+	/** Asks Claude Code again now. */
+	refresh: () => void;
+}
+
+/**
+ * Claude's usage limits, read while the daemon is up: on start, every minute
+ * while the window is visible, and when it comes back into view.
+ */
+export function useClaudeUsage(enabled: boolean): ClaudeUsageState {
+	const [account, setAccount] = useState<AgentAccount | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [refreshing, setRefreshing] = useState(false);
+	const load = useRef<(refresh: boolean) => Promise<void>>(async () => {});
+	useEffect(() => {
+		if (!enabled) return;
+		let live = true;
+		load.current = async (refresh) => {
+			const res = await api.listAgentAccounts(refresh);
+			if (!live) return;
+			if (res.ok) {
+				setAccount(res.data.accounts.find((a) => a.provider === "claude" && a.device) ?? null);
+				setError(null);
+			} else {
+				setError(res.error.message);
+			}
+		};
+		void load.current(false);
+		const tick = () => {
+			if (document.visibilityState === "visible") void load.current(false);
+		};
+		const timer = window.setInterval(tick, USAGE_POLL_MS);
+		document.addEventListener("visibilitychange", tick);
+		return () => {
+			live = false;
+			window.clearInterval(timer);
+			document.removeEventListener("visibilitychange", tick);
+		};
+	}, [enabled]);
+	const refresh = useCallback(() => {
+		setRefreshing(true);
+		void load.current(true).finally(() => setRefreshing(false));
+	}, []);
+	return { account, error, refreshing, refresh };
 }
 
 export function useDaemonState(): DaemonState {

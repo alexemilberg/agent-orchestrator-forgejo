@@ -129,6 +129,31 @@ function previewBridge(): AorsBridge {
 			const chat = chats.handle(req);
 			if (chat) return chat as DaemonResponse<T>;
 			const id = decodeURIComponent(req.path.split("/")[4] ?? "");
+			if (req.path.split("?")[0] === "/api/v1/agents/accounts") {
+				// A Pro plan part-way through its session and most of its week.
+				const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+				return reply(200, {
+					accounts: [
+						{
+							id: "device-claude",
+							provider: "claude",
+							device: true,
+							kind: "subscription",
+							default: true,
+							signedIn: true,
+							loggedIn: true,
+							plan: "pro",
+							limits: {
+								fetchedAt: new Date().toISOString(),
+								windows: [
+									{ id: "five_hour", label: "Session (5h)", usedPercent: 17, resetsAt: at(4.77), durationMinutes: 300 },
+									{ id: "seven_day", label: "Weekly", usedPercent: 82, resetsAt: at(33.6), durationMinutes: 10080 },
+								],
+							},
+						},
+					],
+				});
+			}
 			if (req.path === "/api/v1/daemon") {
 				return reply(200, { service: "aors", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data` });
 			}

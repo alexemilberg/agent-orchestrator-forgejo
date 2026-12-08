@@ -273,6 +273,40 @@ export interface ModelsResponse {
 	permissionModes: PermissionModeChoice[];
 }
 
+/** One rolling usage limit (`AgentAccountLimitWindow`). */
+export interface AgentAccountLimitWindow {
+	/** `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet` or `model:<name>`. */
+	id: string;
+	label: string;
+	/** 0–100. */
+	usedPercent: number;
+	resetsAt?: string | null;
+	durationMinutes?: number;
+}
+
+/** `AgentAccountLimits`. */
+export interface AgentAccountLimits {
+	windows: AgentAccountLimitWindow[];
+	fetchedAt: string;
+	extraUsage?: { enabled: boolean; usedCredits?: number | null; monthlyLimit?: number | null; currency?: string };
+}
+
+/** One account of `GET /api/v1/agents/accounts`; the Rust daemon reports only `device-claude`. */
+export interface AgentAccount {
+	id: string;
+	provider: "claude" | "codex" | "agy";
+	device: boolean;
+	kind: string;
+	default: boolean;
+	signedIn: boolean;
+	loggedIn: boolean;
+	plan?: string;
+	limits?: AgentAccountLimits;
+	/** Why the limits are missing or old. */
+	problem?: string;
+	problemKind?: "slow" | "rate_limited" | "unavailable" | "cli_missing" | "other_login" | "other_org";
+}
+
 export interface AorsBridge {
 	getDaemonState(): Promise<DaemonState>;
 	/** Returns an unsubscribe function. */
