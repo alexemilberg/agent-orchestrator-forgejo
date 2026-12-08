@@ -122,8 +122,8 @@ open; turns sent while one runs are queued and run in order.
 2. Otherwise the ACP runtime folder (`AORS_ACP_RUNTIME_DIR`, else the one
    inside an installed Orchestrator app, e.g.
    `%LOCALAPPDATA%\Programs\agent-orchestrator\resources\acp-runtime` on
-   Windows): its bundled Node runs
-   `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`.
+   Windows): `AORS_ACP_NODE`, else its bundled Node, else `node` on `PATH`,
+   runs `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`.
 3. The adapter drives your own Claude Code (`CLAUDE_CODE_EXECUTABLE`):
    `AORS_CLAUDE_EXECUTABLE`, else `claude` on `PATH`, else
    `~/.local/bin/claude`. It uses your Claude login; the daemon stores none.
@@ -316,19 +316,27 @@ builds the version if `orc-v<version>` does not exist yet and publishes it; a
 push that changes no version releases nothing. It can also be run by hand from
 the Actions tab for any ref whose version has no release.
 
-Windows x64 is the only target so far: a portable zip
-(`orc-<version>-windows-x64.zip`, unpack and run `orc.exe`), unsigned. The
-packaged app carries the release `aors.exe` and the Claude Code ACP runtime
-(pinned Node + patched `claude-agent-acp`, built by
-`desktop/scripts/build-acp-runtime.mjs` into `desktop/resources/acp-runtime`) in its resources folder, and points
-the daemon at that runtime unless `AORS_ACP_RUNTIME_DIR` or
-`AORS_CLAUDE_ACP_COMMAND` is set. Claude Code itself is not bundled. To build
-the zip locally on Windows (Node 24: Electron Forge 7 cannot package on Node 26):
+Windows x64 is the only target so far: an unsigned NSIS installer,
+`orc-<version>-windows-x64-setup.exe` (`desktop/makers/maker-nsis.ts`, a slim
+copy of the old app's `frontend/makers/maker-nsis.ts`). It installs per user,
+by default into `%LOCALAPPDATA%\Programs\orc`, with shortcuts and an
+uninstaller; app state stays in `~/.ao/rust`. The packaged app carries the
+release `aors.exe` and the patched `claude-agent-acp` adapter in its resources
+folder: `desktop/scripts/build-acp-runtime.mjs` builds the runtime into
+`desktop/resources/acp-runtime`, and `desktop/scripts/prepare-package.mjs`
+stages it into `desktop/.package/acp-runtime` without that runtime's own Node.
+It points the daemon at that adapter and at its own executable as the Node to
+run it (`AORS_ACP_NODE`; the daemon starts it with `ELECTRON_RUN_AS_NODE=1` and
+strips that variable before the adapter loads, so Claude Code and its tools
+never see it), unless `AORS_ACP_RUNTIME_DIR` or `AORS_CLAUDE_ACP_COMMAND` is
+set. Only Chromium's `en-US` locale ships. Claude Code itself is not bundled.
+To build the installer locally on Windows (Node 24: Electron Forge 7 cannot
+package on Node 26):
 
 ```bash
 cd rust/desktop
 npm ci
-npm run make        # out/make/zip/win32/x64/orc-win32-x64-<version>.zip
+npm run make        # out/make/orc-<version>-windows-x64-setup.exe
 ```
 
 ## Where state lives
@@ -355,7 +363,8 @@ this one on 3301).
 | `AORS_BIN` | cargo build output | Desktop app: the `aors` binary to run |
 | `AORS_DEV_ELECTRON_DIR` | `~/.ao/rust/dev/electron` | Desktop app, development only: the Electron profile |
 | `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
-| `AORS_ACP_RUNTIME_DIR` | the installed Orchestrator app's `acp-runtime` | Where `claude-agent-acp` (and a bundled Node) live |
+| `AORS_ACP_RUNTIME_DIR` | the installed Orchestrator app's `acp-runtime` (packaged orc: its own) | Where `claude-agent-acp` (and a bundled Node) live |
+| `AORS_ACP_NODE` | the runtime's bundled Node, else `node` on `PATH` (packaged orc: `orc.exe`) | The Node, or an Electron binary run as Node, that runs `claude-agent-acp` |
 | `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the adapter drives |
 | `RUST_LOG` | `info` | Daemon log filter |
 

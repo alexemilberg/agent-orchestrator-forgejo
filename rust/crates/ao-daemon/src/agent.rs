@@ -7,7 +7,10 @@
 //! 2. Otherwise the ACP runtime folder (env `AORS_ACP_RUNTIME_DIR`, else the
 //!    one inside an installed Orchestrator app): its bundled Node runs
 //!    `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`.
-//!    Without a bundled Node, `node` on `PATH` is used.
+//!    The Node is `node` (env `AORS_ACP_NODE`) if set, else the runtime's
+//!    bundled one, else `node` on `PATH`. An `AORS_ACP_NODE` may be an
+//!    Electron binary: the packaged desktop app points it at itself, so it
+//!    ships no second Node (see [`node_bootstrap_args`]).
 //! 3. The adapter drives the user's own Claude Code
 //!    (`CLAUDE_CODE_EXECUTABLE`): `claude_executable` (env
 //!    `AORS_CLAUDE_EXECUTABLE`), else `claude` on `PATH`, else
@@ -25,11 +28,24 @@ pub const HARNESS_CLAUDE_CODE: &str = "claude-code";
 pub struct AgentSettings {
     pub acp_command: Option<PathBuf>,
     pub runtime_dir: Option<PathBuf>,
+    pub node: Option<PathBuf>,
     pub claude_executable: Option<PathBuf>,
 }
 
+/// Runs the adapter under an `AORS_ACP_NODE`, which may be Node or an
+/// Electron binary told to act as Node by `ELECTRON_RUN_AS_NODE=1`. The
+/// adapter's children (Claude Code and every command its tools run) must not
+/// inherit that variable, or an Electron app started from a chat would come
+/// up as plain Node; so a one-line script drops it, then imports the adapter
+/// (`process.argv[1]`). Plain Node ignores the variable.
+fn node_bootstrap_args(entry: &Path) -> Vec<OsString> {
+    const BOOTSTRAP: &str = "delete process.env.ELECTRON_RUN_AS_NODE; \
+        import(require('node:url').pathToFileURL(process.argv[1]).href)";
+    vec!["-e".into(), BOOTSTRAP.into(), entry.into()]
+}
+
 impl AgentSettings {
-    /// Reads `AORS_CLAUDE_ACP_COMMAND`, `AORS_ACP_RUNTIME_DIR` and `AORS_CLAUDE_EXECUTABLE`.
+    /// Reads `AORS_CLAUDE_ACP_COMMAND`, `AORS_ACP_RUNTIME_DIR`, `AORS_ACP_NODE` and `AORS_CLAUDE_EXECUTABLE`.
     pub fn from_env() -> Self {
         let path = |key: &str| {
             std::env::var_os(key)
@@ -39,6 +55,7 @@ impl AgentSettings {
         Self {
             acp_command: path("AORS_CLAUDE_ACP_COMMAND"),
             runtime_dir: path("AORS_ACP_RUNTIME_DIR"),
+            node: path("AORS_ACP_NODE"),
             claude_executable: path("AORS_CLAUDE_EXECUTABLE"),
         }
     }
@@ -82,7 +99,15 @@ impl AgentSettings {
         } else {
             runtime.join("node").join("bin").join("node")
         };
-        let node = if bundled_node.is_file() {
+        let node = if let Some(node) = &self.node {
+            if !node.is_file() {
+                return Err(format!(
+                    "AORS_ACP_NODE points at {}, which does not exist",
+                    node.display()
+                ));
+            }
+            node.clone()
+        } else if bundled_node.is_file() {
             bundled_node
         } else {
             find_on_path("node").ok_or_else(|| {
@@ -123,9 +148,16 @@ impl AgentSettings {
             }
         }
 
+        let args = if self.node.is_some() {
+            env.push(("ELECTRON_RUN_AS_NODE".to_string(), "1".to_string()));
+            node_bootstrap_args(&entry)
+        } else {
+            vec![OsString::from(entry)]
+        };
+
         Ok(LaunchSpec {
             program: node,
-            args: vec![OsString::from(entry)],
+            args,
             env,
             cwd: cwd.to_path_buf(),
         })
@@ -244,5 +276,45 @@ mod tests {
         assert_eq!(spec.args, vec![OsString::from(&entry)]);
         let env: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
         assert_eq!(env["CLAUDE_CODE_EXECUTABLE"], claude.to_string_lossy());
+        assert!(!env.contains_key("ELECTRON_RUN_AS_NODE"));
+    }
+
+    #[test]
+    fn an_explicit_node_runs_the_adapter_through_the_bootstrap() {
+        // A runtime with only the adapter, as the packaged desktop app ships it.
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir
+            .path()
+            .join("node_modules")
+            .join("@agentclientprotocol")
+            .join("claude-agent-acp")
+            .join("dist")
+            .join("index.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "").unwrap();
+        let electron = dir.path().join("orc.exe");
+        std::fs::write(&electron, "").unwrap();
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, "").unwrap();
+
+        let settings = AgentSettings {
+            runtime_dir: Some(dir.path().to_path_buf()),
+            node: Some(electron.clone()),
+            claude_executable: Some(claude),
+            ..Default::default()
+        };
+        let spec = settings.claude_launch(Path::new("/repo")).unwrap();
+        assert_eq!(spec.program, electron);
+        assert_eq!(spec.args, node_bootstrap_args(&entry));
+        assert_eq!(spec.args.last(), Some(&OsString::from(&entry)));
+        let env: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
+        assert_eq!(env["ELECTRON_RUN_AS_NODE"], "1");
+
+        let missing = AgentSettings {
+            node: Some(dir.path().join("gone.exe")),
+            ..settings
+        };
+        let err = missing.claude_launch(Path::new("/repo")).unwrap_err();
+        assert!(err.contains("AORS_ACP_NODE"), "{err}");
     }
 }
