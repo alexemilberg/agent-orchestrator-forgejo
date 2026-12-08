@@ -153,7 +153,14 @@ jobs:
       # packages the app and builds the installer (rust/desktop/makers).
       - name: Make
         working-directory: rust/desktop
+        env:
+          # The repository the app's updater looks in (vite.main.config.ts).
+          ORC_RELEASE_REPO: ${{ github.repository }}
         run: npm run make
+
+      - name: Check the updater is built in
+        shell: bash
+        run: grep -q "$GITHUB_REPOSITORY" rust/desktop/.vite/build/main.js
 
       # The size trims: no second Node (the adapter runs on orc.exe's own) and
       # one Chromium locale.
@@ -172,14 +179,17 @@ jobs:
           test "$reported" = "aors $VERSION"
           du -sh "$app"
 
+      # The installer, its checksum, and the updater's feed: latest.yml and the
+      # installer's blockmap (which lets an update download only what changed).
       - name: Collect the installer
         shell: bash
         run: |
           set -euo pipefail
           mkdir dist
           name="orc-$VERSION-windows-x64-setup.exe"
-          mv "rust/desktop/out/make/$name" "dist/$name"
+          mv "rust/desktop/out/make/$name" "rust/desktop/out/make/$name.blockmap" dist/
           (cd dist && sha256sum "$name" > "$name.sha256")
+          node rust/tools/release/feed.mjs "dist/$name" "$VERSION"
           ls -l dist
           cat dist/*.sha256
 
@@ -246,7 +256,7 @@ jobs:
           cat > notes.md <<EOF
           orc $VERSION, the desktop app for the Rust port of Agent Orchestrator.
 
-          **Windows x64:** download and run \`orc-$VERSION-windows-x64-setup.exe\`. It installs for your user only (no admin prompt), by default into \`%LOCALAPPDATA%\\Programs\\orc\`, with Start menu and desktop shortcuts and an uninstaller. The installer is unsigned, so Windows SmartScreen asks for confirmation ("More info" → "Run anyway").
+          **Windows x64:** download and run \`orc-$VERSION-windows-x64-setup.exe\`. It installs for your user only (no admin prompt), by default into \`%LOCALAPPDATA%\\Programs\\orc\`, with Start menu and desktop shortcuts and an uninstaller. The installer is unsigned, so Windows SmartScreen asks for confirmation ("More info" → "Run anyway"). From 0.2.0 on, orc keeps itself up to date: it downloads new releases in the background and offers "Restart to update" in the sidebar.
 
           orc drives your own Claude Code: install it and sign in first (\`claude\` on PATH or \`~/.local/bin/claude\`). Its state lives in \`~/.ao/rust\`.
           EOF

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type AorsBridge, type ChangeEvent, type DaemonRequest, type DaemonState } from "./shared/bridge";
+import { IPC, type AorsBridge, type ChangeEvent, type DaemonRequest, type DaemonState, type UpdateState } from "./shared/bridge";
 import type { ChatWindowTarget } from "./shared/chat-window";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
 
@@ -37,6 +37,16 @@ const bridge: AorsBridge = {
 	getWindowBounds: () => ipcRenderer.invoke(IPC.windowGetBounds) as Promise<WindowBounds>,
 	setWindowBounds: (bounds: WindowBounds) => ipcRenderer.invoke(IPC.windowSetBounds, bounds) as Promise<boolean>,
 	openChatWindow: (target: ChatWindowTarget) => ipcRenderer.invoke(IPC.windowOpenChat, target) as Promise<boolean>,
+	getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState) as Promise<UpdateState>,
+	onUpdateState: (listener) => {
+		const handler = (_event: IpcRendererEvent, state: UpdateState) => listener(state);
+		ipcRenderer.on(IPC.updateState, handler);
+		return () => {
+			ipcRenderer.removeListener(IPC.updateState, handler);
+		};
+	},
+	checkForUpdates: () => ipcRenderer.invoke(IPC.updateCheck) as Promise<void>,
+	installUpdate: () => ipcRenderer.invoke(IPC.updateInstall) as Promise<boolean>,
 };
 
 contextBridge.exposeInMainWorld("aors", bridge);

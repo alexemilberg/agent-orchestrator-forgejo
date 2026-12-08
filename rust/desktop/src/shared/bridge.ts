@@ -12,6 +12,22 @@ export type DaemonState =
 	| { phase: "ready"; pid: number; port: number; version: string; home: string }
 	| { phase: "failed"; message: string; detail?: string };
 
+/**
+ * The app updater (src/main/updater.ts). `current` is the running version.
+ * `unsupported`: a development run, or a build that does not know its
+ * release repository. `idle`: no update; `checkedAt` is the last check that
+ * found none.
+ */
+export type UpdatePhase =
+	| { phase: "unsupported" }
+	| { phase: "idle"; checkedAt?: string }
+	| { phase: "checking" }
+	| { phase: "downloading"; version: string; percent: number }
+	| { phase: "ready"; version: string }
+	| { phase: "error"; message: string };
+
+export type UpdateState = { current: string } & UpdatePhase;
+
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface DaemonRequest {
@@ -283,6 +299,13 @@ export interface AorsBridge {
 	setWindowBounds(bounds: WindowBounds): Promise<boolean>;
 	/** Opens a chat in a window of its own, or brings its window forward. False when refused. */
 	openChatWindow(target: ChatWindowTarget): Promise<boolean>;
+	getUpdateState(): Promise<UpdateState>;
+	/** Returns an unsubscribe function. */
+	onUpdateState(listener: (state: UpdateState) => void): () => void;
+	/** Looks for a newer release now; a found one downloads in the background. */
+	checkForUpdates(): Promise<void>;
+	/** Quits, installs the downloaded update and starts the new version. False when none is ready. */
+	installUpdate(): Promise<boolean>;
 }
 
 export const IPC = {
@@ -300,4 +323,8 @@ export const IPC = {
 	windowGetBounds: "aors:window:get-bounds",
 	windowSetBounds: "aors:window:set-bounds",
 	windowOpenChat: "aors:window:open-chat",
+	updateGetState: "aors:update:get-state",
+	updateState: "aors:update:state",
+	updateCheck: "aors:update:check",
+	updateInstall: "aors:update:install",
 } as const;

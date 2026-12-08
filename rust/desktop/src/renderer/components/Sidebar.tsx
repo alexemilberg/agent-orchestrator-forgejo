@@ -8,6 +8,7 @@ import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
+import { UpdateControl } from "./UpdateControl";
 
 export function Sidebar({
 	daemon,
@@ -193,9 +194,12 @@ export function Sidebar({
 				)}
 			</nav>
 
-			<div className="flex h-9 shrink-0 items-center gap-2 border-t border-border px-3 text-caption text-muted-foreground">
+			<div className="group/footer flex h-9 shrink-0 items-center gap-2 border-t border-border pr-1.5 pl-3 text-caption text-muted-foreground">
 				<StatusGlyph state={daemon} />
-				<span>{statusLabel(daemon)}</span>
+				<span className="min-w-0 flex-1 truncate" title={statusLabel(daemon)}>
+					{statusLabel(daemon)}
+				</span>
+				<UpdateControl />
 			</div>
 			{ending ? (
 				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
