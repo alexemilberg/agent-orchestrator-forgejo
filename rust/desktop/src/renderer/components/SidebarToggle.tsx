@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { PanelLeft, PanelLeftClose } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
 
 /**
  * Whether the project sidebar is showing. The sidebar carries its own hide
  * button; while it is hidden, each page header shows one to bring it back.
- * Ctrl+B (Cmd+B on macOS) toggles it, as in the main app.
+ * Ctrl+B (Cmd+B on macOS) toggles it, as in the main app; Ctrl+Shift+B is the
+ * chat's details rail (see ChatPage).
  */
 
 interface SidebarState {
@@ -18,8 +20,7 @@ interface SidebarState {
 const SidebarContext = createContext<SidebarState>({ open: true, toggle: () => {} });
 
 const STORAGE_KEY = "aors.sidebar-open";
-const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
-export const SIDEBAR_SHORTCUT = isMac ? "⌘B" : "Ctrl+B";
+export const SIDEBAR_SHORTCUT = shortcutLabel("sidebar");
 
 /** The sidebar's open state, kept across restarts, with the keyboard shortcut wired up. */
 export function useSidebarState(): SidebarState {
@@ -43,8 +44,7 @@ export function useSidebarState(): SidebarState {
 	}, []);
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key.toLowerCase() !== "b" || e.shiftKey || e.altKey || e.isComposing) return;
-			if (!(isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+			if (panelShortcut(e) !== "sidebar") return;
 			e.preventDefault();
 			toggle();
 		};

@@ -7,6 +7,7 @@ import { getBridge } from "../bridge";
 import { contextReading, formatTokens } from "../lib/composer-settings";
 import { buildInspector, feedTime, formatDuration, type ChangedFile, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
 import { INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, type InspectorSection } from "../lib/inspector-prefs";
+import { shortcutLabel } from "../lib/shortcuts";
 import { ChangeCounts, StatusMark } from "./ChangeMarks";
 import { FilePath } from "./FilePath";
 import { ShowAllFiles } from "./TurnFiles";
@@ -86,7 +87,7 @@ export function ChatInspector({
 			<ResizeHandle width={width} onResize={onResize} onResizeEnd={onResizeEnd} />
 			<div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
 				<span className="text-control font-medium">Details</span>
-				<Button variant="quiet" size="icon-sm" aria-label="Hide details" aria-expanded title="Hide details" onClick={onClose}>
+				<Button variant="quiet" size="icon-sm" aria-label="Hide details" aria-expanded title={`Hide details (${shortcutLabel("details")})`} onClick={onClose}>
 					<PanelRightClose />
 				</Button>
 			</div>
