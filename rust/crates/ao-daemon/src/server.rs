@@ -112,7 +112,22 @@ pub async fn serve(
 /// lifetime, so two daemons never share one home (and, from Phase 1, one
 /// database). The OS drops the lock when the process exits, even on a crash,
 /// so a stale lock file never blocks a restart.
-fn acquire_instance_lock(paths: &Paths) -> Result<File> {
+///
+/// The lock is released explicitly when the daemon stops, not left to the
+/// file's close. On Unix it belongs to the open file description, and a child
+/// another thread is forking holds a copy of every descriptor until it execs;
+/// closing ours would then leave the lock held a moment longer, and a daemon
+/// started right after on the same home would be refused. Unlocking releases
+/// it whatever copies exist.
+struct InstanceLock(File);
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn acquire_instance_lock(paths: &Paths) -> Result<InstanceLock> {
     let path = paths.home.join("aors.lock");
     let file = File::options()
         .create(true)
@@ -121,7 +136,7 @@ fn acquire_instance_lock(paths: &Paths) -> Result<File> {
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(InstanceLock(file)),
         Err(TryLockError::WouldBlock) => {
             let detail = match runfile::read(&paths.run_file) {
                 Ok(Some(info)) => format!(" (pid {}, port {})", info.pid, info.port),

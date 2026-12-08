@@ -39,7 +39,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::diff_stats;
+use crate::{diff_stats, file_diff};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::envelope::ApiError;
@@ -203,6 +203,7 @@ fn tool_detail(call: &ToolCall) -> Value {
     });
     if !call.diffs.is_empty() {
         detail["diff"] = diff_stats::tool_files_value(&call.diffs);
+        detail["edits"] = file_diff::tool_edits_value(&call.diffs);
     }
     detail
 }
@@ -1320,6 +1321,7 @@ fn update_tool(
     }
     if let Some(diffs) = &change.diffs {
         detail["diff"] = diff_stats::tool_files_value(diffs);
+        detail["edits"] = file_diff::tool_edits_value(diffs);
     }
     conversation::update_activity(
         c,

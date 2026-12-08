@@ -949,6 +949,46 @@ async fn a_turn_reports_the_files_its_edits_changed() {
         edits[1]["detail"]["diff"][0]["additions"], 2,
         "each edit keeps its own counts"
     );
+    assert!(
+        edits[1]["detail"].get("edits").is_none(),
+        "the snapshot leaves the edit text out"
+    );
+
+    // One file's edits, with their text, by its path relative to the worktree.
+    let turn_id = conv["turns"][0]["id"].as_str().unwrap().to_string();
+    let (status, diff) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/file-diff?path=src/module_2.rs&turnId={turn_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let file_edits = diff["edits"].as_array().expect("edits");
+    assert_eq!(file_edits.len(), 1, "{diff}");
+    assert_eq!(file_edits[0]["status"], "modified");
+    assert_eq!(file_edits[0]["oldText"], "// old\nfn keep() {}\n");
+    assert_eq!(
+        file_edits[0]["newText"],
+        "fn keep() {}\npub fn f0() {}\npub fn f1() {}\n"
+    );
+    assert_eq!(file_edits[0]["activityId"], edits[1]["id"]);
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/file-diff?path="),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = d
+        .json(
+            reqwest::Method::GET,
+            "/sessions/nope/conversation/file-diff?path=a.rs",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // A turn without an edit reports no diff.
     assert_eq!(send(&d, &sid, "hello").await, StatusCode::ACCEPTED);

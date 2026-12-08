@@ -134,6 +134,28 @@ export interface DiffFile {
 	deletions: number;
 }
 
+/** One edit of a file (`GET .../conversation/file-diff`). */
+export interface FileEdit {
+	activityId: string;
+	turnId?: string;
+	at: string;
+	/** `added`, `modified` or `deleted`. */
+	status: string;
+	/** The text the edit replaced: absent for a file it created, or when omitted. */
+	oldText?: string;
+	/** The text after the edit: absent when omitted. Often a snippet, not the whole file. */
+	newText?: string;
+	/** The edit happened but its text was not kept. */
+	omitted?: boolean;
+}
+
+/** A file's edits in order, for the whole chat or one turn. */
+export interface FileDiffResponse {
+	path: string;
+	turnId?: string;
+	edits: FileEdit[];
+}
+
 export interface ConversationMessage {
 	kind: "message";
 	id: string;

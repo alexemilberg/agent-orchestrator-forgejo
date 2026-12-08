@@ -5,9 +5,14 @@ import { cn } from "@/lib/utils";
 import type { ConversationSnapshot, SessionView } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 import { contextReading, formatTokens } from "../lib/composer-settings";
-import { buildInspector, feedTime, formatDuration, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
+import { buildInspector, feedTime, formatDuration, type ChangedFile, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
 import { INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, type InspectorSection } from "../lib/inspector-prefs";
+import { ChangeCounts, StatusMark } from "./ChangeMarks";
 import { FilePath } from "./FilePath";
+import { ShowAllFiles } from "./TurnFiles";
+
+/** Changed files the rail lists before "Show all"; the rest open in place. */
+export const RAIL_FILES_SHOWN = 5;
 
 /**
  * The chat's right rail (after the main app's session inspector): what the
@@ -48,6 +53,7 @@ export function ChatInspector({
 	onResize,
 	onResizeEnd,
 	onJump,
+	onOpenFile,
 	onClose,
 	sections,
 	onToggleSection,
@@ -59,6 +65,8 @@ export function ChatInspector({
 	/** A resize ended: store the width. */
 	onResizeEnd: () => void;
 	onJump: (activityId: string) => void;
+	/** A "Files changed" row: open that file's diff across the chat. */
+	onOpenFile: (path: string) => void;
 	onClose: () => void;
 	/** Which sections this chat left open. */
 	sections: Record<InspectorSection, boolean>;
@@ -126,19 +134,7 @@ export function ChatInspector({
 					{model.files.length === 0 ? (
 						<Empty>No edits yet.</Empty>
 					) : (
-						<ul className="m-0 flex list-none flex-col p-0">
-							{model.files.map((file) => (
-								<li key={file.path} className="flex h-7 items-center gap-2 rounded-md px-1.5 text-label" title={file.path}>
-									{file.running ? (
-										<LoaderCircle aria-label="Editing" size={12} className="shrink-0 animate-spin text-status-working motion-reduce:animate-none" />
-									) : (
-										<FilePen aria-hidden size={12} className="shrink-0 text-muted-foreground" />
-									)}
-									<FilePath path={file.path} />
-									{file.edits > 1 ? <span className="shrink-0 font-mono text-caption tabular-nums text-passive">×{file.edits}</span> : null}
-								</li>
-							))}
-						</ul>
+						<RailFiles key={session.id} files={model.files} onOpenFile={onOpenFile} />
 					)}
 				</Section>
 
@@ -194,6 +190,48 @@ function Section({ title, meta, open, onToggle, children }: { title: string; met
 				</div>
 			) : null}
 		</section>
+	);
+}
+
+/**
+ * The chat's changed files, newest first: the first {@link RAIL_FILES_SHOWN},
+ * and the rest behind "Show all". Clicking one opens its diff across the chat.
+ */
+function RailFiles({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile: (path: string) => void }) {
+	const [expanded, setExpanded] = useState(false);
+	const listId = useId();
+	const shown = expanded ? files : files.slice(0, RAIL_FILES_SHOWN);
+	return (
+		<div className="flex flex-col">
+			<ul id={listId} className="m-0 flex list-none flex-col p-0">
+				{shown.map((file) => (
+					<li key={file.path} title={`${file.path}: show the diff`}>
+						<button
+							type="button"
+							onClick={() => onOpenFile(file.path)}
+							className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left text-label outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							{file.running ? (
+								<span className="flex w-3.5 shrink-0 justify-center">
+									<LoaderCircle aria-label="Editing" size={12} className="animate-spin text-status-working motion-reduce:animate-none" />
+								</span>
+							) : (
+								<StatusMark status={file.status} />
+							)}
+							<FilePath path={file.path} />
+							{file.additions || file.deletions ? (
+								<ChangeCounts additions={file.additions} deletions={file.deletions} />
+							) : file.edits > 1 ? (
+								<span className="shrink-0 font-mono text-caption tabular-nums text-passive">×{file.edits}</span>
+							) : null}
+						</button>
+					</li>
+				))}
+			</ul>
+			{files.length > RAIL_FILES_SHOWN ? (
+				<ShowAllFiles total={files.length} expanded={expanded} listId={listId} onToggle={() => setExpanded((open) => !open)} />
+			) : null}
+		</div>
 	);
 }
 
