@@ -1,9 +1,10 @@
 package domain
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // TrackerProvider identifies an issue-tracker provider implementation.
@@ -160,7 +161,7 @@ func (c TrackerIntakeConfig) Validate() error {
 		return nil
 	}
 	if c.Provider != "" && c.Provider != TrackerProviderGitHub && c.Provider != TrackerProviderGitLab && c.Provider != TrackerProviderForgejo { // forgejo: Forgejo intake
-		return fmt.Errorf("trackerIntake.provider: unsupported provider %q", c.Provider)
+		return errors.Errorf("trackerIntake.provider: unsupported provider %q", c.Provider)
 	}
 	if err := validateNoWhitespaceField("trackerIntake.repo", c.Repo); err != nil {
 		return err
@@ -172,7 +173,7 @@ func (c TrackerIntakeConfig) Validate() error {
 		return err
 	}
 	if strings.TrimSpace(c.Assignee) == "" {
-		return fmt.Errorf("trackerIntake: assignee is required when enabled")
+		return errors.Errorf("trackerIntake: assignee is required when enabled")
 	}
 	return nil
 }
