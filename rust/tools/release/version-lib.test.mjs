@@ -1,4 +1,4 @@
-// node --test rust/tools/release/
+// node --test rust/tools/release/version-lib.test.mjs (also covers feed.mjs)
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -111,4 +111,14 @@ test("set rewrites only the port's versions", () => {
 	assert.match(next.cargoLock, /name = "anyhow"\nversion = "1\.0\.100"/);
 	assert.match(next.packageLock, /"node_modules\/electron": \{\n\t\t\t"version": "44\.7\.0"/);
 	assert.throws(() => setVersions(files, "v1"), /not a semver version/);
+});
+
+test("the update feed names the installer and its checksum", async () => {
+	const { buildFeed } = await import("./feed.mjs");
+	const feed = buildFeed({ version: "0.2.0", file: "orc-0.2.0-windows-x64-setup.exe", sha512: "abc+/=", size: 42, releaseDate: "2026-12-08T00:00:00.000Z" });
+	assert.equal(
+		feed,
+		"version: 0.2.0\nfiles:\n  - url: orc-0.2.0-windows-x64-setup.exe\n    sha512: abc+/=\n    size: 42\npath: orc-0.2.0-windows-x64-setup.exe\nsha512: abc+/=\nreleaseDate: '2026-12-08T00:00:00.000Z'\n",
+	);
+	assert.throws(() => buildFeed({ version: "0.2.0", file: "a b.exe", sha512: "x", size: 1, releaseDate: "d" }), /unexpected installer name/);
 });

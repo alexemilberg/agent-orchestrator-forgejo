@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView } from "../shared/bridge";
+import type { ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { api } from "./lib/api";
 import { getBridge } from "./bridge";
 
@@ -32,6 +32,26 @@ export function useDaemonState(): DaemonState {
 			if (live) setState(next);
 		});
 		void bridge.getDaemonState().then((initial) => {
+			if (live) setState(initial);
+		});
+		return () => {
+			live = false;
+			unsubscribe();
+		};
+	}, []);
+	return state;
+}
+
+/** The app updater's state; `unsupported` until it is known. */
+export function useUpdateState(): UpdateState {
+	const [state, setState] = useState<UpdateState>({ current: "", phase: "unsupported" });
+	useEffect(() => {
+		const bridge = getBridge();
+		let live = true;
+		const unsubscribe = bridge.onUpdateState((next) => {
+			if (live) setState(next);
+		});
+		void bridge.getUpdateState().then((initial) => {
 			if (live) setState(initial);
 		});
 		return () => {

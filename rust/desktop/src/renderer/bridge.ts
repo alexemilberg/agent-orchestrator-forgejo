@@ -1,4 +1,4 @@
-import type { AorsBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project } from "../shared/bridge";
+import type { AorsBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project, UpdatePhase, UpdateState } from "../shared/bridge";
 import { chatWindowQuery } from "../shared/chat-window";
 import type { DesktopWindowState } from "../shared/window-chrome";
 import { createPreviewChats } from "./preview-chats";
@@ -52,7 +52,42 @@ function previewBridge(): AorsBridge {
 	const reply = <T,>(status: number, body: unknown): DaemonResponse<T> => ({ status, ok: status < 400, body: body as T });
 	const chats = createPreviewChats((type, projectId, sessionId) => emit(type, projectId, sessionId));
 
+	// `?update=` picks the updater's state: idle (default), checking,
+	// downloading, ready, error or unsupported. Checking for updates from idle
+	// plays a download through to ready.
+	const current = "0.2.0";
+	const updatePhases: Record<string, UpdatePhase> = {
+		idle: { phase: "idle" },
+		checking: { phase: "checking" },
+		downloading: { phase: "downloading", version: "0.3.0", percent: 42 },
+		ready: { phase: "ready", version: "0.3.0" },
+		error: { phase: "error", message: "GitHub answered 503 for the release list" },
+		unsupported: { phase: "unsupported" },
+	};
+	let update: UpdateState = { current, ...(updatePhases[params.get("update") ?? "idle"] ?? updatePhases.idle) };
+	const updateListeners = new Set<(state: UpdateState) => void>();
+	const setUpdate = (next: UpdatePhase) => {
+		update = { current, ...next };
+		updateListeners.forEach((l) => l(update));
+	};
+
 	return {
+		getUpdateState: async () => update,
+		onUpdateState: (listener) => {
+			updateListeners.add(listener);
+			return () => updateListeners.delete(listener);
+		},
+		checkForUpdates: async () => {
+			if (update.phase === "unsupported" || update.phase === "downloading" || update.phase === "ready") return;
+			setUpdate({ phase: "checking" });
+			await new Promise((resolve) => setTimeout(resolve, 900));
+			for (let percent = 0; percent <= 100; percent += 20) {
+				setUpdate({ phase: "downloading", version: "0.3.0", percent });
+				await new Promise((resolve) => setTimeout(resolve, 400));
+			}
+			setUpdate({ phase: "ready", version: "0.3.0" });
+		},
+		installUpdate: async () => false,
 		getDaemonState: async () => state,
 		onDaemonState: () => () => {},
 		restartDaemon: async () => {},

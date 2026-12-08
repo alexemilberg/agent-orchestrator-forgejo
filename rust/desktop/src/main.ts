@@ -8,6 +8,7 @@ import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatW
 import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
+import { AppUpdater } from "./main/updater";
 import { daemonExtraEnv, resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -70,6 +71,19 @@ const daemon = new DaemonSupervisor({
 	},
 });
 
+// Updates from this repository's orc-v* releases. ORC_RELEASE_REPO is baked in
+// at build time (vite.main.config.ts); without it the updater stays off.
+const updater = new AppUpdater({
+	repo: process.env.ORC_RELEASE_REPO ?? "",
+	root: path.join(os.homedir(), ".ao", "rust"),
+	onState: (state) => broadcast(IPC.updateState, state),
+	// The installer replaces aors.exe, so the daemon (and its chats) stop first.
+	beforeInstall: async () => {
+		events.stop();
+		await daemon.stop();
+	},
+});
+
 /** The app window that sent `event`. Anything else (another page, a frame) is refused. */
 function senderWindow(event: IpcMainInvokeEvent): BrowserWindow {
 	const win = BrowserWindow.fromWebContents(event.sender);
@@ -85,6 +99,21 @@ ipcMain.handle(IPC.getState, (event) => {
 ipcMain.handle(IPC.restart, async (event) => {
 	senderWindow(event);
 	await daemon.restart();
+});
+
+ipcMain.handle(IPC.updateGetState, (event) => {
+	senderWindow(event);
+	return updater.getState();
+});
+
+ipcMain.handle(IPC.updateCheck, async (event) => {
+	senderWindow(event);
+	await updater.check();
+});
+
+ipcMain.handle(IPC.updateInstall, (event) => {
+	senderWindow(event);
+	return updater.install();
 });
 
 ipcMain.handle(IPC.request, (event, raw: unknown) => {
@@ -281,6 +310,7 @@ app.whenReady().then(() => {
 	}
 	daemon.start();
 	createMainWindow();
+	updater.start();
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
 	});
@@ -299,6 +329,7 @@ app.on("before-quit", (event) => {
 	if (quitting) return;
 	quitting = true;
 	event.preventDefault();
+	updater.stop();
 	events.stop();
 	void daemon.stop().finally(() => app.quit());
 });

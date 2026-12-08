@@ -339,6 +339,20 @@ npm ci
 npm run make        # out/make/orc-<version>-windows-x64-setup.exe
 ```
 
+**Updates.** From 0.2.0 an installed orc updates itself
+(`desktop/src/main/updater.ts`, electron-updater). GitHub's "Latest" release
+belongs to the fork's own desktop app, so orc lists the repository's releases,
+takes the newest `orc-v*` one that has a `latest.yml` (pre-releases only for a
+pre-release build), and reads that release's `latest.yml`, which
+`tools/release/feed.mjs` writes. It checks 15 seconds after launch, every four
+hours, and from the sidebar footer. The download runs in the background, and
+the installer's SHA-512 is checked against the feed; the builds are unsigned,
+so there is no publisher check. The footer then offers "Restart to update",
+which stops the daemon and installs silently; otherwise the update installs
+when the app quits. Its cache lives in `~/.ao/rust/updater`. Only builds with
+`ORC_RELEASE_REPO` baked in update (the release workflow sets it); local and
+development builds do not.
+
 ## Where state lives
 
 Everything is under `~/.ao/rust`, separate from the Go daemon's `~/.ao/data`
@@ -353,6 +367,7 @@ this one on 3301).
 | `~/.ao/rust/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
 | `~/.ao/rust/logs/daemon.log` | Daemon stderr, when started by the desktop app |
 | `~/.ao/rust/electron/` | The packaged desktop app's Electron profile |
+| `~/.ao/rust/updater/` | The packaged app's updater: downloaded updates and its `app-update.yml` |
 | `~/.ao/rust/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
 
 | Variable | Default | Effect |
