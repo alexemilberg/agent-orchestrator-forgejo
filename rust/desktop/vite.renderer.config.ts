@@ -3,11 +3,6 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// The renderer imports the main app's design tokens
-// (frontend/src/styles/tokens.css) rather than copying them, so both apps
-// stay on one palette and type scale. Vite must be allowed to read there.
-const repoRoot = path.resolve(__dirname, "../..");
-
 // A strict Content-Security-Policy for built pages. Dev is left without one:
 // Vite's React refresh preamble is an inline script.
 const CSP = [
@@ -36,8 +31,5 @@ export default defineConfig({
 	plugins: [react(), tailwindcss(), contentSecurityPolicy()],
 	resolve: {
 		alias: { "@": path.resolve(__dirname, "src/renderer") },
-	},
-	server: {
-		fs: { allow: [repoRoot] },
 	},
 });

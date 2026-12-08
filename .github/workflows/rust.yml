@@ -1,21 +1,17 @@
 name: Rust port
 
-# Fork-only workflow for the experimental Rust port in rust/ (see
-# rust/README.md). Kept out of CI's lane picker so upstream files stay
-# untouched; it runs only when the port, its design-token source or this file
-# changes.
+# CI for the Rust port in rust/ (see rust/README.md): the aors daemon crates
+# and the orc desktop app. It runs when either, or this file, changes.
 
 on:
   push:
     branches: [main]
     paths:
       - "rust/**"
-      - "frontend/src/styles/tokens.css"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "rust/**"
-      - "frontend/src/styles/tokens.css"
       - ".github/workflows/rust.yml"
 
 permissions:

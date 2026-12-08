@@ -4,8 +4,8 @@
 //
 // - `aors`: the daemon, a release build (rust/target/release).
 // - `acp-runtime`: a pinned Node plus the patched `claude-agent-acp` adapter,
-//   built by the main app's frontend/scripts/build-acp-runtime.mjs into
-//   frontend/resources/acp-runtime, so both apps ship the same adapter. It is
+//   built by scripts/build-acp-runtime.mjs from acp-runtime/ into
+//   resources/acp-runtime (both taken over from the old Electron app). It is
 //   cached: a second run with the same inputs does nothing.
 //
 // Run on the target OS: both are native builds. Claude Code itself is not
@@ -24,7 +24,6 @@ if (nodeMajor > 24) {
 }
 
 const rustDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const repoDir = resolve(rustDir, "..");
 
 function run(command, args, cwd) {
 	console.log(`> ${command} ${args.join(" ")}`);
@@ -34,4 +33,5 @@ function run(command, args, cwd) {
 }
 
 run("cargo", ["build", "--release", "--locked", "-p", "aors", "--bin", "aors"], rustDir);
-run(process.execPath, [join(repoDir, "frontend", "scripts", "build-acp-runtime.mjs")], repoDir);
+const desktopDir = join(rustDir, "desktop");
+run(process.execPath, [join(desktopDir, "scripts", "build-acp-runtime.mjs")], desktopDir);

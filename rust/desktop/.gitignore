@@ -2,3 +2,5 @@ node_modules/
 .vite/
 out/
 dist/
+# Built by scripts/build-acp-runtime.mjs (npm run package / make).
+resources/

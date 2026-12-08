@@ -1,6 +1,6 @@
 name: Rust port release
 
-# Fork-only workflow: builds orc, the Rust port's desktop app (rust/desktop
+# Builds orc, the Rust port's desktop app (rust/desktop
 # with the aors daemon and the Claude Code ACP runtime inside), and publishes
 # it as a GitHub Release. The port has its own version, kept in rust/Cargo.toml
 # and rust/desktop/package.json (rust/tools/release/version.mjs checks and sets
@@ -34,6 +34,8 @@ on:
       - "rust/tools/release/**"
       - "rust/desktop/forge.config.ts"
       - "rust/desktop/scripts/prepare-package.mjs"
+      - "rust/desktop/scripts/build-acp-runtime*.mjs"
+      - "rust/desktop/acp-runtime/**"
       - "rust/desktop/package.json"
 
 permissions:
@@ -140,7 +142,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             rust/desktop/package-lock.json
-            frontend/acp-runtime/package-lock.json
+            rust/desktop/acp-runtime/package-lock.json
 
       - name: Install
         working-directory: rust/desktop

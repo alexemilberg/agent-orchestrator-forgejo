@@ -1,10 +1,11 @@
-# Rust port (experimental)
+# Rust port
 
 A from-scratch port of the Agent Orchestrator daemon to Rust, plus a slim
-Electron app to drive it. It grows in small phases; each one ends with
-something that runs. It lives beside the Go backend and does not replace it:
-`backend/` and `frontend/` are untouched, and upstream syncs never conflict
-with this folder.
+Electron app (orc) to drive it. It grows in small phases; each one ends with
+something that runs. It replaces the old Go backend and Electron app, which
+are no longer developed here: they are kept for reference as the
+`legacy/agent-orchestrator` submodule (see the [top-level README](../README.md)).
+Paths below that start with `backend/` or `frontend/` are in that submodule.
 
 | Path | What it is |
 | --- | --- |
@@ -12,7 +13,8 @@ with this folder.
 | `crates/ao-acp` | An Agent Client Protocol client: JSON-RPC over an agent process's stdio |
 | `crates/ao-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
 | `crates/aors` | The `aors` binary (`serve`, `status`, `version`); `fake-acp-agent`, a scripted agent for tests and demos; the end-to-end tests (`tests/api.rs`), which run both |
-| `desktop/` | Slim Electron + React supervisor (shadcn primitives, the main app's design tokens) |
+| `desktop/` | Slim Electron + React supervisor (shadcn primitives, design tokens taken over from the old app) |
+| `desktop/acp-runtime` | The pinned `claude-agent-acp` adapter a packaged orc bundles; `desktop/scripts/build-acp-runtime.mjs` builds it |
 | `tools/release` | The port's own version: check and bump it (see [Releases](#releases)) |
 
 Crates for later phases are added when they are needed.
@@ -27,7 +29,7 @@ Crates for later phases are added when they are needed.
   `GET /api/v1/events`; a project sidebar with add (native folder picker) and
   remove, kept current by the change stream.
 - [x] **2. Chat with Claude Code over ACP.** Sessions run `claude-agent-acp`
-  (the adapter pinned in `frontend/acp-runtime`) in the project folder;
+  (the adapter pinned in `desktop/acp-runtime`) in the project folder;
   spawn, list, end, conversation snapshot, send (queued in order),
   interrupt, approvals; the chat timeline, approval cards and composer. See
   [Chat](#chat).
@@ -266,9 +268,9 @@ npm ci
 npm start
 ```
 
-The repository's root `.gitignore` ignores every `bin/` folder (Go build output),
-so Rust binaries do not live in `src/bin/`: they are explicit `[[bin]]`
-targets elsewhere (e.g. `crates/aors/fake-agent/main.rs`).
+Rust binaries do not live in `src/bin/` (the old app's root `.gitignore`
+ignored every `bin/` folder): they are explicit `[[bin]]` targets elsewhere
+(e.g. `crates/aors/fake-agent/main.rs`).
 
 Checks mirrored in CI (`.github/workflows/rust.yml`):
 
@@ -317,8 +319,8 @@ the Actions tab for any ref whose version has no release.
 Windows x64 is the only target so far: a portable zip
 (`orc-<version>-windows-x64.zip`, unpack and run `orc.exe`), unsigned. The
 packaged app carries the release `aors.exe` and the Claude Code ACP runtime
-(pinned Node + patched `claude-agent-acp`, built by the main app's
-`frontend/scripts/build-acp-runtime.mjs`) in its resources folder, and points
+(pinned Node + patched `claude-agent-acp`, built by
+`desktop/scripts/build-acp-runtime.mjs` into `desktop/resources/acp-runtime`) in its resources folder, and points
 the daemon at that runtime unless `AORS_ACP_RUNTIME_DIR` or
 `AORS_CLAUDE_ACP_COMMAND` is set. Claude Code itself is not bundled. To build
 the zip locally on Windows (Node 24: Electron Forge 7 cannot package on Node 26):

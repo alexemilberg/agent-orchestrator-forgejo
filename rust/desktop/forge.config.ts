@@ -11,7 +11,7 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 // .github/workflows/rust-release.yml; Windows is the only target for now.
 const rustDir = path.resolve(__dirname, "..");
 const daemon = path.join(rustDir, "target", "release", process.platform === "win32" ? "aors.exe" : "aors");
-const acpRuntime = path.join(rustDir, "..", "frontend", "resources", "acp-runtime");
+const acpRuntime = path.join(__dirname, "resources", "acp-runtime");
 
 const config: ForgeConfig = {
 	packagerConfig: {
