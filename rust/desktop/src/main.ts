@@ -2,6 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, sh
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { APP_ID } from "./shared/app-id";
 import { IPC, type ChangeEvent, type DaemonState } from "./shared/bridge";
 import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatWindowTarget } from "./shared/chat-window";
 import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
@@ -17,6 +18,7 @@ declare const MAIN_WINDOW_VITE_NAME: string;
 // before the app is ready. Development gets its own profile so it can run
 // beside a packaged build.
 app.setName("orc");
+if (process.platform === "win32") app.setAppUserModelId(APP_ID);
 app.setPath("userData", resolveUserDataDir(process.env, os.homedir(), app.isPackaged));
 
 if (!app.requestSingleInstanceLock()) {
@@ -44,7 +46,13 @@ const events = new EventStream({
 
 const daemon = new DaemonSupervisor({
 	home: resolveDaemonHome(process.env, os.homedir(), app.isPackaged),
-	env: daemonExtraEnv({ env: process.env, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, exists: existsSync }),
+	env: daemonExtraEnv({
+		env: process.env,
+		isPackaged: app.isPackaged,
+		resourcesPath: process.resourcesPath,
+		execPath: process.execPath,
+		exists: existsSync,
+	}),
 	resolveBinary: () =>
 		resolveDaemonBinary({
 			env: process.env,

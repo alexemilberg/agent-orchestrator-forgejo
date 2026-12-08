@@ -3,16 +3,19 @@
 // them as extra resources), before `npm run package` / `npm run make`:
 //
 // - `aors`: the daemon, a release build (rust/target/release).
-// - `acp-runtime`: a pinned Node plus the patched `claude-agent-acp` adapter,
+// - `.package/acp-runtime`: the patched `claude-agent-acp` adapter. It is
 //   built by scripts/build-acp-runtime.mjs from acp-runtime/ into
-//   resources/acp-runtime (both taken over from the old Electron app). It is
-//   cached: a second run with the same inputs does nothing.
+//   resources/acp-runtime (both taken over from the old Electron app; cached,
+//   a second run with the same inputs does nothing), then copied here without
+//   that runtime's own Node: orc runs the adapter on its built-in Node instead
+//   (daemonExtraEnv in src/main/daemon-protocol.ts).
 //
 // Run on the target OS: both are native builds. Claude Code itself is not
 // bundled; the daemon drives the user's installed `claude`.
 
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { cpSync, existsSync, rmSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Electron Forge 7's packager stops silently (exit 0, no output folder) while
@@ -23,7 +26,8 @@ if (nodeMajor > 24) {
 	process.exit(1);
 }
 
-const rustDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const rustDir = resolve(desktopDir, "..");
 
 function run(command, args, cwd) {
 	console.log(`> ${command} ${args.join(" ")}`);
@@ -33,5 +37,19 @@ function run(command, args, cwd) {
 }
 
 run("cargo", ["build", "--release", "--locked", "-p", "aors", "--bin", "aors"], rustDir);
-const desktopDir = join(rustDir, "desktop");
 run(process.execPath, [join(desktopDir, "scripts", "build-acp-runtime.mjs")], desktopDir);
+
+const built = join(desktopDir, "resources", "acp-runtime");
+const staged = join(desktopDir, ".package", "acp-runtime");
+rmSync(staged, { recursive: true, force: true });
+cpSync(built, staged, {
+	recursive: true,
+	// The runtime's top-level node/ folder is the Node orc does not need.
+	filter: (source) => {
+		const rel = relative(built, source);
+		return rel !== "node" && !rel.startsWith(`node${sep}`);
+	},
+});
+const adapter = join(staged, "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js");
+if (!existsSync(adapter)) throw new Error(`the staged ACP runtime has no adapter (${adapter})`);
+console.log(`Staged the ACP runtime (without Node) in ${staged}`);

@@ -4,3 +4,5 @@ out/
 dist/
 # Built by scripts/build-acp-runtime.mjs (npm run package / make).
 resources/
+# That runtime without its Node, staged by scripts/prepare-package.mjs.
+.package/

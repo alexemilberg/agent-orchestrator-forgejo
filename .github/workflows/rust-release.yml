@@ -1,7 +1,7 @@
 name: Rust port release
 
 # Builds orc, the Rust port's desktop app (rust/desktop
-# with the aors daemon and the Claude Code ACP runtime inside), and publishes
+# with the aors daemon and the Claude Code ACP adapter inside), and publishes
 # it as a GitHub Release. The port has its own version, kept in rust/Cargo.toml
 # and rust/desktop/package.json (rust/tools/release/version.mjs checks and sets
 # it), and its own tags: orc-v<version>, apart from the fork's v<version>
@@ -14,8 +14,8 @@ name: Rust port release
 #   release yet.
 # - Pull requests that change the release machinery build without releasing.
 #
-# Windows x64 only for now: a portable zip. Builds are unsigned, so Windows
-# SmartScreen warns on first launch.
+# Windows x64 only for now: an NSIS installer (per user, no admin prompt). Builds
+# are unsigned, so Windows SmartScreen warns when the installer is first run.
 
 on:
   workflow_run:
@@ -33,6 +33,7 @@ on:
       - ".github/workflows/rust-release.yml"
       - "rust/tools/release/**"
       - "rust/desktop/forge.config.ts"
+      - "rust/desktop/makers/**"
       - "rust/desktop/scripts/prepare-package.mjs"
       - "rust/desktop/scripts/build-acp-runtime*.mjs"
       - "rust/desktop/acp-runtime/**"
@@ -148,36 +149,65 @@ jobs:
         working-directory: rust/desktop
         run: npm ci --no-audit --no-fund
 
-      # premake builds the release aors and the ACP runtime, then Forge
-      # packages the app and zips it.
+      # premake builds the release aors and the ACP adapter, then Forge
+      # packages the app and builds the installer (rust/desktop/makers).
       - name: Make
         working-directory: rust/desktop
         run: npm run make
 
+      # The size trims: no second Node (the adapter runs on orc.exe's own) and
+      # one Chromium locale.
       - name: Check the package
         shell: bash
         run: |
           set -euo pipefail
-          resources=rust/desktop/out/orc-win32-x64/resources
+          app=rust/desktop/out/orc-win32-x64
+          resources="$app/resources"
           test -f "$resources/aors.exe"
-          test -f "$resources/acp-runtime/node/node.exe"
           test -f "$resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+          test ! -e "$resources/acp-runtime/node"
+          test "$(ls "$app/locales")" = "en-US.pak"
           reported="$("$resources/aors.exe" --version)"
           echo "$reported"
           test "$reported" = "aors $VERSION"
+          du -sh "$app"
 
-      - name: Name the zip
+      - name: Collect the installer
         shell: bash
         run: |
           set -euo pipefail
           mkdir dist
-          zips=(rust/desktop/out/make/zip/win32/x64/*.zip)
-          test "${#zips[@]}" -eq 1
-          name="orc-$VERSION-windows-x64.zip"
-          mv "${zips[0]}" "dist/$name"
+          name="orc-$VERSION-windows-x64-setup.exe"
+          mv "rust/desktop/out/make/$name" "dist/$name"
           (cd dist && sha256sum "$name" > "$name.sha256")
           ls -l dist
           cat dist/*.sha256
+
+      # Install it the way a user would (silently, per user) and check the
+      # installed app's adapter answers ACP on orc.exe's built-in Node, through
+      # the same bootstrap the daemon uses (rust/crates/ao-daemon/src/agent.rs).
+      - name: Install
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path "dist/orc-$env:VERSION-windows-x64-setup.exe"
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the installer exited $($p.ExitCode)" }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\orc'
+          foreach ($f in 'orc.exe', 'resources\aors.exe', 'Uninstall orc.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+          }
+          "INSTALLED=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: ACP smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(cygpath -u "$INSTALLED")"
+          entry="$(cygpath -w "$dir/resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")"
+          boot="delete process.env.ELECTRON_RUN_AS_NODE; import(require('node:url').pathToFileURL(process.argv[1]).href)"
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
+          reply="$( (echo "$request"; sleep 10) | ELECTRON_RUN_AS_NODE=1 timeout 60 "$dir/orc.exe" -e "$boot" "$entry" | head -n 1 || true)"
+          echo "$reply" | head -c 400; echo
+          echo "$reply" | grep -q '"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -216,7 +246,7 @@ jobs:
           cat > notes.md <<EOF
           orc $VERSION, the desktop app for the Rust port of Agent Orchestrator.
 
-          **Windows x64:** download \`orc-$VERSION-windows-x64.zip\`, unpack it anywhere and run \`orc.exe\`. The build is unsigned, so Windows SmartScreen asks for confirmation on first launch ("More info" → "Run anyway").
+          **Windows x64:** download and run \`orc-$VERSION-windows-x64-setup.exe\`. It installs for your user only (no admin prompt), by default into \`%LOCALAPPDATA%\\Programs\\orc\`, with Start menu and desktop shortcuts and an uninstaller. The installer is unsigned, so Windows SmartScreen asks for confirmation ("More info" → "Run anyway").
 
           orc drives your own Claude Code: install it and sign in first (\`claude\` on PATH or \`~/.local/bin/claude\`). Its state lives in \`~/.ao/rust\`.
           EOF

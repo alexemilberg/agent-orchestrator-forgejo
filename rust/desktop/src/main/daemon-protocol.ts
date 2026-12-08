@@ -70,18 +70,23 @@ export function resolveDaemonBinary(lookup: BinaryLookup): { path: string } | { 
 
 /**
  * Extra environment for the daemon. A packaged app ships the Claude Code ACP
- * runtime (pinned Node + `claude-agent-acp`) in its resources, so it does not
- * depend on an installed Orchestrator app; `AORS_ACP_RUNTIME_DIR` or
- * `AORS_CLAUDE_ACP_COMMAND` set by the user still win. Development runs keep
- * the daemon's own lookup.
+ * adapter (`claude-agent-acp`) in its resources, so it does not depend on an
+ * installed Orchestrator app, and runs it on its own built-in Node: the app's
+ * executable (`execPath`) as `AORS_ACP_NODE`, which the daemon starts with
+ * `ELECTRON_RUN_AS_NODE=1`. So no second Node is shipped. `AORS_ACP_RUNTIME_DIR`
+ * or `AORS_CLAUDE_ACP_COMMAND` set by the user still win, and so does their
+ * own `AORS_ACP_NODE`. Development runs keep the daemon's own lookup.
  */
 export function daemonExtraEnv(
-	lookup: Pick<BinaryLookup, "env" | "isPackaged" | "resourcesPath" | "exists">,
+	lookup: Pick<BinaryLookup, "env" | "isPackaged" | "resourcesPath" | "exists"> & { execPath: string },
 ): Record<string, string> {
 	if (!lookup.isPackaged) return {};
 	if (lookup.env.AORS_ACP_RUNTIME_DIR?.trim() || lookup.env.AORS_CLAUDE_ACP_COMMAND?.trim()) return {};
 	const runtime = path.join(lookup.resourcesPath, "acp-runtime");
-	return lookup.exists(runtime) ? { AORS_ACP_RUNTIME_DIR: runtime } : {};
+	if (!lookup.exists(runtime)) return {};
+	return lookup.env.AORS_ACP_NODE?.trim()
+		? { AORS_ACP_RUNTIME_DIR: runtime }
+		: { AORS_ACP_RUNTIME_DIR: runtime, AORS_ACP_NODE: lookup.execPath };
 }
 
 /**
