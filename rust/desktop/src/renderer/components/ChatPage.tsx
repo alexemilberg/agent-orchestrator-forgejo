@@ -144,7 +144,8 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								active={tabs.active === CHAT_TAB}
 								onSelect={() => setTabs((s) => selectTab(s, CHAT_TAB))}
 								title={[sessionTitle(session), session.branch, session.displayStatus].filter(Boolean).join(" · ")}
-								className="shrink"
+								pinned
+								className="max-w-[min(26rem,60%)]"
 							>
 								<SessionGlyph session={session} />
 								<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>

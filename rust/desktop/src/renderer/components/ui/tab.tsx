@@ -29,7 +29,11 @@ export function TabStrip({ label, className, children }: { label: string; classN
 			role="tablist"
 			aria-label={label}
 			onKeyDown={onKeyDown}
-			className={cn("flex h-full min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}
+			// A plain mouse wheel scrolls the strip sideways, since it has no scrollbar.
+			onWheel={(e) => {
+				if (e.deltaX === 0 && e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY;
+			}}
+			className={cn("relative flex h-full min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}
 		>
 			{children}
 		</div>
@@ -43,30 +47,43 @@ export interface TabProps {
 	onClose?: () => void;
 	/** The ✕'s name, e.g. "Close lib.rs". */
 	closeLabel?: string;
+	/** Stays at the strip's left edge while the other tabs scroll under it. */
+	pinned?: boolean;
 	title?: string;
 	className?: string;
 	children: React.ReactNode;
 }
 
-export function Tab({ active, onSelect, onClose, closeLabel = "Close tab", title, className, children }: TabProps) {
-	const ref = React.useRef<HTMLButtonElement>(null);
-	// A newly selected tab scrolls into view when the strip overflows.
+export function Tab({ active, onSelect, onClose, closeLabel = "Close tab", pinned = false, title, className, children }: TabProps) {
+	const root = React.useRef<HTMLDivElement>(null);
+	// A newly selected tab scrolls into view when the strip overflows, clear of the pinned tab.
 	React.useEffect(() => {
-		if (active) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-	}, [active]);
+		const tab = root.current;
+		const strip = tab?.parentElement;
+		if (!active || pinned || !tab || !strip) return;
+		const cover = strip.querySelector<HTMLElement>('[data-pinned="true"]')?.offsetWidth ?? 0;
+		const left = tab.offsetLeft; // The strip is the tabs' offset parent.
+		if (left - cover < strip.scrollLeft) strip.scrollLeft = left - cover;
+		else if (left + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = left + tab.offsetWidth - strip.clientWidth;
+	}, [active, pinned]);
 	return (
 		<div
+			ref={root}
 			data-active={active}
+			data-pinned={pinned}
 			title={title}
 			className={cn(
 				// Editor tabs: as tall as the bar, square, flat; a hairline between them.
-				"group/tab relative flex h-full min-w-0 shrink-0 items-center border-r border-border text-label text-muted-foreground",
-				"hover:bg-interactive-hover hover:text-foreground data-[active=true]:bg-interactive-active data-[active=true]:text-foreground",
+				"group/tab relative isolate flex h-full min-w-0 shrink-0 items-center border-r border-border text-label text-muted-foreground hover:text-foreground data-[active=true]:text-foreground",
+				// The fill sits on its own layer, so a pinned tab stays opaque over the tabs scrolling under it.
+				"before:pointer-events-none before:absolute before:inset-0 before:-z-10 hover:before:bg-interactive-hover data-[active=true]:before:bg-interactive-active",
+				// The selected tab's accent underline.
+				"after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 data-[active=true]:after:bg-logo-accent",
+				pinned && "sticky left-0 z-10 bg-background",
 				className,
 			)}
 		>
 			<button
-				ref={ref}
 				type="button"
 				role="tab"
 				aria-selected={active}
