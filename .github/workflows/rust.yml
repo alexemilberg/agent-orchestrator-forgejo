@@ -87,6 +87,12 @@ jobs:
 
       - run: npm ci --no-audit --no-fund
 
+      # The port's own version (see rust-release.yml) must agree everywhere.
+      - name: Version
+        run: |
+          node --test ../tools/release/version-lib.test.mjs
+          node ../tools/release/version.mjs check
+
       - name: Typecheck
         run: npm run typecheck
 

@@ -13,6 +13,7 @@ with this folder.
 | `crates/ao-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
 | `crates/aors` | The `aors` binary (`serve`, `status`, `version`); `fake-acp-agent`, a scripted agent for tests and demos; the end-to-end tests (`tests/api.rs`), which run both |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, the main app's design tokens) |
+| `tools/release` | The port's own version: check and bump it (see [Releases](#releases)) |
 
 Crates for later phases are added when they are needed.
 
@@ -291,6 +292,42 @@ To see what the daemon writes to its database, and when, through one chat's
 life, run `node rust/tools/db-flow/run.mjs`. It records a real run with the
 fake agent and writes `rust/target/db-flow/database-flow.html`; see
 [tools/db-flow](tools/db-flow/README.md).
+
+## Releases
+
+The port has its own version, separate from the fork's desktop app: the cargo
+workspace version in `Cargo.toml` (and its crates in `Cargo.lock`) and
+`desktop/package.json` (and its lock file) must agree, which CI checks.
+Releases are GitHub Releases tagged `orc-v<version>`, never `v<version>`, and
+are never marked "Latest", so they stay out of the fork's in-app updater.
+
+To release, bump the version in a PR and merge it:
+
+```bash
+node rust/tools/release/version.mjs              # print the version
+node rust/tools/release/version.mjs set 0.2.0    # or 0.2.0-beta.1 for a pre-release
+node rust/tools/release/version.mjs check        # what CI runs
+```
+
+Once the `Rust port` workflow passes on main, `.github/workflows/rust-release.yml`
+builds the version if `orc-v<version>` does not exist yet and publishes it; a
+push that changes no version releases nothing. It can also be run by hand from
+the Actions tab for any ref whose version has no release.
+
+Windows x64 is the only target so far: a portable zip
+(`orc-<version>-windows-x64.zip`, unpack and run `orc.exe`), unsigned. The
+packaged app carries the release `aors.exe` and the Claude Code ACP runtime
+(pinned Node + patched `claude-agent-acp`, built by the main app's
+`frontend/scripts/build-acp-runtime.mjs`) in its resources folder, and points
+the daemon at that runtime unless `AORS_ACP_RUNTIME_DIR` or
+`AORS_CLAUDE_ACP_COMMAND` is set. Claude Code itself is not bundled. To build
+the zip locally on Windows (Node 24: Electron Forge 7 cannot package on Node 26):
+
+```bash
+cd rust/desktop
+npm ci
+npm run make        # out/make/zip/win32/x64/orc-win32-x64-<version>.zip
+```
 
 ## Where state lives
 

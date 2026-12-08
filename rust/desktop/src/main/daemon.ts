@@ -24,6 +24,8 @@ export interface DaemonSupervisorOptions {
 	resolveBinary: () => { path: string } | { error: string };
 	/** AORS_HOME for the daemon. */
 	home: string;
+	/** More environment for the daemon (see daemonExtraEnv). */
+	env?: Record<string, string>;
 	onState: (state: DaemonState) => void;
 }
 
@@ -70,7 +72,7 @@ export class DaemonSupervisor {
 		let child: ChildProcess;
 		try {
 			child = spawn(binary.path, ["serve", "--port", "0", "--exit-on-stdin-close"], {
-				env: { ...process.env, AORS_HOME: this.opts.home, AORS_TOKEN: this.token },
+				env: { ...process.env, ...this.opts.env, AORS_HOME: this.opts.home, AORS_TOKEN: this.token },
 				stdio: ["pipe", "pipe", "pipe"],
 				windowsHide: true,
 			});

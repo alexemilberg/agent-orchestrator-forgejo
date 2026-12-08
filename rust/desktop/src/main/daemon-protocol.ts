@@ -69,6 +69,22 @@ export function resolveDaemonBinary(lookup: BinaryLookup): { path: string } | { 
 }
 
 /**
+ * Extra environment for the daemon. A packaged app ships the Claude Code ACP
+ * runtime (pinned Node + `claude-agent-acp`) in its resources, so it does not
+ * depend on an installed Orchestrator app; `AORS_ACP_RUNTIME_DIR` or
+ * `AORS_CLAUDE_ACP_COMMAND` set by the user still win. Development runs keep
+ * the daemon's own lookup.
+ */
+export function daemonExtraEnv(
+	lookup: Pick<BinaryLookup, "env" | "isPackaged" | "resourcesPath" | "exists">,
+): Record<string, string> {
+	if (!lookup.isPackaged) return {};
+	if (lookup.env.AORS_ACP_RUNTIME_DIR?.trim() || lookup.env.AORS_CLAUDE_ACP_COMMAND?.trim()) return {};
+	const runtime = path.join(lookup.resourcesPath, "acp-runtime");
+	return lookup.exists(runtime) ? { AORS_ACP_RUNTIME_DIR: runtime } : {};
+}
+
+/**
  * The daemon home for this app. Development runs get their own home under
  * the same root, so `npm start` never collides with a daemon started by hand
  * on the default `~/.ao/rust`. `AORS_HOME` overrides both.
