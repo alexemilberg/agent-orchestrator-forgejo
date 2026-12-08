@@ -145,12 +145,13 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								onSelect={() => setTabs((s) => selectTab(s, CHAT_TAB))}
 								title={[sessionTitle(session), session.branch, session.displayStatus].filter(Boolean).join(" · ")}
 								pinned
-								className="max-w-[min(26rem,60%)]"
+								// Gives way to the diff tabs, down to a floor; then the strip scrolls under it.
+								className="min-w-40 max-w-[min(26rem,60%)] shrink"
 							>
 								<SessionGlyph session={session} />
-								<span className="min-w-0 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
-								{session.branch ? <span className="min-w-0 max-w-[45%] shrink-[2] truncate font-mono text-caption text-muted-foreground">{session.branch}</span> : null}
-								<span className="shrink-0 text-caption text-muted-foreground">{session.displayStatus}</span>
+								<span className="min-w-12 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
+								{session.branch ? <span className="min-w-0 max-w-[45%] shrink-[40] truncate font-mono text-caption text-muted-foreground">{session.branch}</span> : null}
+								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{session.displayStatus}</span>
 							</Tab>
 							{tabs.tabs.map((tab) => (
 								<DiffTabButton

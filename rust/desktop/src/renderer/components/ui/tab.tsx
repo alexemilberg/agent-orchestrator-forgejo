@@ -30,6 +30,10 @@ export function TabStrip({ label, className, children }: { label: string; classN
 			aria-label={label}
 			onKeyDown={onKeyDown}
 			// A plain mouse wheel scrolls the strip sideways, since it has no scrollbar.
+			// Marks the strip while tabs are scrolled under a pinned one, for its edge shadow.
+			onScroll={(e) => {
+				e.currentTarget.dataset.scrolled = String(e.currentTarget.scrollLeft > 0);
+			}}
 			onWheel={(e) => {
 				if (e.deltaX === 0 && e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY;
 			}}
@@ -79,7 +83,7 @@ export function Tab({ active, onSelect, onClose, closeLabel = "Close tab", pinne
 				"before:pointer-events-none before:absolute before:inset-0 before:-z-10 hover:before:bg-interactive-hover data-[active=true]:before:bg-interactive-active",
 				// The selected tab's accent underline.
 				"after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 data-[active=true]:after:bg-logo-accent",
-				pinned && "sticky left-0 z-10 bg-background",
+				pinned && "sticky left-0 z-10 bg-background [[data-scrolled=true]>&]:border-r-border-strong",
 				className,
 			)}
 		>
@@ -112,6 +116,13 @@ export function Tab({ active, onSelect, onClose, closeLabel = "Close tab", pinne
 				<Button variant="quiet" size="icon-xs" tabIndex={-1} aria-label={closeLabel} title={closeLabel} onClick={onClose} className="mr-1.5 size-5 opacity-0 group-hover/tab:opacity-100 group-data-[active=true]/tab:opacity-100 focus-visible:opacity-100 [&_svg]:size-3">
 					<X />
 				</Button>
+			) : null}
+			{pinned ? (
+				// While tabs scroll under the pinned one, fade the sliver at its edge so it does not read as part of this tab.
+				<span
+					aria-hidden
+					className="pointer-events-none absolute inset-y-0 left-full w-3 bg-linear-to-r from-background to-transparent opacity-0 [[data-scrolled=true]>*>&]:opacity-100"
+				/>
 			) : null}
 		</div>
 	);
