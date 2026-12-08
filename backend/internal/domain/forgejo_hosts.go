@@ -5,14 +5,14 @@ package domain
 // of falling through to GitLab, and where each instance's web UI and API live.
 
 import (
-	"errors"
-	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 // ForgejoProvider is the provider key for Forgejo and Gitea hosts.
@@ -56,19 +56,19 @@ func ParseForgejoHostEntry(raw string) (ForgejoHost, error) {
 		scheme, entry = s, rest
 	}
 	if scheme != "https" && scheme != "http" {
-		return ForgejoHost{}, fmt.Errorf("%w %q: scheme must be https", ErrInvalidForgejoHost, raw)
+		return ForgejoHost{}, errors.Errorf("%w %q: scheme must be https", ErrInvalidForgejoHost, raw)
 	}
 	u, err := url.Parse(scheme + "://" + entry)
 	if entry == "" || strings.HasSuffix(entry, ":") || err != nil || u.Host != entry || u.Hostname() == "" || u.User != nil {
-		return ForgejoHost{}, fmt.Errorf("%w %q: expected host or host:port", ErrInvalidForgejoHost, raw)
+		return ForgejoHost{}, errors.Errorf("%w %q: expected host or host:port", ErrInvalidForgejoHost, raw)
 	}
 	if p := u.Port(); p != "" {
 		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			return ForgejoHost{}, fmt.Errorf("%w %q: invalid port", ErrInvalidForgejoHost, raw)
+			return ForgejoHost{}, errors.Errorf("%w %q: invalid port", ErrInvalidForgejoHost, raw)
 		}
 	}
 	if scheme == "http" && !IsLoopbackHostname(u.Hostname()) {
-		return ForgejoHost{}, fmt.Errorf("%w %q: plain http is only allowed for localhost, 127.0.0.1 and [::1]", ErrInvalidForgejoHost, raw)
+		return ForgejoHost{}, errors.Errorf("%w %q: plain http is only allowed for localhost, 127.0.0.1 and [::1]", ErrInvalidForgejoHost, raw)
 	}
 	return ForgejoHost{Hostname: u.Hostname(), Authority: u.Host, Scheme: scheme}, nil
 }

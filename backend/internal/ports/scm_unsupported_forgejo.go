@@ -3,7 +3,7 @@ package ports
 // forgejo: this file is fork-only. It lets a provider say why it cannot do
 // an action, so the API and CLI can show that instead of a generic message.
 
-import "errors"
+import "github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 // SCMUnsupportedError is ErrSCMUnsupported with a reason a person can act on,
 // such as "Forgejo has no API to resolve review conversations; resolve them
