@@ -88,6 +88,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ao-claude"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ao-daemon"
 version = "0.2.0"
 dependencies = [
@@ -129,6 +140,7 @@ name = "aors"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "ao-claude",
  "ao-daemon",
  "chrono",
  "clap",
@@ -138,6 +150,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

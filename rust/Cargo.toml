@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 ao-acp = { path = "crates/ao-acp" }
+ao-claude = { path = "crates/ao-claude" }
 ao-daemon = { path = "crates/ao-daemon" }
 ao-store = { path = "crates/ao-store" }
 

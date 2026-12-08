@@ -11,8 +11,9 @@ Paths below that start with `backend/` or `frontend/` are in that submodule.
 | --- | --- |
 | `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, chat sessions (start, resume), the change stream |
 | `crates/ao-acp` | An Agent Client Protocol client: JSON-RPC over an agent process's stdio |
+| `crates/ao-claude` | Our own Claude Code driver: an ACP agent over Claude Code's headless stream-json protocol, served by `aors claude-acp` (see [Chat](#chat)) |
 | `crates/ao-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
-| `crates/aors` | The `aors` binary (`serve`, `status`, `version`); `fake-acp-agent`, a scripted agent for tests and demos; the end-to-end tests (`tests/api.rs`), which run both |
+| `crates/aors` | The `aors` binary (`serve`, `status`, `version`, `claude-acp`); `fake-acp-agent`, a scripted ACP agent, and `fake-claude`, a scripted Claude Code, for tests and demos; the end-to-end tests (`tests/api.rs`), which run them |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, design tokens taken over from the old app) |
 | `desktop/acp-runtime` | The pinned `claude-agent-acp` adapter a packaged orc bundles; `desktop/scripts/build-acp-runtime.mjs` builds it |
 | `tools/release` | The port's own version: check and bump it (see [Releases](#releases)) |
@@ -130,6 +131,22 @@ open; turns sent while one runs are queued and run in order.
    `AORS_CLAUDE_EXECUTABLE`, else `claude` on `PATH`, else
    `~/.local/bin/claude`. It uses your Claude login; the daemon stores none.
 
+**Our own driver** (`crates/ao-claude`) replaces step 2 when
+`AORS_CLAUDE_DRIVER=native`: the daemon runs `aors claude-acp` (its own
+binary), which speaks ACP to the daemon and drives Claude Code directly
+through its headless protocol (`claude -p --input-format stream-json
+--output-format stream-json` with the Agent SDKs' stdio control messages:
+`initialize`, `interrupt`, `get_context_usage`, and `can_use_tool` for
+permission prompts). No Node and no adapter. It is being brought to parity
+in phases; until then the Node adapter stays the default and either can be
+picked to compare them. Phase 1 (now): streamed text and thinking, tool calls
+in the adapter's shapes (titles, kinds, Edit/Write diffs from Claude Code's
+structured patch, TodoWrite as a plan), permission prompts, cancel, context
+usage (the real window, from `get_context_usage`), `session/resume`
+(`--resume`), and Claude Code started again on the same conversation after
+it crashes. Still to come: model and mode options, slash commands, chat
+titles, `session/load`, then the behaviours the adapter is patched for.
+
 To try the UI without spending tokens, point the daemon at the scripted agent:
 
 ```bash
@@ -137,7 +154,17 @@ cd rust && cargo build
 AORS_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix desktop
 ```
 
-It answers by prompt: "permission" asks before an edit, "slow" streams until
+To try our own driver without tokens, use the scripted Claude Code instead:
+
+```bash
+AORS_CLAUDE_DRIVER=native AORS_CLAUDE_EXECUTABLE="$PWD/target/debug/fake-claude" npm start --prefix desktop
+```
+
+It replays stream-json scenarios (`crates/aors/fake-claude/scenarios`) by
+prompt: "permission" (a Write that asks first), "edit", "slow", "fail",
+"exit", anything else thinks, reads README.md and echoes the prompt.
+
+`fake-acp-agent` answers by prompt: "permission" asks before an edit, "slow" streams until
 stopped, "fail" errors, "exit" crashes mid-turn, "child" starts a long-lived
 child process (to test cleanup), anything else thinks, reads a file and
 echoes the prompt; in a resumed conversation replies start with "(resumed)".
@@ -411,7 +438,9 @@ this one on 3301).
 | `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
 | `AORS_ACP_RUNTIME_DIR` | the installed Orchestrator app's `acp-runtime` (packaged orc: its own) | Where `claude-agent-acp` (and a bundled Node) live |
 | `AORS_ACP_NODE` | the runtime's bundled Node, else `node` on `PATH` (packaged orc: `orc.exe`) | The Node, or an Electron binary run as Node, that runs `claude-agent-acp` |
-| `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the adapter drives |
+| `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
+| `AORS_CLAUDE_DRIVER` | `node` | `native` runs our own driver (`aors claude-acp`) instead of the Node adapter |
+| `AORS_CLAUDE_TRACE` | unset | `aors claude-acp`: append every line Claude Code writes to this file (debugging, recording scenarios) |
 | `RUST_LOG` | `info` | Daemon log filter |
 
 `AORS_HOME` deliberately does not reuse `AO_DATA_DIR`, so a shell set up for the

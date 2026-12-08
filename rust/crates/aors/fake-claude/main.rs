@@ -1,0 +1,297 @@
+//! A scripted Claude Code for tests and demos of `aors claude-acp`. It speaks
+//! Claude Code's headless stream-json protocol, costs no tokens and needs no
+//! login. Point the daemon at it with `AORS_CLAUDE_DRIVER=native` and
+//! `AORS_CLAUDE_EXECUTABLE=<path to this binary>`.
+//!
+//! A turn replays one of the scenarios in `scenarios/` (stream-json in the
+//! shapes Claude Code sends), chosen by the prompt:
+//!
+//! - contains "permission": a Write that asks first (`can_use_tool`); the
+//!   rest of the turn follows the answer;
+//! - contains "edit": an Edit (with Claude Code's structured patch) of
+//!   `src/lib.rs` and a TodoWrite plan;
+//! - contains "slow": streams "tick " every 50 ms until interrupted (10 s max);
+//! - contains "fail": an API error (`is_error` result);
+//! - contains "exit": exits mid-turn, as a crash would;
+//! - anything else: thinking, a Read of README.md, then text echoing the prompt.
+//!
+//! Scenario lines are emitted as they are, with `{{session}}`, `{{cwd}}`,
+//! `{{prompt}}`, `{{uuid}}` and `{{resumed}}` ("(resumed) " in a resumed
+//! session) filled in. Lines with `"fake"` are directives (`ask`, `ticks`,
+//! `exit`); a line with `"fake_if": "allow"` or `"deny"` is emitted only when
+//! the last permission answer was that.
+//!
+//! Conversations are remembered (an empty file per session id) under the
+//! temp directory, keyed by the working folder, so `--resume` works across processes; resuming an unknown
+//! id fails as Claude Code does ("No conversation found", exit 1). Control
+//! requests: `initialize`, `get_context_usage`, `interrupt`,
+//! `set_permission_mode` and `set_model` are answered; others are errors.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, mpsc, oneshot};
+
+const SCENARIOS: &[(&str, &str)] = &[
+    ("permission", include_str!("scenarios/permission.jsonl")),
+    ("edit", include_str!("scenarios/edit.jsonl")),
+    ("slow", include_str!("scenarios/slow.jsonl")),
+    ("fail", include_str!("scenarios/fail.jsonl")),
+    ("exit", include_str!("scenarios/exit.jsonl")),
+];
+const HELLO: &str = include_str!("scenarios/hello.jsonl");
+
+#[derive(Clone)]
+struct Fake {
+    out: Arc<Mutex<tokio::io::Stdout>>,
+    waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    interrupted: Arc<AtomicBool>,
+    counter: Arc<AtomicU64>,
+}
+
+impl Fake {
+    async fn send(&self, message: &Value) {
+        let mut line = serde_json::to_vec(message).expect("json");
+        line.push(b'\n');
+        let mut out = self.out.lock().await;
+        let _ = out.write_all(&line).await;
+        let _ = out.flush().await;
+    }
+
+    async fn respond(&self, request_id: &Value, response: Result<Value, &str>) {
+        let response = match response {
+            Ok(r) => json!({ "subtype": "success", "request_id": request_id, "response": r }),
+            Err(e) => json!({ "subtype": "error", "request_id": request_id, "error": e }),
+        };
+        self.send(&json!({ "type": "control_response", "response": response }))
+            .await;
+    }
+
+    /// Asks a control request of the client and waits for its answer.
+    async fn ask(&self, request: Value) -> Value {
+        let id = format!("fake-{}", self.counter.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().await.insert(id.clone(), tx);
+        self.send(&json!({ "type": "control_request", "request_id": id, "request": request }))
+            .await;
+        rx.await.unwrap_or(Value::Null)
+    }
+}
+
+/// Where conversations started in `cwd` are remembered: the temp directory,
+/// keyed by FNV-1a of the folder (outside the chat's worktree, so they are not
+/// uncommitted work there).
+fn bookkeeping_dir(cwd: &std::path::Path) -> PathBuf {
+    let abs = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in abs.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    std::env::temp_dir()
+        .join("aors-fake-claude")
+        .join(format!("{hash:016x}"))
+}
+
+/// `--name=value` or `--name value`.
+fn arg(args: &[String], name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    args.iter().enumerate().find_map(|(i, a)| {
+        a.strip_prefix(&prefix)
+            .map(str::to_string)
+            .or_else(|| (a == name).then(|| args.get(i + 1).cloned()).flatten())
+    })
+}
+
+/// `value` as it goes inside a JSON string.
+fn json_inner(value: &str) -> String {
+    let quoted = serde_json::to_string(value).expect("json");
+    quoted[1..quoted.len() - 1].to_string()
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cwd = std::env::current_dir().expect("cwd");
+    let dir = bookkeeping_dir(&cwd);
+    let _ = std::fs::create_dir_all(&dir);
+    let (session, resumed) = match (arg(&args, "--resume"), arg(&args, "--session-id")) {
+        (Some(id), _) => {
+            if !dir.join(&id).exists() {
+                println!(
+                    "{}",
+                    json!({ "type": "result", "subtype": "error_during_execution", "is_error": true,
+                            "duration_ms": 0, "num_turns": 0, "stop_reason": null, "session_id": id,
+                            "total_cost_usd": 0, "errors": [] })
+                );
+                eprintln!("No conversation found with session ID: {id}");
+                std::process::exit(1);
+            }
+            (id, true)
+        }
+        (None, Some(id)) => (id, false),
+        (None, None) => (uuid::Uuid::new_v4().to_string(), false),
+    };
+
+    let fake = Fake {
+        out: Arc::new(Mutex::new(tokio::io::stdout())),
+        waiting: Arc::new(Mutex::new(HashMap::new())),
+        interrupted: Arc::new(AtomicBool::new(false)),
+        counter: Arc::new(AtomicU64::new(1)),
+    };
+    let (prompts, mut queue) = mpsc::unbounded_channel::<String>();
+    let reader = fake.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            match message["type"].as_str() {
+                Some("control_request") => {
+                    let id = &message["request_id"];
+                    let request = &message["request"];
+                    let answer = match request["subtype"].as_str() {
+                        Some("initialize") => Ok(json!({
+                            "commands": [{ "name": "compact", "description": "Compact the conversation", "argumentHint": "" }],
+                            "agents": [],
+                            "output_style": "default",
+                            "available_output_styles": ["default"],
+                            "models": [
+                                { "value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5" },
+                                { "value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest" },
+                            ],
+                            "account": {},
+                            "current_permission_mode": "default",
+                        })),
+                        Some("get_context_usage") => Ok(json!({
+                            "totalTokens": 18000, "maxTokens": 1_000_000, "rawMaxTokens": 1_000_000,
+                            "percentage": 2, "model": "claude-opus-5-5", "categories": [],
+                        })),
+                        Some("interrupt") => {
+                            reader.interrupted.store(true, Ordering::SeqCst);
+                            Ok(json!({}))
+                        }
+                        Some("set_permission_mode" | "set_model") => Ok(json!({})),
+                        _ => Err("Unsupported control request subtype"),
+                    };
+                    reader.respond(id, answer).await;
+                }
+                Some("control_response") => {
+                    let response = &message["response"];
+                    let id = response["request_id"].as_str().unwrap_or("").to_string();
+                    if let Some(tx) = reader.waiting.lock().await.remove(&id) {
+                        let _ = tx.send(response.clone());
+                    }
+                }
+                Some("user") => {
+                    // --replay-user-messages: echo the prompt back.
+                    let mut echo = message.clone();
+                    echo["isReplay"] = json!(true);
+                    reader.send(&echo).await;
+                    let text = message["message"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let _ = prompts.send(text);
+                }
+                _ => {}
+            }
+        }
+    });
+
+    while let Some(prompt) = queue.recv().await {
+        // The conversation now exists, so it can be resumed.
+        let _ = std::fs::write(dir.join(&session), "");
+        let script = SCENARIOS
+            .iter()
+            .find(|(word, _)| prompt.contains(word))
+            .map(|(_, s)| *s)
+            .unwrap_or(HELLO);
+        fake.interrupted.store(false, Ordering::SeqCst);
+        run(&fake, script, &session, &cwd, &prompt, resumed).await;
+    }
+}
+
+async fn run(
+    fake: &Fake,
+    script: &str,
+    session: &str,
+    cwd: &std::path::Path,
+    prompt: &str,
+    resumed: bool,
+) {
+    let cwd = json_inner(&cwd.to_string_lossy());
+    let prompt = json_inner(prompt);
+    let mut decision = "allow";
+    for line in script.lines().filter(|l| !l.trim().is_empty()) {
+        if fake.interrupted.load(Ordering::SeqCst) {
+            break;
+        }
+        let line = line
+            .replace("{{session}}", session)
+            .replace("{{cwd}}", &cwd)
+            .replace("{{prompt}}", &prompt)
+            .replace("{{resumed}}", if resumed { "(resumed) " } else { "" })
+            .replace("{{uuid}}", &uuid::Uuid::new_v4().to_string());
+        let mut message: Value = serde_json::from_str(&line).expect("scenario line");
+        if let Some(only) = message.as_object_mut().and_then(|m| m.remove("fake_if"))
+            && only != decision
+        {
+            continue;
+        }
+        match message["fake"].as_str() {
+            Some("ask") => {
+                let answer = fake
+                    .ask(json!({
+                        "subtype": "can_use_tool",
+                        "tool_name": message["tool_name"],
+                        "input": message["input"],
+                        "tool_use_id": message["tool_use_id"],
+                        "permission_suggestions": message["permission_suggestions"],
+                    }))
+                    .await;
+                decision = if answer["subtype"] == "success"
+                    && answer["response"]["behavior"] == "allow"
+                {
+                    "allow"
+                } else {
+                    "deny"
+                };
+            }
+            Some("ticks") => {
+                for _ in 0..200 {
+                    if fake.interrupted.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    fake.send(&json!({
+                        "type": "stream_event",
+                        "event": { "type": "content_block_delta", "index": 0,
+                                   "delta": { "type": "text_delta", "text": "tick " } },
+                        "parent_tool_use_id": null, "session_id": session,
+                    }))
+                    .await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                break;
+            }
+            Some("exit") => std::process::exit(3),
+            Some(other) => panic!("unknown directive {other}"),
+            None => fake.send(&message).await,
+        }
+    }
+    if fake.interrupted.load(Ordering::SeqCst) || script.contains("\"ticks\"") {
+        fake.send(&json!({
+            "type": "result", "subtype": "error_during_execution", "is_error": false,
+            "duration_ms": 10, "duration_api_ms": 0, "num_turns": 1, "stop_reason": null,
+            "session_id": session, "total_cost_usd": 0, "errors": [],
+            "usage": { "input_tokens": 0, "output_tokens": 0 },
+        }))
+        .await;
+    }
+}

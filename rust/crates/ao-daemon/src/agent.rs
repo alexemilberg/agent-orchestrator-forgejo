@@ -15,6 +15,11 @@
 //!    (`CLAUDE_CODE_EXECUTABLE`): `claude_executable` (env
 //!    `AORS_CLAUDE_EXECUTABLE`), else `claude` on `PATH`, else
 //!    `~/.local/bin/claude`. Its login is the user's; the daemon stores none.
+//!
+//! With `driver` [`ClaudeDriver::Native`] (env `AORS_CLAUDE_DRIVER=native`)
+//! step 2 is replaced by our own driver, `aors claude-acp` (the `ao-claude`
+//! crate): no Node, no adapter. The Node adapter stays the default until the
+//! native driver reaches parity.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,6 +28,16 @@ use ao_acp::LaunchSpec;
 
 /// The one harness this phase supports.
 pub const HARNESS_CLAUDE_CODE: &str = "claude-code";
+
+/// Which ACP agent drives Claude Code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClaudeDriver {
+    /// The Node `claude-agent-acp` adapter from the ACP runtime.
+    #[default]
+    Node,
+    /// Our own driver: `aors claude-acp`.
+    Native,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct AgentSettings {
@@ -34,6 +49,9 @@ pub struct AgentSettings {
     /// `CLAUDE_CONFIG_DIR`). `None`: Claude Code's own choice, `~/.claude`
     /// unless `CLAUDE_CONFIG_DIR` is set. Chats do not use it.
     pub claude_config_dir: Option<PathBuf>,
+    pub driver: ClaudeDriver,
+    /// The `aors` binary that serves `claude-acp` (the running one when unset).
+    pub aors_executable: Option<PathBuf>,
 }
 
 /// Runs the adapter under an `AORS_ACP_NODE`, which may be Node or an
@@ -49,7 +67,8 @@ fn node_bootstrap_args(entry: &Path) -> Vec<OsString> {
 }
 
 impl AgentSettings {
-    /// Reads `AORS_CLAUDE_ACP_COMMAND`, `AORS_ACP_RUNTIME_DIR`, `AORS_ACP_NODE` and `AORS_CLAUDE_EXECUTABLE`.
+    /// Reads `AORS_CLAUDE_ACP_COMMAND`, `AORS_ACP_RUNTIME_DIR`, `AORS_ACP_NODE`,
+    /// `AORS_CLAUDE_EXECUTABLE` and `AORS_CLAUDE_DRIVER` (`native` or `node`).
     pub fn from_env() -> Self {
         let path = |key: &str| {
             std::env::var_os(key)
@@ -62,6 +81,11 @@ impl AgentSettings {
             node: path("AORS_ACP_NODE"),
             claude_executable: path("AORS_CLAUDE_EXECUTABLE"),
             claude_config_dir: None,
+            driver: match std::env::var("AORS_CLAUDE_DRIVER").as_deref() {
+                Ok("native") => ClaudeDriver::Native,
+                _ => ClaudeDriver::Node,
+            },
+            aors_executable: None,
         }
     }
 
@@ -72,6 +96,19 @@ impl AgentSettings {
                 program: command.clone(),
                 args: Vec::new(),
                 env: Vec::new(),
+                cwd: cwd.to_path_buf(),
+            });
+        }
+        if self.driver == ClaudeDriver::Native {
+            let aors = match &self.aors_executable {
+                Some(path) => path.clone(),
+                None => std::env::current_exe()
+                    .map_err(|e| format!("Could not find the aors binary: {e}"))?,
+            };
+            return Ok(LaunchSpec {
+                program: aors,
+                args: vec![OsString::from("claude-acp")],
+                env: self.claude_env()?,
                 cwd: cwd.to_path_buf(),
             });
         }
@@ -123,6 +160,27 @@ impl AgentSettings {
             })?
         };
 
+        let mut env = self.claude_env()?;
+        let args = if self.node.is_some() {
+            env.push(("ELECTRON_RUN_AS_NODE".to_string(), "1".to_string()));
+            node_bootstrap_args(&entry)
+        } else {
+            vec![OsString::from(entry)]
+        };
+
+        Ok(LaunchSpec {
+            program: node,
+            args,
+            env,
+            cwd: cwd.to_path_buf(),
+        })
+    }
+}
+
+impl AgentSettings {
+    /// The environment either driver needs: the user's Claude Code
+    /// (`CLAUDE_CODE_EXECUTABLE`) and the Go driver's defaults.
+    fn claude_env(&self) -> Result<Vec<(String, String)>, String> {
         let claude = self.claude_executable()?;
 
         let mut env = vec![(
@@ -140,20 +198,7 @@ impl AgentSettings {
                 env.push((key.to_string(), value.to_string()));
             }
         }
-
-        let args = if self.node.is_some() {
-            env.push(("ELECTRON_RUN_AS_NODE".to_string(), "1".to_string()));
-            node_bootstrap_args(&entry)
-        } else {
-            vec![OsString::from(entry)]
-        };
-
-        Ok(LaunchSpec {
-            program: node,
-            args,
-            env,
-            cwd: cwd.to_path_buf(),
-        })
+        Ok(env)
     }
 
     /// The user's own Claude Code: `claude_executable`, else `claude` on
@@ -241,6 +286,24 @@ mod tests {
         assert_eq!(spec.program, PathBuf::from("/bin/fake"));
         assert!(spec.args.is_empty());
         assert_eq!(spec.cwd, PathBuf::from("/repo"));
+    }
+
+    #[test]
+    fn the_native_driver_runs_aors_claude_acp() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, "").unwrap();
+        let settings = AgentSettings {
+            driver: ClaudeDriver::Native,
+            aors_executable: Some(PathBuf::from("/bin/aors")),
+            claude_executable: Some(claude.clone()),
+            ..Default::default()
+        };
+        let spec = settings.claude_launch(Path::new("/repo")).unwrap();
+        assert_eq!(spec.program, PathBuf::from("/bin/aors"));
+        assert_eq!(spec.args, vec![OsString::from("claude-acp")]);
+        let env: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
+        assert_eq!(env["CLAUDE_CODE_EXECUTABLE"], claude.to_string_lossy());
     }
 
     #[test]
