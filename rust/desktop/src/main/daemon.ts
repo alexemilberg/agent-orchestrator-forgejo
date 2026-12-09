@@ -24,7 +24,7 @@ export interface DaemonSupervisorOptions {
 	resolveBinary: () => { path: string } | { error: string };
 	/** AORS_HOME for the daemon. */
 	home: string;
-	/** More environment for the daemon (see daemonExtraEnv). */
+	/** More environment for the daemon. */
 	env?: Record<string, string>;
 	onState: (state: DaemonState) => void;
 }

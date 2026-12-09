@@ -2,7 +2,7 @@ node_modules/
 .vite/
 out/
 dist/
-# Built by scripts/build-acp-runtime.mjs (npm run package / make).
+# Left by builds from before orc drove Claude Code itself (the bundled ACP runtime).
 resources/
 # That runtime without its Node, staged by scripts/prepare-package.mjs.
 .package/

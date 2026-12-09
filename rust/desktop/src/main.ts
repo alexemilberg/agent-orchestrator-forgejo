@@ -9,7 +9,7 @@ import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFA
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
 import { AppUpdater } from "./main/updater";
-import { daemonExtraEnv, resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
+import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
@@ -47,13 +47,6 @@ const events = new EventStream({
 
 const daemon = new DaemonSupervisor({
 	home: resolveDaemonHome(process.env, os.homedir(), app.isPackaged),
-	env: daemonExtraEnv({
-		env: process.env,
-		isPackaged: app.isPackaged,
-		resourcesPath: process.resourcesPath,
-		execPath: process.execPath,
-		exists: existsSync,
-	}),
 	resolveBinary: () =>
 		resolveDaemonBinary({
 			env: process.env,

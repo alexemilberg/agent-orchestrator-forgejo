@@ -4,6 +4,7 @@
 //! aors serve [--port N] [--exit-on-stdin-close]   run the daemon
 //! aors status                                      is a daemon running?
 //! aors version
+//! aors claude-acp                                  Claude Code as an ACP agent on stdio
 //! ```
 //!
 //! Environment: `AORS_HOME` (state directory, default `~/.ao/rust`),
@@ -50,6 +51,9 @@ enum Command {
     Status,
     /// Print the version.
     Version,
+    /// Serve Claude Code as an ACP agent on stdin and stdout (what the
+    /// daemon runs for a Claude Code chat).
+    ClaudeAcp,
 }
 
 fn main() -> ExitCode {
@@ -60,6 +64,7 @@ fn main() -> ExitCode {
             exit_on_stdin_close,
         } => serve(port, exit_on_stdin_close),
         Command::Status => status(),
+        Command::ClaudeAcp => claude_acp(),
         Command::Version => {
             println!("aors {}", ao_daemon::VERSION);
             Ok(ExitCode::SUCCESS)
@@ -118,6 +123,23 @@ fn serve(port: u16, exit_on_stdin_close: bool) -> Result<ExitCode> {
         },
         server::shutdown_signal(exit_on_stdin_close),
     ))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn claude_acp() -> Result<ExitCode> {
+    // stdout carries the protocol; logs go to stderr, where the daemon keeps
+    // the last lines for its error messages.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
+    runtime()?
+        .block_on(ao_claude::run_stdio())
+        .context("serve ACP")?;
     Ok(ExitCode::SUCCESS)
 }
 
