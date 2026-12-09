@@ -4,13 +4,9 @@
 //!    ACP agent, as is. Tests and demos point it at `fake-acp-agent`.
 //! 2. Otherwise our own driver, `aors claude-acp` (the `ao-claude` crate):
 //!    the running `aors` (or `aors_executable`) speaks ACP to the daemon and
-//!    drives Claude Code's headless protocol. No Node, no adapter.
-//! 3. Or, with `driver` [`ClaudeDriver::Node`] (env `AORS_CLAUDE_DRIVER=node`),
-//!    the Node `claude-agent-acp` adapter, to compare the two: from the ACP
-//!    runtime folder (env `AORS_ACP_RUNTIME_DIR`, else the one inside an
-//!    installed Orchestrator app), on its bundled Node or `node` on `PATH`.
+//!    drives Claude Code's headless protocol.
 //!
-//! Either drives the user's own Claude Code (`CLAUDE_CODE_EXECUTABLE`):
+//! The driver drives the user's own Claude Code (`CLAUDE_CODE_EXECUTABLE`):
 //! `claude_executable` (env `AORS_CLAUDE_EXECUTABLE`), else `claude` on
 //! `PATH`, else `~/.local/bin/claude`. Its login is the user's; the daemon
 //! stores none.
@@ -23,26 +19,14 @@ use ao_acp::LaunchSpec;
 /// The one harness this phase supports.
 pub const HARNESS_CLAUDE_CODE: &str = "claude-code";
 
-/// Which ACP agent drives Claude Code.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ClaudeDriver {
-    /// Our own driver: `aors claude-acp`.
-    #[default]
-    Native,
-    /// The Node `claude-agent-acp` adapter from an ACP runtime folder.
-    Node,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct AgentSettings {
     pub acp_command: Option<PathBuf>,
-    pub runtime_dir: Option<PathBuf>,
     pub claude_executable: Option<PathBuf>,
     /// The Claude Code config folder usage limits are read from (as
     /// `CLAUDE_CONFIG_DIR`). `None`: Claude Code's own choice, `~/.claude`
     /// unless `CLAUDE_CONFIG_DIR` is set. Chats do not use it.
     pub claude_config_dir: Option<PathBuf>,
-    pub driver: ClaudeDriver,
     /// The `aors` binary that serves `claude-acp` (the running one when unset).
     pub aors_executable: Option<PathBuf>,
     /// More environment for the agent (tests give it its own `CLAUDE_CONFIG_DIR`).
@@ -50,9 +34,7 @@ pub struct AgentSettings {
 }
 
 impl AgentSettings {
-    /// Reads `AORS_CLAUDE_ACP_COMMAND`, `AORS_ACP_RUNTIME_DIR`,
-    /// `AORS_CLAUDE_EXECUTABLE` and `AORS_CLAUDE_DRIVER` (`node` for the Node
-    /// adapter; anything else is our own driver).
+    /// Reads `AORS_CLAUDE_ACP_COMMAND` and `AORS_CLAUDE_EXECUTABLE`.
     pub fn from_env() -> Self {
         let path = |key: &str| {
             std::env::var_os(key)
@@ -61,13 +43,8 @@ impl AgentSettings {
         };
         Self {
             acp_command: path("AORS_CLAUDE_ACP_COMMAND"),
-            runtime_dir: path("AORS_ACP_RUNTIME_DIR"),
             claude_executable: path("AORS_CLAUDE_EXECUTABLE"),
             claude_config_dir: None,
-            driver: match std::env::var("AORS_CLAUDE_DRIVER").as_deref() {
-                Ok("node") => ClaudeDriver::Node,
-                _ => ClaudeDriver::Native,
-            },
             aors_executable: None,
             env: Vec::new(),
         }
@@ -83,62 +60,14 @@ impl AgentSettings {
                 cwd: cwd.to_path_buf(),
             });
         }
-        if self.driver == ClaudeDriver::Native {
-            let aors = match &self.aors_executable {
-                Some(path) => path.clone(),
-                None => std::env::current_exe()
-                    .map_err(|e| format!("Could not find the aors binary: {e}"))?,
-            };
-            return Ok(LaunchSpec {
-                program: aors,
-                args: vec![OsString::from("claude-acp")],
-                env: [self.claude_env()?, self.env.clone()].concat(),
-                cwd: cwd.to_path_buf(),
-            });
-        }
-
-        let runtime = match &self.runtime_dir {
-            Some(dir) => dir.clone(),
-            None => installed_runtime_dirs()
-                .into_iter()
-                .find(|d| d.is_dir())
-                .ok_or_else(|| {
-                    "The Claude Code ACP runtime was not found. Install the Orchestrator app, \
-                     or set AORS_ACP_RUNTIME_DIR (or AORS_CLAUDE_ACP_COMMAND)."
-                        .to_string()
-                })?,
+        let aors = match &self.aors_executable {
+            Some(path) => path.clone(),
+            None => std::env::current_exe()
+                .map_err(|e| format!("Could not find the aors binary: {e}"))?,
         };
-        let entry = runtime
-            .join("node_modules")
-            .join("@agentclientprotocol")
-            .join("claude-agent-acp")
-            .join("dist")
-            .join("index.js");
-        if !entry.is_file() {
-            return Err(format!(
-                "claude-agent-acp is missing from {}",
-                runtime.display()
-            ));
-        }
-        let bundled_node = if cfg!(windows) {
-            runtime.join("node").join("node.exe")
-        } else {
-            runtime.join("node").join("bin").join("node")
-        };
-        let node = if bundled_node.is_file() {
-            bundled_node
-        } else {
-            find_on_path("node").ok_or_else(|| {
-                format!(
-                    "{} has no bundled Node and `node` is not on PATH",
-                    runtime.display()
-                )
-            })?
-        };
-
         Ok(LaunchSpec {
-            program: node,
-            args: vec![OsString::from(entry)],
+            program: aors,
+            args: vec![OsString::from("claude-acp")],
             env: [self.claude_env()?, self.env.clone()].concat(),
             cwd: cwd.to_path_buf(),
         })
@@ -146,7 +75,7 @@ impl AgentSettings {
 }
 
 impl AgentSettings {
-    /// The environment either driver needs: the user's Claude Code
+    /// The environment the driver needs: the user's Claude Code
     /// (`CLAUDE_CODE_EXECUTABLE`) and the Go driver's defaults.
     fn claude_env(&self) -> Result<Vec<(String, String)>, String> {
         let claude = self.claude_executable()?;
@@ -187,43 +116,6 @@ impl AgentSettings {
     }
 }
 
-/// Where an installed Orchestrator app keeps its ACP runtime.
-fn installed_runtime_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if cfg!(windows) {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(
-                PathBuf::from(local)
-                    .join("Programs")
-                    .join("agent-orchestrator")
-                    .join("resources")
-                    .join("acp-runtime"),
-            );
-        }
-    } else if cfg!(target_os = "macos") {
-        for app in [
-            "/Applications/Orchestrator.app",
-            "/Applications/Agent Orchestrator.app",
-        ] {
-            dirs.push(
-                Path::new(app)
-                    .join("Contents")
-                    .join("Resources")
-                    .join("acp-runtime"),
-            );
-        }
-    } else {
-        for root in [
-            "/opt/Orchestrator",
-            "/opt/agent-orchestrator",
-            "/usr/lib/agent-orchestrator",
-        ] {
-            dirs.push(Path::new(root).join("resources").join("acp-runtime"));
-        }
-    }
-    dirs
-}
-
 /// The first `name` on `PATH` (with `PATHEXT` extensions on Windows).
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -257,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn the_native_driver_runs_aors_claude_acp_by_default() {
+    fn chats_run_aors_claude_acp() {
         let dir = tempfile::tempdir().unwrap();
         let claude = dir.path().join("claude");
         std::fs::write(&claude, "").unwrap();
@@ -269,53 +161,6 @@ mod tests {
         let spec = settings.claude_launch(Path::new("/repo")).unwrap();
         assert_eq!(spec.program, PathBuf::from("/bin/aors"));
         assert_eq!(spec.args, vec![OsString::from("claude-acp")]);
-        let env: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
-        assert_eq!(env["CLAUDE_CODE_EXECUTABLE"], claude.to_string_lossy());
-    }
-
-    #[test]
-    fn a_runtime_dir_without_the_adapter_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = AgentSettings {
-            runtime_dir: Some(dir.path().to_path_buf()),
-            driver: ClaudeDriver::Node,
-            ..Default::default()
-        };
-        let err = settings.claude_launch(Path::new("/repo")).unwrap_err();
-        assert!(err.contains("claude-agent-acp is missing"), "{err}");
-    }
-
-    #[test]
-    fn a_complete_runtime_launches_node_with_the_adapter() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = dir
-            .path()
-            .join("node_modules")
-            .join("@agentclientprotocol")
-            .join("claude-agent-acp")
-            .join("dist")
-            .join("index.js");
-        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        std::fs::write(&entry, "").unwrap();
-        let node = if cfg!(windows) {
-            dir.path().join("node").join("node.exe")
-        } else {
-            dir.path().join("node").join("bin").join("node")
-        };
-        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
-        std::fs::write(&node, "").unwrap();
-        let claude = dir.path().join("claude");
-        std::fs::write(&claude, "").unwrap();
-
-        let settings = AgentSettings {
-            runtime_dir: Some(dir.path().to_path_buf()),
-            claude_executable: Some(claude.clone()),
-            driver: ClaudeDriver::Node,
-            ..Default::default()
-        };
-        let spec = settings.claude_launch(Path::new("/repo")).unwrap();
-        assert_eq!(spec.program, node);
-        assert_eq!(spec.args, vec![OsString::from(&entry)]);
         let env: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
         assert_eq!(env["CLAUDE_CODE_EXECUTABLE"], claude.to_string_lossy());
     }
