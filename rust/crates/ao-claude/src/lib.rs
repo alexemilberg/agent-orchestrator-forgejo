@@ -18,7 +18,9 @@
 pub mod agent;
 pub mod cli;
 pub mod convert;
+pub mod settings;
 pub mod tools;
+pub mod transcript;
 
 pub use agent::{Config, run};
 

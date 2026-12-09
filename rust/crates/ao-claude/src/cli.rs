@@ -50,6 +50,8 @@ pub struct Options {
     pub start: Start,
     pub permission_mode: Option<String>,
     pub model: Option<String>,
+    /// Let the session switch to `bypassPermissions` later.
+    pub allow_bypass: bool,
 }
 
 impl Options {
@@ -80,6 +82,9 @@ impl Options {
         if let Some(mode) = &self.permission_mode {
             args.push("--permission-mode".into());
             args.push(mode.clone());
+        }
+        if self.allow_bypass {
+            args.push("--allow-dangerously-skip-permissions".into());
         }
         if let Some(model) = &self.model {
             args.push("--model".into());
@@ -387,6 +392,7 @@ mod tests {
             start,
             permission_mode: None,
             model: None,
+            allow_bypass: false,
         }
     }
 

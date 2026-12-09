@@ -2116,3 +2116,126 @@ fn fake_claude_bookkeeping(workspace: &Path) -> PathBuf {
         .join("aors-fake-claude")
         .join(format!("{hash:016x}"))
 }
+
+async fn models_of(d: &Daemon, sid: &str) -> Value {
+    let (status, models) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/models"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    models
+}
+
+/// The native driver with its own Claude Code config folder (where the
+/// scripted Claude Code keeps transcripts).
+fn native_claude_in(config: &Path) -> AgentSettings {
+    AgentSettings {
+        env: vec![("CLAUDE_CONFIG_DIR".into(), p(config))],
+        ..native_claude()
+    }
+}
+
+#[tokio::test]
+async fn the_native_driver_offers_settings_titles_and_plan_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), native_claude_in(config.path())).await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "nativeplan").await;
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello there", "model": "haiku" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "default" })
+    );
+
+    // Claude Code's title names the chat.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while session(&d, &sid).await["displayName"] != "Fake: hello there" {
+        assert!(tokio::time::Instant::now() < deadline, "no title");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    // Models and modes, as the agent offers them.
+    let models = models_of(&d, &sid).await;
+    assert_eq!(model_ids(&models), ["default", "opus", "haiku"]);
+    assert_eq!(models["selected"]["model"], "haiku");
+    let mode_names = |models: &Value| -> Vec<String> {
+        models["permissionModes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(
+        !mode_names(&models).contains(&"Auto".to_string()),
+        "haiku has no auto mode"
+    );
+    let (status, selected) = patch_settings(&d, &sid, json!({ "model": "opus" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["model"], "opus");
+    let models = models_of(&d, &sid).await;
+    assert!(
+        mode_names(&models).contains(&"Auto".to_string()),
+        "{models}"
+    );
+
+    // Claude Code enters plan mode, then asks to leave it.
+    assert_eq!(send(&d, &sid, "plan it first").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "plan mode and the question", |c| {
+        c["settings"]["planMode"] == true
+            && activities(c, "approval")
+                .iter()
+                .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")[0].clone();
+    assert_eq!(approval["summary"], "Ready to code?");
+    let ids: Vec<&str> = approval["detail"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap())
+        .collect();
+    for id in ["auto", "acceptEdits", "default", "plan"] {
+        assert!(ids.contains(&id), "{ids:?}");
+    }
+    resolve_first_pending(&d, &sid, "acceptEdits").await;
+    let conv = wait_for(&d, &sid, "the approved plan", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "assistant")[1], "Plan approved.");
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "opus", "approvalMode": "accept-edits" })
+    );
+
+    // Keeping on planning stays in plan mode.
+    assert_eq!(send(&d, &sid, "plan again").await, StatusCode::ACCEPTED);
+    resolve_first_pending(&d, &sid, "plan").await;
+    let conv = wait_for(&d, &sid, "the rejected plan", |c| all_done(c, 3)).await;
+    assert_eq!(texts(&conv, "assistant")[2], "Still planning.");
+    assert_eq!(conv["settings"]["planMode"], true, "{}", conv["settings"]);
+
+    // A task list is the turn's plan.
+    assert_eq!(send(&d, &sid, "tasks please").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the task turn", |c| all_done(c, 4)).await;
+    let plans = activities(&conv, "plan");
+    assert!(
+        plans
+            .iter()
+            .any(|p| p.to_string().contains("Writing the tests")),
+        "{plans:?}"
+    );
+    d.stop().await;
+}

@@ -13,6 +13,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::cli::{self, Claude, Event, Start};
 use crate::convert::{Converter, text_chunk};
+use crate::settings::{self, MODE_CONFIG_ID, MODEL_CONFIG_ID, Settings};
+use crate::transcript;
 
 /// The ACP protocol version we speak.
 const PROTOCOL_VERSION: u64 = 1;
@@ -164,6 +166,12 @@ struct State {
     claude: Option<(u64, Claude)>,
     /// Permission questions waiting for the client, by Claude Code's request id.
     asking: HashMap<String, tokio::task::AbortHandle>,
+    /// Model and permission mode; known once Claude Code first started.
+    settings: Option<Settings>,
+    /// The slash commands Claude Code offers, as ACP `availableCommands`.
+    commands: Value,
+    /// The title last sent.
+    title: Option<String>,
 }
 
 struct Session {
@@ -186,6 +194,9 @@ impl Session {
                 turn: None,
                 claude: None,
                 asking: HashMap::new(),
+                settings: None,
+                commands: json!([]),
+                title: None,
             }),
             id,
             cwd,
@@ -208,12 +219,15 @@ impl Session {
     /// Starts Claude Code on this session's conversation and waits until it
     /// answers `initialize`.
     async fn start(self: &Arc<Self>, start: Start) -> Result<Claude, RpcError> {
+        // Started again (after a crash): with the settings it had.
+        let known = self.state().settings.clone();
         let opts = cli::Options {
             executable: self.executable.clone(),
             cwd: self.cwd.clone(),
             start: start.clone(),
-            permission_mode: None,
-            model: None,
+            permission_mode: known.as_ref().map(|s| s.mode.clone()),
+            model: known.as_ref().map(|s| s.model.clone()),
+            allow_bypass: settings::allow_bypass(),
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
             RpcError::internal(format!(
@@ -225,42 +239,188 @@ impl Session {
         self.state().claude = Some((generation, claude.clone()));
         tokio::spawn(self.clone().pump(generation, claude.clone(), events));
 
-        if let Err(err) = claude
+        let init = match claude
             .request(json!({ "subtype": "initialize", "hooks": {} }))
             .await
         {
-            claude.kill().await;
-            let stderr = claude.stderr_tail();
-            if matches!(start, Start::Resume(_))
-                && (err.contains("No conversation found")
-                    || stderr.contains("No conversation found"))
-            {
-                return Err(RpcError::new(
-                    RESOURCE_NOT_FOUND,
-                    format!("Resource not found: {}", start.session_id()),
-                ));
+            Ok(init) => init,
+            Err(err) => {
+                claude.kill().await;
+                let stderr = claude.stderr_tail();
+                if matches!(start, Start::Resume(_))
+                    && (err.contains("No conversation found")
+                        || stderr.contains("No conversation found"))
+                {
+                    return Err(RpcError::new(
+                        RESOURCE_NOT_FOUND,
+                        format!("Resource not found: {}", start.session_id()),
+                    ));
+                }
+                return Err(RpcError::internal(format!(
+                    "Claude Code did not start: {err}"
+                )));
             }
-            return Err(RpcError::internal(format!(
-                "Claude Code did not start: {err}"
-            )));
+        };
+        {
+            let mut state = self.state();
+            if state.settings.is_none() {
+                state.settings = Some(Settings::from_initialize(&init, settings::allow_bypass()));
+            }
+            state.commands = available_commands(&init["commands"]);
         }
+        // The model it really runs and its window; this costs no tokens.
+        self.probe_context(&claude, true).await;
+        Ok(claude)
+    }
 
-        // Learn the real context window; it costs no tokens.
-        let me = self.clone();
-        let probe = claude.clone();
-        tokio::spawn(async move {
-            if let Ok(usage) = probe
-                .request(json!({ "subtype": "get_context_usage" }))
-                .await
-                && let Some(size) = usage["rawMaxTokens"].as_u64()
+    /// Asks Claude Code for its context usage: the window size (and, when
+    /// `learn_model`, which model runs). Sends a usage update when the
+    /// window changes what the client was told.
+    async fn probe_context(&self, claude: &Claude, learn_model: bool) {
+        let asked = claude.request(json!({ "subtype": "get_context_usage" }));
+        let Ok(Ok(usage)) = tokio::time::timeout(Duration::from_secs(5), asked).await else {
+            return;
+        };
+        let update = {
+            let mut state = self.state();
+            if learn_model
+                && let (Some(live), Some(settings)) =
+                    (usage["model"].as_str(), state.settings.as_mut())
             {
-                let update = me.state().converter.set_context_window(size);
-                if let Some(update) = update {
-                    me.conn.update(&me.id, update);
+                settings.note_live_model(live);
+            }
+            usage["rawMaxTokens"]
+                .as_u64()
+                .and_then(|size| state.converter.set_context_window(size))
+        };
+        if let Some(update) = update {
+            self.conn.update(&self.id, update);
+        }
+    }
+
+    /// The settings catalog as ACP `configOptions`.
+    fn config_options(&self) -> Value {
+        self.state()
+            .settings
+            .as_ref()
+            .map(Settings::config_options)
+            .unwrap_or_else(|| json!([]))
+    }
+
+    /// Tells the client the mode changed on Claude Code's side.
+    fn announce_mode(&self, mode: &str) {
+        self.conn.update(
+            &self.id,
+            json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
+        );
+        self.conn.update(
+            &self.id,
+            json!({ "sessionUpdate": "config_option_update", "configOptions": self.config_options() }),
+        );
+    }
+
+    /// `session/set_config_option`: the new catalog.
+    async fn set_option(self: &Arc<Self>, id: &str, value: &Value) -> Answer {
+        let Some(value) = value.as_str() else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("{id} takes a string"),
+            ));
+        };
+        let claude = self.ensure_running().await?;
+        let mut next = self
+            .state()
+            .settings
+            .clone()
+            .ok_or_else(|| RpcError::internal("Claude Code has not started"))?;
+        let invalid = |e: String| RpcError::new(INVALID_PARAMS, e);
+        let refused =
+            |e: String| RpcError::internal(format!("Claude Code did not take the setting: {e}"));
+        match id {
+            MODE_CONFIG_ID => {
+                next.set_mode(value).map_err(invalid)?;
+                claude
+                    .request(json!({ "subtype": "set_permission_mode", "mode": value }))
+                    .await
+                    .map_err(refused)?;
+            }
+            MODEL_CONFIG_ID => {
+                let downgraded = next.set_model(value).map_err(invalid)?;
+                claude
+                    .request(json!({ "subtype": "set_model", "model": value }))
+                    .await
+                    .map_err(refused)?;
+                if downgraded {
+                    claude
+                        .request(json!({ "subtype": "set_permission_mode", "mode": "default" }))
+                        .await
+                        .map_err(refused)?;
                 }
             }
+            other => {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    format!("Unknown config option: {other}"),
+                ));
+            }
+        }
+        self.state().settings = Some(next);
+        if id == MODEL_CONFIG_ID {
+            self.probe_context(&claude, false).await;
+        }
+        Ok(json!({ "configOptions": self.config_options() }))
+    }
+
+    /// Sends the session's title when Claude Code's transcript has a new one.
+    fn refresh_title(self: &Arc<Self>) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let (cwd, id) = (me.cwd.clone(), me.id.clone());
+            let title = tokio::task::spawn_blocking(move || {
+                transcript::find(&cwd, &id).and_then(|p| transcript::title(&transcript::read(&p)))
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(title) = title else { return };
+            {
+                let mut state = me.state();
+                if state.title.as_ref() == Some(&title) {
+                    return;
+                }
+                state.title = Some(title.clone());
+            }
+            me.conn.update(
+                &me.id,
+                json!({ "sessionUpdate": "session_info_update", "title": title }),
+            );
         });
-        Ok(claude)
+    }
+
+    /// Replays the conversation from Claude Code's transcript (`session/load`).
+    async fn replay(&self) {
+        let (cwd, id) = (self.cwd.clone(), self.id.clone());
+        let entries = tokio::task::spawn_blocking(move || {
+            transcript::find(&cwd, &id)
+                .map(|p| transcript::read(&p))
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        let mut converter = Converter::new(self.cwd.clone());
+        for entry in transcript::main_chain(&entries) {
+            for update in converter.replay(entry) {
+                self.conn.update(&self.id, update);
+            }
+        }
+    }
+
+    fn send_commands(&self) {
+        let commands = self.state().commands.clone();
+        self.conn.update(
+            &self.id,
+            json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }),
+        );
     }
 
     /// The running Claude Code, started again (on the same conversation)
@@ -328,10 +488,26 @@ impl Session {
         }
     }
 
-    fn on_message(&self, message: &Value) {
+    fn on_message(self: &Arc<Self>, message: &Value) {
+        if message["type"] == "system"
+            && message["subtype"] == "session_state_changed"
+            && message["state"] == "idle"
+        {
+            self.refresh_title();
+        }
         let (updates, settle) = {
             let mut state = self.state();
             let mut updates = state.converter.on_message(message);
+            if std::mem::take(&mut state.converter.entered_plan_mode)
+                && let Some(settings) = state.settings.as_mut()
+                && settings.mode != "plan"
+                && settings.set_mode("plan").is_ok()
+            {
+                updates.push(
+                    json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" }),
+                );
+                updates.push(json!({ "sessionUpdate": "config_option_update", "configOptions": settings.config_options() }));
+            }
             let mut settle = None;
             if message["type"] == "result" && state.turn.is_some() {
                 let cancelled = state.turn.as_ref().is_some_and(|t| t.cancelled);
@@ -386,6 +562,25 @@ impl Session {
         if let Some(announce) = announce {
             self.conn.update(&self.id, announce);
         }
+        let suggestions = match &request["permission_suggestions"] {
+            Value::Array(s) if !s.is_empty() => Some(Value::Array(s.clone())),
+            _ => None,
+        };
+        if name == "ExitPlanMode" {
+            return self
+                .ask_exit_plan(tool_call, input, &tool_use_id, suggestions)
+                .await;
+        }
+        let mode = self.state().settings.as_ref().map(|s| s.mode.clone());
+        if mode.as_deref() == Some("bypassPermissions") && request["matched_ask_rule"].is_null() {
+            return Ok(json!({
+                "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id,
+                "updatedPermissions": suggestions.unwrap_or_else(|| json!([{
+                    "type": "addRules", "rules": [{ "toolName": name }],
+                    "behavior": "allow", "destination": "session",
+                }])),
+            }));
+        }
         let answer = self
             .conn
             .request(
@@ -411,9 +606,9 @@ impl Session {
         let mut result = match outcome["optionId"].as_str() {
             Some("allow") => json!({ "behavior": "allow", "updatedInput": input }),
             Some("allow_always") => {
-                let rules = match &request["permission_suggestions"] {
-                    Value::Array(s) if !s.is_empty() => Value::Array(s.clone()),
-                    _ => json!([{
+                let rules = match suggestions {
+                    Some(s) => s,
+                    None => json!([{
                         "type": "addRules", "rules": [{ "toolName": name }],
                         "behavior": "allow", "destination": "session",
                     }]),
@@ -424,6 +619,70 @@ impl Session {
         };
         result["toolUseID"] = json!(tool_use_id);
         Ok(result)
+    }
+
+    /// Leaving plan mode: the client picks the mode to continue in, or to
+    /// keep planning.
+    async fn ask_exit_plan(
+        &self,
+        tool_call: Value,
+        input: Value,
+        tool_use_id: &str,
+        suggestions: Option<Value>,
+    ) -> Result<Value, String> {
+        let offered: Vec<Value> = {
+            let state = self.state();
+            let offers = |mode: &str| state.settings.as_ref().is_some_and(|s| s.offers_mode(mode));
+            [
+                (
+                    "allow_always",
+                    "Yes, and bypass permissions",
+                    "bypassPermissions",
+                ),
+                ("allow_always", "Yes, and use \"auto\" mode", "auto"),
+                ("allow_always", "Yes, and auto-accept edits", "acceptEdits"),
+                ("allow_once", "Yes, and manually approve edits", "default"),
+                ("reject_once", "No, keep planning", "plan"),
+            ]
+            .into_iter()
+            .filter(|(_, _, mode)| offers(mode))
+            .map(|(kind, name, mode)| json!({ "kind": kind, "name": name, "optionId": mode }))
+            .collect()
+        };
+        let answer = self
+            .conn
+            .request(
+                "session/request_permission",
+                json!({ "sessionId": self.id, "toolCall": tool_call, "options": offered }),
+            )
+            .await
+            .map_err(|e| format!("Tool use aborted: {}", e.message))?;
+        let outcome = &answer["outcome"];
+        if outcome["outcome"] != "selected" {
+            return Err("Tool use aborted".into());
+        }
+        let chosen = outcome["optionId"].as_str().unwrap_or("");
+        let was_offered = offered.iter().any(|o| o["optionId"] == chosen);
+        if was_offered && chosen != "plan" {
+            let set = self
+                .state()
+                .settings
+                .as_mut()
+                .is_some_and(|s| s.set_mode(chosen).is_ok());
+            if set {
+                self.announce_mode(chosen);
+            }
+            return Ok(json!({
+                "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id,
+                "updatedPermissions": suggestions.unwrap_or_else(|| json!([
+                    { "type": "setMode", "mode": chosen, "destination": "session" },
+                ])),
+            }));
+        }
+        Ok(json!({
+            "behavior": "deny", "message": "User rejected request to exit plan mode.",
+            "toolUseID": tool_use_id,
+        }))
     }
 
     async fn prompt(self: &Arc<Self>, text: String) -> Answer {
@@ -576,6 +835,53 @@ fn turn_outcome(result: &Value, cancelled: bool, delivered_text: bool) -> (Answe
     }
 }
 
+/// Commands Claude Code lists in `initialize` that make no sense here.
+const UNSUPPORTED_COMMANDS: &[&str] = &[
+    "clear",
+    "cost",
+    "keybindings-help",
+    "login",
+    "logout",
+    "output-style:new",
+    "release-notes",
+    "todos",
+];
+
+/// Claude Code's slash commands as ACP `availableCommands`.
+fn available_commands(commands: &Value) -> Value {
+    commands
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let name = c["name"].as_str()?;
+            let name = match name.strip_suffix(" (MCP)") {
+                Some(mcp) => format!("mcp:{mcp}"),
+                None => name.to_string(),
+            };
+            if UNSUPPORTED_COMMANDS.contains(&name.as_str()) {
+                return None;
+            }
+            let hint = match &c["argumentHint"] {
+                Value::String(h) if !h.is_empty() => Some(h.clone()),
+                Value::Array(parts) => Some(
+                    parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+                _ => None,
+            };
+            Some(json!({
+                "name": name,
+                "description": c["description"].as_str().unwrap_or(""),
+                "input": hint.map(|hint| json!({ "hint": hint })),
+            }))
+        })
+        .collect()
+}
+
 /// The text of a prompt's content blocks (text, and links to resources).
 fn prompt_text(blocks: &Value) -> String {
     blocks
@@ -628,7 +934,7 @@ impl Agent {
         Ok(PathBuf::from(cwd))
     }
 
-    async fn open(&self, params: &Value, start: Start) -> Result<(), RpcError> {
+    async fn open(&self, params: &Value, start: Start) -> Result<Arc<Session>, RpcError> {
         let cwd = Self::cwd(params)?;
         let id = start.session_id().to_string();
         let session = Session::new(
@@ -642,11 +948,11 @@ impl Agent {
             .sessions
             .lock()
             .expect("sessions lock")
-            .insert(id, session);
+            .insert(id, session.clone());
         if let Some(earlier) = earlier {
             earlier.close().await;
         }
-        Ok(())
+        Ok(session)
     }
 
     async fn handle(&self, method: &str, params: Value) -> Answer {
@@ -654,7 +960,7 @@ impl Agent {
             "initialize" => Ok(json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "agentCapabilities": {
-                    "loadSession": false,
+                    "loadSession": true,
                     "promptCapabilities": { "image": false, "embeddedContext": true },
                     "mcpCapabilities": { "http": false, "sse": false },
                     "sessionCapabilities": { "resume": {} },
@@ -668,18 +974,37 @@ impl Agent {
             })),
             "session/new" => {
                 let id = uuid::Uuid::new_v4().to_string();
-                self.open(&params, Start::New(id.clone())).await?;
-                Ok(json!({ "sessionId": id, "configOptions": [] }))
+                let session = self.open(&params, Start::New(id.clone())).await?;
+                Ok(json!({ "sessionId": id, "configOptions": session.config_options() }))
             }
             "session/resume" => {
                 let id = params["sessionId"].as_str().unwrap_or("").to_string();
                 if id.is_empty() {
                     return Err(RpcError::new(INVALID_PARAMS, "sessionId is required"));
                 }
-                if self.session(&params).is_err() {
-                    self.open(&params, Start::Resume(id)).await?;
+                let session = match self.session(&params) {
+                    Ok(session) => session,
+                    Err(_) => self.open(&params, Start::Resume(id)).await?,
+                };
+                Ok(json!({ "configOptions": session.config_options() }))
+            }
+            "session/load" => {
+                let id = params["sessionId"].as_str().unwrap_or("").to_string();
+                if id.is_empty() {
+                    return Err(RpcError::new(INVALID_PARAMS, "sessionId is required"));
                 }
-                Ok(json!({ "configOptions": [] }))
+                let session = match self.session(&params) {
+                    Ok(session) => session,
+                    Err(_) => self.open(&params, Start::Resume(id)).await?,
+                };
+                // The history comes before the answer.
+                session.replay().await;
+                Ok(json!({ "configOptions": session.config_options() }))
+            }
+            "session/set_config_option" => {
+                let session = self.session(&params)?;
+                let id = params["configId"].as_str().unwrap_or("");
+                session.set_option(id, &params["value"]).await
             }
             "session/prompt" => {
                 let session = self.session(&params)?;
@@ -758,8 +1083,24 @@ where
             (Some(method), Some(id)) => {
                 let agent = agent.clone();
                 tokio::spawn(async move {
-                    let answer = agent.handle(&method, message["params"].clone()).await;
+                    let params = message["params"].clone();
+                    let answer = agent.handle(&method, params.clone()).await;
+                    // A session's commands follow the answer that opened it.
+                    let opened = match (&answer, method.as_str()) {
+                        (Ok(result), "session/new") => {
+                            result["sessionId"].as_str().map(str::to_string)
+                        }
+                        (Ok(_), "session/resume" | "session/load") => {
+                            params["sessionId"].as_str().map(str::to_string)
+                        }
+                        _ => None,
+                    };
                     agent.conn.reply(id, answer);
+                    if let Some(opened) = opened
+                        && let Ok(session) = agent.session(&json!({ "sessionId": opened }))
+                    {
+                        session.send_commands();
+                    }
                 });
             }
             (Some(method), None) => agent.notification(&method, &message["params"]),
@@ -828,6 +1169,22 @@ mod tests {
         assert_eq!(
             turn_outcome(&turns, false, true).0.unwrap()["stopReason"],
             "max_turn_requests"
+        );
+    }
+
+    #[test]
+    fn commands_follow_the_adapter() {
+        let commands = available_commands(&json!([
+            { "name": "compact", "description": "Compact", "argumentHint": "<instructions>" },
+            { "name": "cost", "description": "Cost" },
+            { "name": "fetch (MCP)", "description": "", "argumentHint": ["url", "depth"] },
+        ]));
+        assert_eq!(
+            commands,
+            json!([
+                { "name": "compact", "description": "Compact", "input": { "hint": "<instructions>" } },
+                { "name": "mcp:fetch", "description": "", "input": { "hint": "url depth" } },
+            ])
         );
     }
 

@@ -10,6 +10,9 @@
 //!   rest of the turn follows the answer;
 //! - contains "edit": an Edit (with Claude Code's structured patch) of
 //!   `src/lib.rs` and a TodoWrite plan;
+//! - contains "plan": enters plan mode (EnterPlanMode), then asks to leave
+//!   it (ExitPlanMode, `can_use_tool`) and follows the answer;
+//! - contains "tasks": a task list (TaskCreate, TaskUpdate);
 //! - contains "slow": streams "tick " every 50 ms until interrupted (10 s max);
 //! - contains "fail": an API error (`is_error` result);
 //! - contains "exit": exits mid-turn, as a crash would;
@@ -20,6 +23,13 @@
 //! session) filled in. Lines with `"fake"` are directives (`ask`, `ticks`,
 //! `exit`); a line with `"fake_if": "allow"` or `"deny"` is emitted only when
 //! the last permission answer was that.
+//!
+//! With `CLAUDE_CONFIG_DIR` set it keeps a transcript there as Claude Code
+//! does (`projects/<cwd, sanitized>/<id>.jsonl`: the messages, `last-prompt`,
+//! and an `ai-title` "Fake: <first prompt>"), and says `idle` after each
+//! turn. It never writes to the real `~/.claude`. It remembers the model and
+//! mode it was told (`set_model`, `set_permission_mode`); `get_context_usage`
+//! reports a 200,000-token window for haiku, 1,000,000 otherwise.
 //!
 //! Conversations are remembered (an empty file per session id) under the
 //! temp directory, keyed by the working folder, so `--resume` works across processes; resuming an unknown
@@ -40,6 +50,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 const SCENARIOS: &[(&str, &str)] = &[
     ("permission", include_str!("scenarios/permission.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),
+    ("plan", include_str!("scenarios/plan.jsonl")),
+    ("tasks", include_str!("scenarios/tasks.jsonl")),
     ("slow", include_str!("scenarios/slow.jsonl")),
     ("fail", include_str!("scenarios/fail.jsonl")),
     ("exit", include_str!("scenarios/exit.jsonl")),
@@ -52,9 +64,99 @@ struct Fake {
     waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
     interrupted: Arc<AtomicBool>,
     counter: Arc<AtomicU64>,
+    model: Arc<std::sync::Mutex<String>>,
+    mode: Arc<std::sync::Mutex<String>>,
+    transcript: Option<Arc<std::sync::Mutex<Transcript>>>,
+}
+
+/// Claude Code's transcript of this session, kept only under `CLAUDE_CONFIG_DIR`.
+struct Transcript {
+    path: PathBuf,
+    session: String,
+    cwd: String,
+    last: Option<String>,
+}
+
+impl Transcript {
+    fn open(session: &str, cwd: &std::path::Path) -> Option<Self> {
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty())?;
+        let cwd = cwd.to_string_lossy().into_owned();
+        let folder: String = cwd
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = PathBuf::from(config).join("projects").join(folder);
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("{session}.jsonl"));
+        // Pick up the chain where an earlier process left it.
+        let last = std::fs::read_to_string(&path).ok().and_then(|text| {
+            text.lines()
+                .rev()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .find_map(|e| e["uuid"].as_str().map(str::to_string))
+        });
+        Some(Self {
+            path,
+            session: session.to_string(),
+            cwd,
+            last,
+        })
+    }
+
+    fn append(&mut self, entry: Value) {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let _ = writeln!(file, "{entry}");
+        }
+    }
+
+    /// Records a conversation message, chained to the one before.
+    fn message(&mut self, kind: &str, message: &Value, tool_use_result: &Value) {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let mut entry = json!({
+            "parentUuid": self.last, "isSidechain": false, "type": kind, "message": message,
+            "uuid": uuid, "sessionId": self.session, "cwd": self.cwd,
+        });
+        if !tool_use_result.is_null() {
+            entry["toolUseResult"] = tool_use_result.clone();
+        }
+        self.append(entry);
+        self.last = Some(uuid);
+    }
+
+    fn has_title(&self) -> bool {
+        std::fs::read_to_string(&self.path).is_ok_and(|t| t.contains("\"ai-title\""))
+    }
+}
+
+/// The model id a choice runs.
+fn resolved(model: &str) -> &'static str {
+    match model {
+        "haiku" => "claude-haiku-5-5",
+        _ => "claude-opus-5-5",
+    }
 }
 
 impl Fake {
+    /// Sends a conversation message and records it in the transcript.
+    async fn say(&self, message: &Value) {
+        if let Some(t) = &self.transcript
+            && (message["type"] == "assistant" || message["type"] == "user")
+        {
+            let kind = message["type"].as_str().unwrap_or("");
+            t.lock().expect("transcript").message(
+                kind,
+                &message["message"],
+                &message["tool_use_result"],
+            );
+        }
+        self.send(message).await;
+    }
+
     async fn send(&self, message: &Value) {
         let mut line = serde_json::to_vec(message).expect("json");
         line.push(b'\n');
@@ -143,6 +245,13 @@ async fn main() {
         waiting: Arc::new(Mutex::new(HashMap::new())),
         interrupted: Arc::new(AtomicBool::new(false)),
         counter: Arc::new(AtomicU64::new(1)),
+        model: Arc::new(std::sync::Mutex::new(
+            arg(&args, "--model").unwrap_or_else(|| "default".into()),
+        )),
+        mode: Arc::new(std::sync::Mutex::new(
+            arg(&args, "--permission-mode").unwrap_or_else(|| "default".into()),
+        )),
+        transcript: Transcript::open(&session, &cwd).map(|t| Arc::new(std::sync::Mutex::new(t))),
     };
     let (prompts, mut queue) = mpsc::unbounded_channel::<String>();
     let reader = fake.clone();
@@ -163,21 +272,38 @@ async fn main() {
                             "output_style": "default",
                             "available_output_styles": ["default"],
                             "models": [
-                                { "value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5" },
-                                { "value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest" },
+                                { "value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5",
+                                  "resolvedModel": "claude-opus-5-5", "supportsAutoMode": true },
+                                { "value": "opus", "displayName": "Opus 5.5", "description": "For complex work",
+                                  "resolvedModel": "claude-opus-5-5", "supportsAutoMode": true },
+                                { "value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest",
+                                  "resolvedModel": "claude-haiku-5-5" },
                             ],
                             "account": {},
-                            "current_permission_mode": "default",
+                            "current_permission_mode": reader.mode.lock().expect("mode").clone(),
                         })),
-                        Some("get_context_usage") => Ok(json!({
-                            "totalTokens": 18000, "maxTokens": 1_000_000, "rawMaxTokens": 1_000_000,
-                            "percentage": 2, "model": "claude-opus-5-5", "categories": [],
-                        })),
+                        Some("get_context_usage") => {
+                            let model = reader.model.lock().expect("model").clone();
+                            let window = if model == "haiku" { 200_000 } else { 1_000_000 };
+                            Ok(json!({
+                                "totalTokens": 18000, "maxTokens": window, "rawMaxTokens": window,
+                                "percentage": 2, "model": resolved(&model), "categories": [],
+                            }))
+                        }
                         Some("interrupt") => {
                             reader.interrupted.store(true, Ordering::SeqCst);
                             Ok(json!({}))
                         }
-                        Some("set_permission_mode" | "set_model") => Ok(json!({})),
+                        Some("set_model") => {
+                            *reader.model.lock().expect("model") =
+                                request["model"].as_str().unwrap_or("default").to_string();
+                            Ok(json!({}))
+                        }
+                        Some("set_permission_mode") => {
+                            *reader.mode.lock().expect("mode") =
+                                request["mode"].as_str().unwrap_or("default").to_string();
+                            Ok(json!({}))
+                        }
                         _ => Err("Unsupported control request subtype"),
                     };
                     reader.respond(id, answer).await;
@@ -214,7 +340,30 @@ async fn main() {
             .map(|(_, s)| *s)
             .unwrap_or(HELLO);
         fake.interrupted.store(false, Ordering::SeqCst);
+        let first = fake
+            .transcript
+            .as_ref()
+            .is_some_and(|t| !t.lock().expect("transcript").has_title());
+        if let Some(t) = &fake.transcript {
+            t.lock().expect("transcript").message(
+                "user",
+                &json!({ "role": "user", "content": prompt }),
+                &Value::Null,
+            );
+        }
         run(&fake, script, &session, &cwd, &prompt, resumed).await;
+        if let Some(t) = &fake.transcript {
+            let mut t = t.lock().expect("transcript");
+            t.append(json!({ "type": "last-prompt", "lastPrompt": prompt, "sessionId": session }));
+            if first {
+                t.append(json!({ "type": "ai-title", "aiTitle": format!("Fake: {prompt}"), "sessionId": session }));
+            }
+        }
+        fake.send(
+            &json!({ "type": "system", "subtype": "session_state_changed", "state": "idle",
+                           "session_id": session, "uuid": uuid::Uuid::new_v4().to_string() }),
+        )
+        .await;
     }
 }
 
@@ -282,7 +431,7 @@ async fn run(
             }
             Some("exit") => std::process::exit(3),
             Some(other) => panic!("unknown directive {other}"),
-            None => fake.send(&message).await,
+            None => fake.say(&message).await,
         }
     }
     if fake.interrupted.load(Ordering::SeqCst) || script.contains("\"ticks\"") {

@@ -139,13 +139,19 @@ through its headless protocol (`claude -p --input-format stream-json
 `initialize`, `interrupt`, `get_context_usage`, and `can_use_tool` for
 permission prompts). No Node and no adapter. It is being brought to parity
 in phases; until then the Node adapter stays the default and either can be
-picked to compare them. Phase 1 (now): streamed text and thinking, tool calls
+picked to compare them. Done so far: streamed text and thinking, tool calls
 in the adapter's shapes (titles, kinds, Edit/Write diffs from Claude Code's
-structured patch, TodoWrite as a plan), permission prompts, cancel, context
-usage (the real window, from `get_context_usage`), `session/resume`
-(`--resume`), and Claude Code started again on the same conversation after
-it crashes. Still to come: model and mode options, slash commands, chat
-titles, `session/load`, then the behaviours the adapter is patched for.
+structured patch), plans (TodoWrite, and the TaskCreate/TaskUpdate/TaskList
+task list), permission prompts, cancel, context usage (the real window, from
+`get_context_usage`, asked again after a model switch), `session/resume`
+(`--resume`), Claude Code started again on the same conversation after it
+crashes; `mode` and `model` options (`set_permission_mode`, `set_model`;
+the models Claude Code lists, the current one being what it runs), slash
+commands (`available_commands_update`), plan mode (entering it is noticed;
+leaving it offers the adapter's choices of mode), chat titles and
+`session/load` from Claude Code's transcript
+(`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<folder>/<id>.jsonl`). Still to
+come: effort and fast mode, and the behaviours the adapter is patched for.
 
 To try the UI without spending tokens, point the daemon at the scripted agent:
 
@@ -161,8 +167,11 @@ AORS_CLAUDE_DRIVER=native AORS_CLAUDE_EXECUTABLE="$PWD/target/debug/fake-claude"
 ```
 
 It replays stream-json scenarios (`crates/aors/fake-claude/scenarios`) by
-prompt: "permission" (a Write that asks first), "edit", "slow", "fail",
-"exit", anything else thinks, reads README.md and echoes the prompt.
+prompt: "permission" (a Write that asks first), "edit", "plan" (enters plan
+mode, then asks to leave it), "tasks", "slow", "fail", "exit", anything else
+thinks, reads README.md and echoes the prompt. With `CLAUDE_CONFIG_DIR` set it
+keeps transcripts there (titles, `session/load`); it never writes to the real
+`~/.claude`.
 
 `fake-acp-agent` answers by prompt: "permission" asks before an edit, "slow" streams until
 stopped, "fail" errors, "exit" crashes mid-turn, "child" starts a long-lived

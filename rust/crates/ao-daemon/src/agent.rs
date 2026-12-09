@@ -52,6 +52,8 @@ pub struct AgentSettings {
     pub driver: ClaudeDriver,
     /// The `aors` binary that serves `claude-acp` (the running one when unset).
     pub aors_executable: Option<PathBuf>,
+    /// More environment for the agent (tests give it its own `CLAUDE_CONFIG_DIR`).
+    pub env: Vec<(String, String)>,
 }
 
 /// Runs the adapter under an `AORS_ACP_NODE`, which may be Node or an
@@ -86,6 +88,7 @@ impl AgentSettings {
                 _ => ClaudeDriver::Node,
             },
             aors_executable: None,
+            env: Vec::new(),
         }
     }
 
@@ -95,7 +98,7 @@ impl AgentSettings {
             return Ok(LaunchSpec {
                 program: command.clone(),
                 args: Vec::new(),
-                env: Vec::new(),
+                env: self.env.clone(),
                 cwd: cwd.to_path_buf(),
             });
         }
@@ -108,7 +111,7 @@ impl AgentSettings {
             return Ok(LaunchSpec {
                 program: aors,
                 args: vec![OsString::from("claude-acp")],
-                env: self.claude_env()?,
+                env: [self.claude_env()?, self.env.clone()].concat(),
                 cwd: cwd.to_path_buf(),
             });
         }
@@ -160,7 +163,7 @@ impl AgentSettings {
             })?
         };
 
-        let mut env = self.claude_env()?;
+        let mut env = [self.claude_env()?, self.env.clone()].concat();
         let args = if self.node.is_some() {
             env.push(("ELECTRON_RUN_AS_NODE".to_string(), "1".to_string()));
             node_bootstrap_args(&entry)

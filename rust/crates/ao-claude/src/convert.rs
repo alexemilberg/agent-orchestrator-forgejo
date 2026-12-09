@@ -74,6 +74,18 @@ pub struct Converter {
     model: Option<String>,
     /// Assistant text reached the client this turn.
     pub delivered_text: bool,
+    /// The task list (`TaskCreate`, `TaskUpdate`, `TaskList`), in order.
+    tasks: Vec<(String, Task)>,
+    /// Claude Code entered plan mode (`EnterPlanMode` succeeded); the
+    /// session takes it and resets it.
+    pub entered_plan_mode: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Task {
+    subject: String,
+    status: String,
+    active_form: Option<String>,
 }
 
 /// An ACP `agent_message_chunk` (or thought) with text.
@@ -94,6 +106,8 @@ impl Converter {
             window_known: false,
             model: None,
             delivered_text: false,
+            tasks: Vec::new(),
+            entered_plan_mode: false,
         }
     }
 
@@ -316,9 +330,16 @@ impl Converter {
         if blocks.len() == 1 && blocks[0]["type"] == "text" {
             return vec![];
         }
+        self.tool_results(blocks, &message["tool_use_result"])
+    }
+
+    /// Updates for the tool results in a user message's `blocks`;
+    /// `structured` is the message's structured result (used when it holds
+    /// one result).
+    fn tool_results(&mut self, blocks: &[Value], structured: &Value) -> Vec<Value> {
         let results = blocks.iter().filter(|b| b["type"] == "tool_result").count();
         let structured = if results == 1 {
-            &message["tool_use_result"]
+            structured
         } else {
             &Value::Null
         };
@@ -348,6 +369,15 @@ impl Converter {
                 }
                 continue;
             };
+            if status == "completed"
+                && is_task_tool(&name)
+                && self.apply_task(&name, &input, block, structured)
+            {
+                out.push(json!({ "sessionUpdate": "plan", "entries": self.plan_entries() }));
+            }
+            if status == "completed" && name == "EnterPlanMode" {
+                self.entered_plan_mode = true;
+            }
             if !shows_as_tool_call(&name) {
                 // A plan tool: shown as a plan, but a call announced for a
                 // permission request still needs an end.
@@ -374,6 +404,149 @@ impl Converter {
             out.push(Value::Object(update));
         }
         out
+    }
+
+    /// Applies a task tool's result to the task list; whether it changed.
+    fn apply_task(&mut self, name: &str, input: &Value, block: &Value, structured: &Value) -> bool {
+        match name {
+            "TaskCreate" => {
+                let Some(id) =
+                    task_created_id(structured).or_else(|| task_created_id(&block["content"]))
+                else {
+                    return false;
+                };
+                let Some(subject) = input["subject"].as_str() else {
+                    return false;
+                };
+                self.set_task(
+                    id,
+                    Task {
+                        subject: subject.to_string(),
+                        status: "pending".into(),
+                        active_form: input["activeForm"].as_str().map(str::to_string),
+                    },
+                );
+                true
+            }
+            "TaskUpdate" => {
+                let Some(id) = input["taskId"].as_str() else {
+                    return false;
+                };
+                if [structured, &block["content"]]
+                    .iter()
+                    .any(|c| task_update_failed(c))
+                {
+                    return false;
+                }
+                if input["status"] == "deleted" {
+                    self.tasks.retain(|(t, _)| t != id);
+                    return true;
+                }
+                let existing = self
+                    .tasks
+                    .iter()
+                    .find(|(t, _)| t == id)
+                    .map(|(_, t)| t.clone());
+                let Some(subject) = input["subject"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| existing.as_ref().map(|t| t.subject.clone()))
+                else {
+                    return false;
+                };
+                self.set_task(
+                    id.to_string(),
+                    Task {
+                        subject,
+                        status: input["status"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| existing.as_ref().map(|t| t.status.clone()))
+                            .unwrap_or_else(|| "pending".into()),
+                        active_form: input["activeForm"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| existing.and_then(|t| t.active_form)),
+                    },
+                );
+                true
+            }
+            "TaskList" => {
+                let Some(list) = task_list(structured).or_else(|| task_list(&block["content"]))
+                else {
+                    return false;
+                };
+                let previous = std::mem::take(&mut self.tasks);
+                for (id, subject, status) in list {
+                    let active_form = previous
+                        .iter()
+                        .find(|(t, _)| *t == id)
+                        .and_then(|(_, t)| t.active_form.clone());
+                    self.tasks.push((
+                        id,
+                        Task {
+                            subject,
+                            status,
+                            active_form,
+                        },
+                    ));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_task(&mut self, id: String, task: Task) {
+        match self.tasks.iter_mut().find(|(t, _)| *t == id) {
+            Some((_, existing)) => *existing = task,
+            None => self.tasks.push((id, task)),
+        }
+    }
+
+    fn plan_entries(&self) -> Vec<Value> {
+        self.tasks
+            .iter()
+            .map(|(_, t)| {
+                let content = match &t.active_form {
+                    Some(active) if t.status == "in_progress" => active,
+                    _ => &t.subject,
+                };
+                json!({ "content": content, "status": t.status, "priority": "medium" })
+            })
+            .collect()
+    }
+
+    /// The updates that show one transcript entry again (`session/load`).
+    pub fn replay(&mut self, entry: &Value) -> Vec<Value> {
+        let content = &entry["message"]["content"];
+        match entry["type"].as_str() {
+            Some("assistant") => {
+                let blocks: Vec<Value> = content.as_array().cloned().unwrap_or_default();
+                self.streamed.clear();
+                self.blocks(&blocks, &json!({ "parent_tool_use_id": null }))
+            }
+            Some("user") => {
+                let user_text = |text: &str| {
+                    let text = crate::transcript::strip_markers(text);
+                    (!text.trim().is_empty()).then(|| text_chunk("user_message_chunk", &text))
+                };
+                match content {
+                    Value::String(text) => user_text(text).into_iter().collect(),
+                    Value::Array(blocks) => {
+                        let mut out: Vec<Value> = blocks
+                            .iter()
+                            .filter(|b| b["type"] == "text")
+                            .filter_map(|b| b["text"].as_str().and_then(user_text))
+                            .collect();
+                        out.extend(self.tool_results(blocks, &entry["toolUseResult"]));
+                        out
+                    }
+                    _ => vec![],
+                }
+            }
+            _ => vec![],
+        }
     }
 
     fn on_result(&mut self, message: &Value) -> Vec<Value> {
@@ -508,6 +681,108 @@ fn shows_as_tool_call(name: &str) -> bool {
     )
 }
 
+fn is_task_tool(name: &str) -> bool {
+    matches!(name, "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet")
+}
+
+/// A tool result as JSON: the value itself, or JSON in its (first) text.
+fn result_json(content: &Value) -> Option<Value> {
+    match content {
+        Value::Object(_) => Some(content.clone()),
+        Value::String(s) => serde_json::from_str(s).ok(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .find_map(|t| serde_json::from_str(t).ok()),
+        _ => None,
+    }
+}
+
+/// Texts of a tool result.
+fn result_texts(content: &Value) -> Vec<&str> {
+    match content {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        _ => vec![],
+    }
+}
+
+/// The id `TaskCreate` gave its task: `{task: {id}}`, or "Task #3 created successfully: ...".
+fn task_created_id(content: &Value) -> Option<String> {
+    if let Some(id) =
+        result_json(content).and_then(|v| v["task"]["id"].as_str().map(str::to_string))
+    {
+        return Some(id);
+    }
+    result_texts(content).into_iter().find_map(|t| {
+        let rest = t.trim().strip_prefix("Task #")?;
+        let (id, after) = rest.split_once(' ')?;
+        after
+            .starts_with("created successfully")
+            .then(|| id.to_string())
+    })
+}
+
+/// `TaskUpdate` reported a failure.
+fn task_update_failed(content: &Value) -> bool {
+    if let Some(v) = result_json(content)
+        && v["success"].is_boolean()
+    {
+        return v["success"] == false;
+    }
+    result_texts(content).into_iter().any(|t| {
+        let t = t.trim();
+        (t.starts_with("Task #") && t.ends_with(" not found")) || t == "Failed to delete task"
+    })
+}
+
+/// `TaskList`'s tasks (id, subject, status): `{tasks: [...]}` or its text
+/// listing ("#1 [pending] Subject").
+fn task_list(content: &Value) -> Option<Vec<(String, String, String)>> {
+    const STATUSES: [&str; 3] = ["pending", "in_progress", "completed"];
+    if let Some(tasks) = result_json(content).and_then(|v| v["tasks"].as_array().cloned()) {
+        return tasks
+            .iter()
+            .map(|t| {
+                let status = t["status"].as_str().filter(|s| STATUSES.contains(s))?;
+                Some((
+                    t["id"].as_str()?.to_string(),
+                    t["subject"].as_str()?.to_string(),
+                    status.to_string(),
+                ))
+            })
+            .collect();
+    }
+    for text in result_texts(content) {
+        if text.trim() == "No tasks found" {
+            return Some(vec![]);
+        }
+        let parsed: Option<Vec<_>> = text
+            .trim()
+            .lines()
+            .map(|line| {
+                let rest = line.strip_prefix('#')?;
+                let (id, rest) = rest.split_once(" [")?;
+                let (status, subject) = rest.split_once("] ")?;
+                if !STATUSES.contains(&status) {
+                    return None;
+                }
+                // Drop a trailing owner "(...)" and "[blocked by ...]".
+                let subject = subject.split(" [blocked by ").next().unwrap_or(subject);
+                let subject = match subject.rfind(" (") {
+                    Some(at) if subject.ends_with(')') => &subject[..at],
+                    _ => subject,
+                };
+                Some((id.to_string(), subject.to_string(), status.to_string()))
+            })
+            .collect();
+        if let Some(tasks) = parsed.filter(|t| !t.is_empty()) {
+            return Some(tasks);
+        }
+    }
+    None
+}
+
 /// An ACP `usage_update`.
 pub fn usage_update(used: u64, size: u64) -> Value {
     json!({ "sessionUpdate": "usage_update", "used": used, "size": size })
@@ -627,6 +902,90 @@ mod tests {
             ] },
         }));
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn task_tools_keep_a_plan() {
+        let mut c = conv();
+        let tool = |c: &mut Converter, id: &str, name: &str, input: Value| {
+            c.on_message(&json!({ "type": "assistant", "parent_tool_use_id": null,
+                "message": { "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] } }))
+        };
+        let result = |c: &mut Converter, id: &str, content: Value| {
+            c.on_message(
+                &json!({ "type": "user", "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": id, "content": content } ] } }),
+            )
+        };
+        assert!(
+            tool(
+                &mut c,
+                "1",
+                "TaskCreate",
+                json!({ "subject": "Build", "activeForm": "Building" })
+            )
+            .is_empty()
+        );
+        let plan = result(&mut c, "1", json!("Task #1 created successfully: Build"));
+        assert_eq!(
+            plan[0]["entries"],
+            json!([{ "content": "Build", "status": "pending", "priority": "medium" }])
+        );
+        tool(
+            &mut c,
+            "2",
+            "TaskUpdate",
+            json!({ "taskId": "1", "status": "in_progress" }),
+        );
+        let plan = result(&mut c, "2", json!("Updated task #1 status"));
+        assert_eq!(plan[0]["entries"][0]["content"], "Building");
+        tool(
+            &mut c,
+            "3",
+            "TaskUpdate",
+            json!({ "taskId": "9", "status": "completed" }),
+        );
+        assert!(result(&mut c, "3", json!("Task #9 not found")).is_empty());
+        tool(&mut c, "4", "TaskList", json!({}));
+        let plan = result(
+            &mut c,
+            "4",
+            json!("#1 [completed] Build\n#2 [pending] Test (me) [blocked by #1]"),
+        );
+        assert_eq!(plan[0]["entries"][1]["content"], "Test");
+        assert_eq!(plan[0]["entries"][0]["status"], "completed");
+    }
+
+    #[test]
+    fn entering_plan_mode_is_noticed() {
+        let mut c = conv();
+        c.on_message(&json!({ "type": "assistant", "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "tool_use", "id": "p", "name": "EnterPlanMode", "input": {} }] } }));
+        c.on_message(
+            &json!({ "type": "user", "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "p", "content": "Entered plan mode" } ] } }),
+        );
+        assert!(c.entered_plan_mode);
+    }
+
+    #[test]
+    fn transcript_entries_replay_as_updates() {
+        let mut c = conv();
+        let user = c.replay(&json!({ "type": "user", "message": { "role": "user", "content": "hi <command-name>x</command-name>" } }));
+        assert_eq!(user, vec![text_chunk("user_message_chunk", "hi ")]);
+        let said = c.replay(&json!({ "type": "assistant", "message": { "content": [
+            { "type": "thinking", "thinking": "hm" }, { "type": "text", "text": "Hello" },
+            { "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "ls" } } ] } }));
+        assert_eq!(said[0], text_chunk("agent_thought_chunk", "hm"));
+        assert_eq!(said[1], text_chunk("agent_message_chunk", "Hello"));
+        assert_eq!(said[2]["sessionUpdate"], "tool_call");
+        let done = c.replay(
+            &json!({ "type": "user", "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t", "content": "a.rs" } ] },
+            "toolUseResult": { "stdout": "a.rs", "stderr": "" } }),
+        );
+        assert_eq!(done[0]["status"], "completed");
+        assert!(c.replay(&json!({ "type": "user", "message": { "content": "<command-name>/x</command-name>" } })).is_empty());
     }
 
     #[test]
