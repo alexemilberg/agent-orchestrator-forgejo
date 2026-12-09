@@ -91,6 +91,7 @@ pub async fn serve(
         Arc::from(token),
         store,
         sessions,
+        crate::accounts::Accounts::new(opts.agents.clone()),
         router::Stopping(stopping_rx),
     );
 

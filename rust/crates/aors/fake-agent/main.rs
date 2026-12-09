@@ -28,6 +28,12 @@
 //! answering. If `no-resume` exists in that bookkeeping folder, it advertises
 //! only `loadSession`, not `sessionCapabilities.resume`. Replies in a reopened
 //! session start with "(resumed) ".
+//!
+//! Started as Claude Code's usage probe (`--input-format stream-json`, as
+//! `AORS_CLAUDE_EXECUTABLE`), it answers a `get_usage` control request with a
+//! Pro plan at 17% of its session and 62% of its week, and adds a line to
+//! `probes` in `CLAUDE_CONFIG_DIR` (when set) for each answer. With
+//! `signed-out` in that folder it answers as a signed-out Claude Code.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -384,11 +390,63 @@ fn main() {
         std::thread::sleep(Duration::from_secs(60));
         return;
     }
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("runtime")
-        .block_on(serve());
+        .expect("runtime");
+    if std::env::args().any(|a| a == "--input-format") {
+        runtime.block_on(usage_probe());
+    } else {
+        runtime.block_on(serve());
+    }
+}
+
+/// Plays Claude Code's stream-json mode far enough to answer `get_usage`.
+async fn usage_probe() {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from);
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if msg["type"] != "control_request" || msg["request"]["subtype"] != "get_usage" {
+            continue;
+        }
+        let signed_out = dir.as_ref().is_some_and(|d| d.join("signed-out").exists());
+        let resets =
+            |hours: i64| (chrono::Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
+        let usage = if signed_out {
+            json!({ "subscription_type": null, "rate_limits_available": false, "rate_limits": null })
+        } else {
+            json!({
+                "subscription_type": "pro",
+                "rate_limits_available": true,
+                "rate_limits": {
+                    "five_hour": { "utilization": 17, "resets_at": resets(2) },
+                    "seven_day": { "utilization": 62, "resets_at": resets(30) },
+                    "seven_day_opus": null,
+                    "seven_day_sonnet": null,
+                },
+            })
+        };
+        if let Some(dir) = &dir {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("probes"))
+            {
+                let _ = writeln!(f, "probe");
+            }
+        }
+        let answer = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": msg["request_id"], "response": usage },
+        });
+        let mut out = tokio::io::stdout();
+        let _ = out.write_all(format!("{answer}\n").as_bytes()).await;
+        let _ = out.flush().await;
+    }
 }
 
 async fn serve() {

@@ -9,6 +9,8 @@ import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { UpdateControl } from "./UpdateControl";
+import { UsageMeters } from "./UsageMeters";
+import { useClaudeUsage } from "../hooks";
 
 export function Sidebar({
 	daemon,
@@ -40,6 +42,7 @@ export function Sidebar({
 	onAdd: () => void;
 }) {
 	const ready = daemon.phase === "ready";
+	const usage = useClaudeUsage(ready);
 	const { expanded, toggle, expand, keepOnly } = useExpandedProjects();
 	// Once a list has loaded, drop removed projects from the remembered set. Not before:
 	// the empty list while loading would forget every project.
@@ -193,6 +196,8 @@ export function Sidebar({
 					</ul>
 				)}
 			</nav>
+
+			{ready ? <UsageMeters usage={usage} /> : null}
 
 			<div className="group/footer flex h-9 shrink-0 items-center gap-2 border-t border-border pr-1.5 pl-3 text-caption text-muted-foreground">
 				<StatusGlyph state={daemon} />

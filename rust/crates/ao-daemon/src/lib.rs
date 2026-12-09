@@ -5,6 +5,7 @@
 //! locking, over SQLite (`ao-store`). See `rust/README.md`
 //! for the phase plan.
 
+pub mod accounts;
 pub mod agent;
 pub mod auth;
 pub mod chat;

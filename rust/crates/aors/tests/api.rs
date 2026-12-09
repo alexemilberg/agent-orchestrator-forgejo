@@ -1823,3 +1823,90 @@ async fn chat_settings_and_context_usage() {
     assert_eq!(body["code"], "SESSION_TERMINATED");
     d.stop().await;
 }
+
+/// The sidebar's usage meters: Claude Code's own limits through its
+/// stream-json `get_usage`, with the fake agent playing the CLI. Readings are
+/// shared for a minute and `?refresh=true` still waits ten seconds.
+#[tokio::test]
+async fn the_device_account_reports_claude_codes_limits() {
+    let home = tempfile::tempdir().unwrap();
+    let claude_dir = tempfile::tempdir().unwrap();
+    let probes = || {
+        std::fs::read_to_string(claude_dir.path().join("probes"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let agents = AgentSettings {
+        claude_executable: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        claude_config_dir: Some(claude_dir.path().into()),
+        ..fake_agent()
+    };
+    let d = Daemon::start_in(home.path().join("aors"), agents).await;
+
+    // Two callers at once share one probe.
+    let (a, b) = tokio::join!(
+        d.json(reqwest::Method::GET, "/agents/accounts", None),
+        d.json(reqwest::Method::GET, "/agents/accounts", None),
+    );
+    assert_eq!(a, b);
+    let (status, body) = a;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let account = &body["accounts"][0];
+    assert_eq!(account["id"], "device-claude");
+    assert_eq!(account["signedIn"], true);
+    assert_eq!(account["plan"], "pro");
+    let windows = account["limits"]["windows"].as_array().unwrap();
+    let got: Vec<_> = windows
+        .iter()
+        .map(|w| {
+            (
+                w["id"].as_str().unwrap(),
+                w["usedPercent"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(got, [("five_hour", 17.0), ("seven_day", 62.0)]);
+    assert!(windows[0]["resetsAt"].is_string());
+    assert_eq!(probes(), 1);
+
+    // Fresh: neither a plain read nor a refresh asks again yet.
+    d.json(reqwest::Method::GET, "/agents/accounts?refresh=true", None)
+        .await;
+    assert_eq!(probes(), 1);
+
+    // An expired login Claude Code will renew itself is left alone, and the
+    // account keeps its last reading. A fresh daemon has none to keep.
+    d.stop().await;
+    let expired = chrono::Utc::now().timestamp_millis() - 60_000;
+    std::fs::write(
+        claude_dir.path().join(".credentials.json"),
+        json!({ "claudeAiOauth": { "accessToken": "a", "refreshToken": "r", "expiresAt": expired } })
+            .to_string(),
+    )
+    .unwrap();
+    let agents = AgentSettings {
+        claude_executable: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        claude_config_dir: Some(claude_dir.path().into()),
+        ..fake_agent()
+    };
+    let d = Daemon::start_in(home.path().join("aors"), agents.clone()).await;
+    let (_, body) = d.json(reqwest::Method::GET, "/agents/accounts", None).await;
+    let account = &body["accounts"][0];
+    assert_eq!(account["signedIn"], true);
+    assert_eq!(account["problemKind"], "unavailable");
+    assert!(account["limits"].is_null());
+    assert_eq!(probes(), 1, "no probe while the login waits for renewal");
+    d.stop().await;
+
+    // Signed out: no plan, no limits.
+    std::fs::remove_file(claude_dir.path().join(".credentials.json")).unwrap();
+    std::fs::write(claude_dir.path().join("signed-out"), "").unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), agents).await;
+    let (_, body) = d.json(reqwest::Method::GET, "/agents/accounts", None).await;
+    let account = &body["accounts"][0];
+    assert_eq!(account["signedIn"], false);
+    assert!(account["limits"].is_null());
+    assert_eq!(probes(), 2);
+    d.stop().await;
+}

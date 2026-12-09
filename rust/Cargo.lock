@@ -97,6 +97,7 @@ dependencies = [
  "axum",
  "chrono",
  "getrandom 0.3.4",
+ "process-wrap",
  "reqwest",
  "rusqlite",
  "serde",
@@ -129,6 +130,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "ao-daemon",
+ "chrono",
  "clap",
  "reqwest",
  "serde_json",

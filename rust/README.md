@@ -50,7 +50,8 @@ commands, edits and permission requests (a click scrolls the chat to that
 step), and its branch and worktree. It is worked out from the conversation
 snapshot, needs no endpoint of its own, and can be hidden or resized. Ctrl+B
 (Cmd+B on macOS) shows or hides the project sidebar, Ctrl+Shift+B the Details
-rail.
+rail. The sidebar shows Claude's five-hour and weekly usage limits (see
+[Usage limits](#usage-limits)).
 
 Later, roughly in order: Codex (app-server protocol), effort and fast-mode
 pickers, terminals, PR tracking (GitHub and Forgejo).
@@ -72,6 +73,7 @@ are listed in this file.
 | `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`) → 201 `{project}` |
 | `GET /api/v1/projects/{id}` | token | `{status: "ok", project}` |
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
+| `GET /api/v1/agents/accounts[?refresh=true]` | token | `AgentAccountsResponse` with one account, `device-claude`: Claude Code's plan and usage limits. See [Usage limits](#usage-limits) |
 | `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
@@ -217,6 +219,35 @@ Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
 offered. The slim app's composers show the agent (only Claude Code runs so
 far; others are listed as coming later), model and permission pickers, and a
 ring for the context window that turns amber at 70% and red at 90%.
+
+### Usage limits
+
+`GET /api/v1/agents/accounts` reads the user's own Claude Code login the way
+the Go daemon's `agentaccount` adapter does: it starts `claude
+--output-format stream-json --verbose --input-format stream-json` (the same
+executable chats use) in the temp folder and sends Claude Code's own
+`get_usage` control request. The CLI reads the limits with its login; the
+daemon never sees a token, and the request costs none. The answer is the Go
+`AgentAccountsResponse` with one account, `device-claude`: `signedIn`,
+`plan`, and `limits.windows` (`five_hour` "Session (5h)", `seven_day`
+"Weekly", and any `seven_day_opus`, `seven_day_sonnet` or `model:<name>`
+weeks the plan has), each with `usedPercent` and `resetsAt`.
+
+A reading is kept for a minute, and callers that arrive while one is being
+taken share it; `?refresh=true` asks again unless the reading is under ten
+seconds old. A failed read keeps the last good one and says why in `problem`.
+While the stored login (`~/.claude/.credentials.json`, or
+`CLAUDE_CONFIG_DIR`) has an expired access token that its refresh token can
+still renew, the daemon does not start Claude Code at all: the refresh token
+is single-use, and a probe racing a chat's own renewal could sign the user
+out. The next chat renews it. macOS keeps the login in the keychain, which is
+not read, so there this guard does not apply yet.
+
+The sidebar shows the windows above the daemon status: percent used, time to
+reset (the exact time on hover) and a bar that turns amber at 75% and red at
+100%, as in the main app. It reads them on start, every minute while the
+window is visible and when it comes back into view; the refresh button asks
+again now.
 
 ## Worktrees
 
