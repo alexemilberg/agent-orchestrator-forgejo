@@ -11,9 +11,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::background::{self, Background};
 use crate::cli::{self, Claude, Event, Start};
 use crate::convert::{Converter, text_chunk};
-use crate::settings::{self, MODE_CONFIG_ID, MODEL_CONFIG_ID, Settings};
+use crate::settings::{
+    self, EFFORT_CONFIG_ID, FAST_CONFIG_ID, MODE_CONFIG_ID, MODEL_CONFIG_ID, Settings,
+    fast_off_explanation,
+};
 use crate::transcript;
 
 /// The ACP protocol version we speak.
@@ -30,6 +34,21 @@ pub const RESOURCE_NOT_FOUND: i64 = -32002;
 /// How long a cancelled turn may take to wind down before we call it
 /// cancelled anyway (Claude Code wedged, e.g. on a hung background task).
 const FORCE_CANCEL_GRACE: Duration = Duration::from_secs(30);
+
+/// Result origins of cycles Claude Code runs on its own (a finished task's
+/// notification, a peer's message): their results answer no prompt unless
+/// they name it.
+const AUTONOMOUS_ORIGINS: &[&str] = &[
+    "task-notification",
+    "peer",
+    "coordinator",
+    "observer",
+    "observer-activity",
+];
+
+/// A turn Claude Code finished without a result.
+const TURN_NO_RESULT: &str = "The turn ended without a result: the agent went idle while this prompt was still in flight \
+    (e.g. the model stream dropped mid-turn). Any partial output may be incomplete; please retry.";
 
 /// A JSON-RPC error.
 #[derive(Debug, Clone, PartialEq)]
@@ -155,8 +174,14 @@ impl Conn {
 
 struct Turn {
     seq: u64,
+    /// The prompt's uuid, which Claude Code echoes and names in its result.
+    uuid: String,
     done: oneshot::Sender<Answer>,
     cancelled: bool,
+    /// Claude Code took the prompt (echoed it back).
+    echoed: bool,
+    /// ... and has started running since.
+    running: bool,
 }
 
 struct State {
@@ -172,6 +197,12 @@ struct State {
     commands: Value,
     /// The title last sent.
     title: Option<String>,
+    /// Background work, for the `_ao/session/*` requests.
+    background: Background,
+    /// Claude Code's last `session_state_changed` state.
+    claude_state: Option<String>,
+    /// A compaction is running.
+    compacting: bool,
 }
 
 struct Session {
@@ -197,6 +228,9 @@ impl Session {
                 settings: None,
                 commands: json!([]),
                 title: None,
+                background: Background::default(),
+                claude_state: None,
+                compacting: false,
             }),
             id,
             cwd,
@@ -268,6 +302,21 @@ impl Session {
             }
             state.commands = available_commands(&init["commands"]);
         }
+        // Started again: its effort and fast mode too.
+        if let Some(known) = &known {
+            let mut flags = serde_json::Map::new();
+            if known.effort != "default" {
+                flags.insert("effortLevel".into(), json!(known.effort));
+            }
+            if known.fast {
+                flags.insert("fastMode".into(), json!(true));
+            }
+            if !flags.is_empty() {
+                let _ = claude
+                    .request(json!({ "subtype": "apply_flag_settings", "settings": flags }))
+                    .await;
+            }
+        }
         // The model it really runs and its window; this costs no tokens.
         self.probe_context(&claude, true).await;
         Ok(claude)
@@ -321,6 +370,11 @@ impl Session {
 
     /// `session/set_config_option`: the new catalog.
     async fn set_option(self: &Arc<Self>, id: &str, value: &Value) -> Answer {
+        // Fast mode may come as a switch.
+        let value = match value {
+            Value::Bool(on) => json!(if *on { "on" } else { "off" }),
+            other => other.clone(),
+        };
         let Some(value) = value.as_str() else {
             return Err(RpcError::new(
                 INVALID_PARAMS,
@@ -344,12 +398,49 @@ impl Session {
                     .await
                     .map_err(refused)?;
             }
+            EFFORT_CONFIG_ID => {
+                next.set_effort(value).map_err(invalid)?;
+                let level = if value == "default" {
+                    Value::Null
+                } else {
+                    json!(value)
+                };
+                claude
+                    .request(json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": level } }))
+                    .await
+                    .map_err(refused)?;
+            }
+            FAST_CONFIG_ID => {
+                let on = match value {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        return Err(invalid(format!(
+                            "Invalid value for config option fast: {other}"
+                        )));
+                    }
+                };
+                next.set_fast(on).map_err(invalid)?;
+                claude
+                    .request(
+                        json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": on } }),
+                    )
+                    .await
+                    .map_err(refused)?;
+            }
             MODEL_CONFIG_ID => {
+                let effort = next.effort.clone();
                 let downgraded = next.set_model(value).map_err(invalid)?;
                 claude
                     .request(json!({ "subtype": "set_model", "model": value }))
                     .await
                     .map_err(refused)?;
+                if next.effort != effort {
+                    claude
+                        .request(json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": null } }))
+                        .await
+                        .map_err(refused)?;
+                }
                 if downgraded {
                     claude
                         .request(json!({ "subtype": "set_permission_mode", "mode": "default" }))
@@ -489,15 +580,108 @@ impl Session {
     }
 
     fn on_message(self: &Arc<Self>, message: &Value) {
-        if message["type"] == "system"
-            && message["subtype"] == "session_state_changed"
-            && message["state"] == "idle"
-        {
+        let kind = message["type"].as_str().unwrap_or("");
+        let subtype = message["subtype"].as_str().unwrap_or("");
+        let state_change = (kind == "system" && subtype == "session_state_changed")
+            .then(|| message["state"].as_str().unwrap_or(""));
+        if state_change == Some("idle") {
             self.refresh_title();
         }
+        // Context usage to ask for once the result is out (and the usage it replaces).
+        let mut probe_after_result = None;
+        let mut compacted = None;
         let (updates, settle) = {
             let mut state = self.state();
-            let mut updates = state.converter.on_message(message);
+            let mut updates = Vec::new();
+            let mut settle = None;
+
+            if kind == "system" {
+                match subtype {
+                    "task_started"
+                    | "task_updated"
+                    | "task_notification"
+                    | "background_tasks_changed" => state.background.observe(message),
+                    "status" => {
+                        let status = if message["status"] == "compacting" && !state.compacting {
+                            state.compacting = true;
+                            Some(json!({ "status": "started" }))
+                        } else if state.compacting && message["compact_result"] == "success" {
+                            state.compacting = false;
+                            Some(json!({ "status": "completed" }))
+                        } else if state.compacting && message["compact_result"] == "failed" {
+                            state.compacting = false;
+                            Some(json!({ "status": "failed", "error": {
+                                "message": message["compact_error"].as_str().unwrap_or("") } }))
+                        } else {
+                            None
+                        };
+                        if let Some(status) = status {
+                            // Shown instead of reply text: it counts as delivered.
+                            state.converter.delivered_text = true;
+                            updates.push(compaction_update(status));
+                        }
+                    }
+                    "compact_boundary" => {
+                        compacted = Some(message["compact_metadata"].clone());
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(new_state) = state_change {
+                let entered_running =
+                    new_state == "running" && state.claude_state.as_deref() != Some("running");
+                state.claude_state = Some(new_state.to_string());
+                if let Some(turn) = state.turn.as_mut()
+                    && turn.echoed
+                {
+                    if entered_running {
+                        turn.running = true;
+                    } else if new_state == "idle" && turn.running {
+                        // Claude Code went idle with this prompt taken and no result.
+                        let turn = state.turn.take().expect("turn");
+                        let answer = if turn.cancelled {
+                            Ok(json!({ "stopReason": "cancelled" }))
+                        } else {
+                            Err(RpcError::internal(TURN_NO_RESULT))
+                        };
+                        settle = Some((turn.done, answer));
+                    }
+                }
+            }
+            if kind == "user"
+                && message["isReplay"] == true
+                && let (Some(turn), Some(uuid)) = (state.turn.as_mut(), message["uuid"].as_str())
+                && turn.uuid == uuid
+            {
+                turn.echoed = true;
+            }
+            // Fast mode as Claude Code reports it.
+            if (kind == "result" || subtype == "init")
+                && let Some(fast) = message["fast_mode_state"].as_str()
+                && let Some(settings) = state.settings.as_mut()
+            {
+                let was_on = settings.fast;
+                if settings.note_fast_state(fast, message["fast_mode_disabled_reason"].as_str()) {
+                    if was_on
+                        && !settings.fast
+                        && let Some(why) = settings
+                            .fast_reason
+                            .as_deref()
+                            .and_then(fast_off_explanation)
+                    {
+                        updates.push(text_chunk(
+                            "agent_message_chunk",
+                            &format!("**Fast mode turned off:** {why}."),
+                        ));
+                    }
+                    updates.push(json!({ "sessionUpdate": "config_option_update", "configOptions": settings.config_options() }));
+                }
+            }
+
+            updates.extend(state.converter.on_message(message));
+            for (command, text) in std::mem::take(&mut state.converter.launches) {
+                state.background.note_launch(command.as_deref(), &text);
+            }
             if std::mem::take(&mut state.converter.entered_plan_mode)
                 && let Some(settings) = state.settings.as_mut()
                 && settings.mode != "plan"
@@ -508,13 +692,30 @@ impl Session {
                 );
                 updates.push(json!({ "sessionUpdate": "config_option_update", "configOptions": settings.config_options() }));
             }
-            let mut settle = None;
-            if message["type"] == "result" && state.turn.is_some() {
-                let cancelled = state.turn.as_ref().is_some_and(|t| t.cancelled);
-                let delivered = state.converter.delivered_text;
-                let (answer, extra) = turn_outcome(message, cancelled, delivered);
-                updates.extend(extra);
-                settle = state.turn.take().map(|t| (t.done, answer));
+            if kind == "result"
+                && let Some(turn) = state.turn.as_ref()
+            {
+                let named: Vec<&str> = match &message["user_message_uuids"] {
+                    Value::Array(ids) => ids.iter().filter_map(Value::as_str).collect(),
+                    _ => message["user_message_uuid"].as_str().into_iter().collect(),
+                };
+                let names_turn = named.contains(&turn.uuid.as_str());
+                let autonomous = message["origin"]["kind"]
+                    .as_str()
+                    .is_some_and(|k| AUTONOMOUS_ORIGINS.contains(&k));
+                // A cycle Claude Code ran on its own, or another prompt's
+                // result, does not end this turn.
+                let answers = names_turn || (!autonomous && named.is_empty());
+                if answers {
+                    let cancelled = turn.cancelled;
+                    let delivered = state.converter.delivered_text;
+                    let (answer, extra) = turn_outcome(message, cancelled, delivered);
+                    updates.extend(extra);
+                    settle = state.turn.take().map(|t| (t.done, answer));
+                    if !cancelled {
+                        probe_after_result = Some(state.converter.last_usage());
+                    }
+                }
             }
             (updates, settle)
         };
@@ -523,6 +724,62 @@ impl Session {
         }
         if let Some((done, answer)) = settle {
             let _ = done.send(answer);
+        }
+        // Claude Code's own estimate of the context in use, after the turn
+        // ended (it can take a moment on a long conversation).
+        if let Some(seen) = probe_after_result
+            && let Some(claude) = self.running()
+        {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let asked = claude.request(json!({ "subtype": "get_context_usage" }));
+                if let Ok(Ok(usage)) = tokio::time::timeout(Duration::from_secs(10), asked).await
+                    && let Some(used) = usage["totalTokens"].as_u64()
+                {
+                    let size = usage["rawMaxTokens"].as_u64().unwrap_or(0);
+                    let update = me.state().converter.set_context_usage(used, size, seen);
+                    if let Some(update) = update {
+                        me.conn.update(&me.id, update);
+                    }
+                }
+            });
+        }
+        // After compaction: what it freed, then how full the context is now.
+        if let Some(metadata) = compacted {
+            let me = self.clone();
+            let claude = self.running();
+            tokio::spawn(async move {
+                let mut used = None;
+                if let Some(claude) = claude {
+                    let asked = claude.request(json!({ "subtype": "get_context_usage" }));
+                    if let Ok(Ok(usage)) =
+                        tokio::time::timeout(Duration::from_secs(10), asked).await
+                    {
+                        used = usage["totalTokens"].as_u64().filter(|u| *u > 0);
+                    }
+                }
+                let (pre, post) = (
+                    metadata["pre_tokens"].as_u64(),
+                    metadata["post_tokens"].as_u64(),
+                );
+                let figures = match (used, pre, post) {
+                    (Some(after), Some(pre), Some(post)) if pre > post => Some(
+                        json!({ "status": "completed", "tokensAfter": after, "tokensBefore": after + pre - post }),
+                    ),
+                    (Some(after), _, _) => {
+                        Some(json!({ "status": "completed", "tokensAfter": after }))
+                    }
+                    (None, Some(pre), Some(post)) => Some(
+                        json!({ "status": "completed", "tokensBefore": pre, "tokensAfter": post }),
+                    ),
+                    _ => None,
+                };
+                if let Some(figures) = figures {
+                    me.conn.update(&me.id, compaction_update(figures));
+                }
+                let update = me.state().converter.compacted(used);
+                me.conn.update(&me.id, update);
+            });
         }
     }
 
@@ -689,20 +946,21 @@ impl Session {
         let _one_at_a_time = self.prompting.lock().await;
         let claude = self.ensure_running().await?;
         let seq = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
+        let uuid = uuid::Uuid::new_v4().to_string();
         let (done, answer) = oneshot::channel();
         {
             let mut state = self.state();
             state.converter.begin_turn();
             state.turn = Some(Turn {
                 seq,
+                uuid: uuid.clone(),
                 done,
                 cancelled: false,
+                echoed: false,
+                running: false,
             });
         }
-        if let Err(err) = claude
-            .send_prompt(&text, &uuid::Uuid::new_v4().to_string())
-            .await
-        {
+        if let Err(err) = claude.send_prompt(&text, &uuid).await {
             let mut state = self.state();
             if state.turn.as_ref().is_some_and(|t| t.seq == seq) {
                 state.turn = None;
@@ -749,12 +1007,44 @@ impl Session {
         });
     }
 
+    /// Stops a running background task (Claude Code's `stop_task`).
+    async fn stop_background_task(&self, task_id: &str) -> Answer {
+        let not_running = || RpcError::new(INVALID_PARAMS, "Background task is not running.");
+        if !self.state().background.is_live(task_id) {
+            return Err(not_running());
+        }
+        let claude = self
+            .running()
+            .ok_or_else(|| RpcError::new(INVALID_PARAMS, "Live Claude session unavailable."))?;
+        if claude
+            .request(json!({ "subtype": "stop_task", "task_id": task_id }))
+            .await
+            .is_ok()
+        {
+            return Ok(json!({}));
+        }
+        // A refusal can come just before the task ends on its own.
+        let until = tokio::time::Instant::now() + Duration::from_secs(1);
+        while tokio::time::Instant::now() < until {
+            if !self.state().background.is_live(task_id) {
+                return Err(not_running());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Err(RpcError::internal("Stop not acknowledged; try again."))
+    }
+
     async fn close(&self) {
         let claude = self.state().claude.take();
         if let Some((_, claude)) = claude {
             claude.kill().await;
         }
     }
+}
+
+/// A compaction step, as `session_info_update` metadata (`ao/compaction`).
+fn compaction_update(status: Value) -> Value {
+    json!({ "sessionUpdate": "session_info_update", "_meta": { "ao/compaction": status } })
 }
 
 /// How a turn ends, given its `result` message: the `session/prompt`
@@ -917,6 +1207,14 @@ impl Agent {
             .ok_or_else(|| RpcError::new(RESOURCE_NOT_FOUND, format!("Session not found: {id}")))
     }
 
+    /// A session whose Claude Code is running.
+    fn live_session(&self, params: &Value) -> Result<Arc<Session>, RpcError> {
+        self.session(params)
+            .ok()
+            .filter(|s| s.running().is_some())
+            .ok_or_else(|| RpcError::new(INVALID_PARAMS, "Live Claude session unavailable."))
+    }
+
     fn cwd(params: &Value) -> Result<PathBuf, RpcError> {
         let cwd = params["cwd"].as_str().unwrap_or("");
         if cwd.is_empty() || !Path::new(cwd).is_absolute() {
@@ -1009,6 +1307,53 @@ impl Agent {
             "session/prompt" => {
                 let session = self.session(&params)?;
                 session.prompt(prompt_text(&params["prompt"])).await
+            }
+            "_ao/session/background_tasks" => {
+                let session = self.live_session(&params)?;
+                let snapshot = session.state().background.snapshot();
+                // Until the first snapshot, no events does not prove there are none.
+                snapshot.ok_or_else(|| {
+                    RpcError::new(METHOD_NOT_FOUND, "Background task snapshot unavailable.")
+                })
+            }
+            "_ao/session/background_task_output" => {
+                let session = self.live_session(&params)?;
+                let task = params["taskId"].as_str().unwrap_or("");
+                // Only a file Claude Code named for this session's tasks.
+                let path = session
+                    .state()
+                    .background
+                    .output_file(task)
+                    .ok_or_else(|| {
+                        RpcError::new(INVALID_PARAMS, "This background task has no output file.")
+                    })?;
+                let max = params["maxBytes"]
+                    .as_u64()
+                    .unwrap_or(65_536)
+                    .clamp(1_024, 1_048_576);
+                tokio::task::spawn_blocking(move || background::read_output(&path, max))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| {
+                        RpcError::new(
+                            INVALID_PARAMS,
+                            "This background task's output file is gone.",
+                        )
+                    })
+            }
+            "_ao/session/stop_background_task" => {
+                let session = self.live_session(&params)?;
+                session
+                    .stop_background_task(params["taskId"].as_str().unwrap_or(""))
+                    .await
+            }
+            "_ao/session/can_hibernate" => {
+                let session = self.live_session(&params)?;
+                let state = session.state();
+                let idle = state.turn.is_none()
+                    && state.claude_state.as_deref().is_none_or(|s| s == "idle");
+                Ok(json!({ "canHibernate": state.background.can_hibernate(idle) }))
             }
             other => Err(RpcError::new(
                 METHOD_NOT_FOUND,

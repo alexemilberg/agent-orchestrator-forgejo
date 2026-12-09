@@ -79,6 +79,9 @@ pub struct Converter {
     /// Claude Code entered plan mode (`EnterPlanMode` succeeded); the
     /// session takes it and resets it.
     pub entered_plan_mode: bool,
+    /// Background launches seen since the session last took them: the
+    /// command and the result's text (which names the task and its output).
+    pub launches: Vec<(Option<String>, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +111,7 @@ impl Converter {
             delivered_text: false,
             tasks: Vec::new(),
             entered_plan_mode: false,
+            launches: Vec::new(),
         }
     }
 
@@ -124,6 +128,33 @@ impl Converter {
             Some(used) if changed => Some(usage_update(used, size)),
             _ => None,
         }
+    }
+
+    /// Takes Claude Code's own estimate of the context in use (and its
+    /// window) unless newer usage arrived since `seen`; the update to send.
+    pub fn set_context_usage(&mut self, used: u64, size: u64, seen: Option<u64>) -> Option<Value> {
+        if self.last_total != seen || used == 0 {
+            return None;
+        }
+        if size > 0 {
+            self.window_known = true;
+            self.context_window = size;
+        }
+        self.last_total = Some(used);
+        Some(usage_update(used, self.context_window))
+    }
+
+    /// The usage last reported (to compare with in [`Self::set_context_usage`]).
+    pub fn last_usage(&self) -> Option<u64> {
+        self.last_total
+    }
+
+    /// After compaction: the context in use (unknown: 0), at the same window.
+    pub fn compacted(&mut self, used: Option<u64>) -> Value {
+        self.usage = Usage::default();
+        let used = used.unwrap_or(0);
+        self.last_total = Some(used);
+        usage_update(used, self.context_window)
     }
 
     /// Starts a turn.
@@ -374,6 +405,22 @@ impl Converter {
                 && self.apply_task(&name, &input, block, structured)
             {
                 out.push(json!({ "sessionUpdate": "plan", "entries": self.plan_entries() }));
+            }
+            if name == "Bash" && input["run_in_background"] == true {
+                let text = match &block["content"] {
+                    Value::String(t) => t.clone(),
+                    Value::Array(blocks) => blocks
+                        .iter()
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(
+                            "
+",
+                        ),
+                    _ => String::new(),
+                };
+                self.launches
+                    .push((input["command"].as_str().map(str::to_string), text));
             }
             if status == "completed" && name == "EnterPlanMode" {
                 self.entered_plan_mode = true;

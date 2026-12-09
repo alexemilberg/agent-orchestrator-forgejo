@@ -10,6 +10,23 @@ use serde_json::{Value, json};
 
 pub const MODE_CONFIG_ID: &str = "mode";
 pub const MODEL_CONFIG_ID: &str = "model";
+pub const EFFORT_CONFIG_ID: &str = "effort";
+pub const FAST_CONFIG_ID: &str = "fast";
+const FAST_DESCRIPTION: &str = "Faster responses on supported models";
+
+/// Why fast mode is off, in words, for the reasons a user can act on (as
+/// `claude-agent-acp` explains them); other reasons are not shown.
+pub fn fast_off_explanation(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "free" => "not available on the free plan",
+        "extra_usage_disabled" => "requires extra usage to be enabled for this account",
+        "model_not_allowed" => "not available for the selected model",
+        "not_first_party" => "not available on this API provider",
+        "disabled_by_env" => "disabled by environment configuration",
+        "network_error" => "eligibility could not be verified (network error)",
+        _ => return None,
+    })
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelInfo {
@@ -19,6 +36,9 @@ pub struct ModelInfo {
     /// The model id it stands for (`default` and `opus` can both be Opus).
     pub resolved: Option<String>,
     pub supports_auto_mode: bool,
+    /// Effort levels the model takes (empty: no effort option).
+    pub effort_levels: Vec<String>,
+    pub supports_fast: bool,
 }
 
 impl ModelInfo {
@@ -29,6 +49,18 @@ impl ModelInfo {
             description: v["description"].as_str().map(str::to_string),
             resolved: v["resolvedModel"].as_str().map(str::to_string),
             supports_auto_mode: v["supportsAutoMode"].as_bool() == Some(true),
+            effort_levels: if v["supportsEffort"].as_bool() == Some(true) {
+                v["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                vec![]
+            },
+            supports_fast: v["supportsFastMode"].as_bool() == Some(true),
             value,
         })
     }
@@ -42,6 +74,12 @@ pub struct Settings {
     /// `bypassPermissions` is offered (not when running as root, as Claude
     /// Code refuses it there).
     pub allow_bypass: bool,
+    /// The effort level: `default` or one the model offers.
+    pub effort: String,
+    /// Fast mode is on.
+    pub fast: bool,
+    /// Why fast mode is off, when Claude Code said and it can be explained.
+    pub fast_reason: Option<String>,
 }
 
 /// Whether bypassing permissions is allowed for this process.
@@ -80,6 +118,9 @@ impl Settings {
             model,
             mode,
             allow_bypass,
+            effort: "default".into(),
+            fast: init["fast_mode_state"].as_str().is_some_and(|s| s != "off"),
+            fast_reason: None,
         };
         if let Ok(preferred) = std::env::var("ANTHROPIC_MODEL")
             && let Some(m) = settings.find_model(&preferred)
@@ -207,7 +248,7 @@ impl Settings {
                 choice
             })
             .collect();
-        json!([
+        let mut options = json!([
             {
                 "id": MODE_CONFIG_ID, "name": "Mode", "description": "Session permission mode",
                 "category": "mode", "type": "select", "currentValue": self.mode, "options": modes,
@@ -216,7 +257,96 @@ impl Settings {
                 "id": MODEL_CONFIG_ID, "name": "Model", "description": "AI model to use",
                 "category": "model", "type": "select", "currentValue": self.model, "options": models,
             },
-        ])
+        ]);
+        let options = options.as_array_mut().expect("array");
+        let levels = self.effort_levels();
+        if !levels.is_empty() {
+            let mut choices = vec![json!({ "value": "default", "name": "Default" })];
+            choices.extend(levels.iter().map(|level| {
+                let name = level
+                    .split(['_', '-'])
+                    .map(|part| {
+                        let mut chars = part.chars();
+                        chars
+                            .next()
+                            .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                json!({ "value": level, "name": name })
+            }));
+            options.push(json!({
+                "id": EFFORT_CONFIG_ID, "name": "Effort", "description": "Available effort levels for this model",
+                "category": "thought_level", "type": "select", "currentValue": self.effort, "options": choices,
+            }));
+        }
+        if self.current_model().is_some_and(|m| m.supports_fast) {
+            let explanation = (!self.fast)
+                .then(|| self.fast_reason.as_deref().and_then(fast_off_explanation))
+                .flatten();
+            let description = match explanation {
+                Some(why) => format!("{FAST_DESCRIPTION} — {why}"),
+                None => FAST_DESCRIPTION.to_string(),
+            };
+            options.push(json!({
+                "id": FAST_CONFIG_ID, "name": "Fast mode", "description": description,
+                "category": "model_config", "type": "select",
+                "currentValue": if self.fast { "on" } else { "off" },
+                "options": [{ "value": "on", "name": "On" }, { "value": "off", "name": "Off" }],
+            }));
+        }
+        Value::Array(std::mem::take(options))
+    }
+
+    fn effort_levels(&self) -> &[String] {
+        self.current_model()
+            .map(|m| m.effort_levels.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Sets the effort level (`default` or one the model offers).
+    pub fn set_effort(&mut self, effort: &str) -> Result<(), String> {
+        if effort != "default" && !self.effort_levels().iter().any(|l| l == effort) {
+            return Err(format!("Invalid value for config option effort: {effort}"));
+        }
+        self.effort = effort.to_string();
+        Ok(())
+    }
+
+    /// Turns fast mode on or off (only where the model has it).
+    pub fn set_fast(&mut self, on: bool) -> Result<(), String> {
+        if !self.current_model().is_some_and(|m| m.supports_fast) {
+            return Err("Fast mode is not available for this model".into());
+        }
+        self.fast = on;
+        if on {
+            self.fast_reason = None;
+        }
+        Ok(())
+    }
+
+    /// Takes Claude Code's report of fast mode (`fast_mode_state`, with the
+    /// reason it is off). Returns whether the catalog changed; a model
+    /// without fast mode, or a `cooldown`, changes nothing.
+    pub fn note_fast_state(&mut self, state: &str, reason: Option<&str>) -> bool {
+        if state == "cooldown" || !self.current_model().is_some_and(|m| m.supports_fast) {
+            return false;
+        }
+        let on = state == "on";
+        let reason = if on {
+            None
+        } else {
+            reason
+                .filter(|r| fast_off_explanation(r).is_some())
+                .map(str::to_string)
+        };
+        if on == self.fast && reason == self.fast_reason {
+            return false;
+        }
+        self.fast = on;
+        self.fast_reason = reason;
+        true
     }
 
     /// Switches model. A mode the new model does not offer falls back to
@@ -226,6 +356,9 @@ impl Settings {
             return Err(format!("Invalid value for config option model: {model}"));
         }
         self.model = model.to_string();
+        if self.effort != "default" && !self.effort_levels().contains(&self.effort) {
+            self.effort = "default".into();
+        }
         if !self.offers_mode(&self.mode) {
             self.mode = "default".into();
             return Ok(true);
@@ -288,6 +421,44 @@ mod tests {
         assert_eq!(options[1]["currentValue"], "default");
         assert_eq!(options[1]["options"][0]["description"], "Opus 5.5");
         assert!(!Settings::from_initialize(&init(), false).offers_mode("bypassPermissions"));
+    }
+
+    #[test]
+    fn effort_and_fast_mode_follow_the_model() {
+        let mut s = Settings::from_initialize(
+            &json!({
+                "fast_mode_state": "off",
+                "models": [
+                    { "value": "default", "displayName": "Default", "supportsEffort": true,
+                      "supportedEffortLevels": ["low", "x_high"], "supportsFastMode": true },
+                    { "value": "haiku", "displayName": "Haiku" },
+                ],
+            }),
+            true,
+        );
+        let options = s.config_options();
+        assert_eq!(options[2]["id"], "effort");
+        assert_eq!(options[2]["category"], "thought_level");
+        assert_eq!(options[2]["options"][2]["name"], "X High");
+        assert_eq!(options[3]["id"], "fast");
+        assert_eq!(options[3]["currentValue"], "off");
+        assert!(s.set_effort("x_high").is_ok());
+        assert!(s.set_effort("max").is_err());
+        assert!(s.note_fast_state("off", Some("free")));
+        assert!(
+            s.config_options()[3]["description"]
+                .as_str()
+                .unwrap()
+                .contains("free plan")
+        );
+        assert!(!s.note_fast_state("cooldown", None));
+        assert!(!s.note_fast_state("off", Some("sdk_opt_in_required")) || s.fast_reason.is_none());
+        s.set_fast(true).unwrap();
+        assert_eq!(s.config_options()[3]["currentValue"], "on");
+        s.set_model("haiku").unwrap();
+        assert_eq!(s.effort, "default", "haiku has no effort levels");
+        assert_eq!(s.config_options().as_array().unwrap().len(), 2);
+        assert!(s.set_fast(true).is_err());
     }
 
     #[test]

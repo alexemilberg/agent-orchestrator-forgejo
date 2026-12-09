@@ -15,7 +15,6 @@ Paths below that start with `backend/` or `frontend/` are in that submodule.
 | `crates/ao-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
 | `crates/aors` | The `aors` binary (`serve`, `status`, `version`, `claude-acp`); `fake-acp-agent`, a scripted ACP agent, and `fake-claude`, a scripted Claude Code, for tests and demos; the end-to-end tests (`tests/api.rs`), which run them |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, design tokens taken over from the old app) |
-| `desktop/acp-runtime` | The pinned `claude-agent-acp` adapter a packaged orc bundles; `desktop/scripts/build-acp-runtime.mjs` builds it |
 | `tools/release` | The port's own version: check and bump it (see [Releases](#releases)) |
 
 Crates for later phases are added when they are needed.
@@ -29,8 +28,8 @@ Crates for later phases are added when they are needed.
   /api/v1/projects/{id}`; SQLite with a `change_log` table and the SSE stream
   `GET /api/v1/events`; a project sidebar with add (native folder picker) and
   remove, kept current by the change stream.
-- [x] **2. Chat with Claude Code over ACP.** Sessions run `claude-agent-acp`
-  (the adapter pinned in `desktop/acp-runtime`) in the project folder;
+- [x] **2. Chat with Claude Code over ACP.** Sessions run Claude Code over
+  ACP (now through our own driver, `aors claude-acp`) in the project folder;
   spawn, list, end, conversation snapshot, send (queued in order),
   interrupt, approvals; the chat timeline, approval cards and composer. See
   [Chat](#chat).
@@ -119,39 +118,47 @@ A chat is a session that runs Claude Code over ACP in its own git worktree.
 The daemon starts one agent process per chat and keeps it while the chat is
 open; turns sent while one runs are queued and run in order.
 
-**Launching Claude Code** works like the Go `claudeacp` driver:
+**Launching Claude Code.** The daemon runs its own driver, `aors claude-acp`
+(`crates/ao-claude`), one per chat: it speaks ACP to the daemon and drives
+Claude Code directly through its headless protocol (`claude -p --input-format
+stream-json --output-format stream-json`, with the Agent SDKs' stdio control
+messages). No Node runtime and no adapter are involved. It drives your own
+Claude Code (`CLAUDE_CODE_EXECUTABLE`): `AORS_CLAUDE_EXECUTABLE`, else
+`claude` on `PATH`, else `~/.local/bin/claude`. It uses your Claude login;
+the daemon stores none. `AORS_CLAUDE_ACP_COMMAND` runs any other program as
+the agent instead (the scripted one below).
 
-1. `AORS_CLAUDE_ACP_COMMAND`: run this program as the ACP agent, as is.
-2. Otherwise the ACP runtime folder (`AORS_ACP_RUNTIME_DIR`, else the one
-   inside an installed Orchestrator app, e.g.
-   `%LOCALAPPDATA%\Programs\agent-orchestrator\resources\acp-runtime` on
-   Windows): `AORS_ACP_NODE`, else its bundled Node, else `node` on `PATH`,
-   runs `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`.
-3. The adapter drives your own Claude Code (`CLAUDE_CODE_EXECUTABLE`):
-   `AORS_CLAUDE_EXECUTABLE`, else `claude` on `PATH`, else
-   `~/.local/bin/claude`. It uses your Claude login; the daemon stores none.
+What the driver does, in the shapes the Node `claude-agent-acp` adapter used
+(so the daemon and the old app's extensions see the same thing):
 
-**Our own driver** (`crates/ao-claude`) replaces step 2 when
-`AORS_CLAUDE_DRIVER=native`: the daemon runs `aors claude-acp` (its own
-binary), which speaks ACP to the daemon and drives Claude Code directly
-through its headless protocol (`claude -p --input-format stream-json
---output-format stream-json` with the Agent SDKs' stdio control messages:
-`initialize`, `interrupt`, `get_context_usage`, and `can_use_tool` for
-permission prompts). No Node and no adapter. It is being brought to parity
-in phases; until then the Node adapter stays the default and either can be
-picked to compare them. Done so far: streamed text and thinking, tool calls
-in the adapter's shapes (titles, kinds, Edit/Write diffs from Claude Code's
-structured patch), plans (TodoWrite, and the TaskCreate/TaskUpdate/TaskList
-task list), permission prompts, cancel, context usage (the real window, from
-`get_context_usage`, asked again after a model switch), `session/resume`
-(`--resume`), Claude Code started again on the same conversation after it
-crashes; `mode` and `model` options (`set_permission_mode`, `set_model`;
-the models Claude Code lists, the current one being what it runs), slash
-commands (`available_commands_update`), plan mode (entering it is noticed;
-leaving it offers the adapter's choices of mode), chat titles and
-`session/load` from Claude Code's transcript
-(`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<folder>/<id>.jsonl`). Still to
-come: effort and fast mode, and the behaviours the adapter is patched for.
+- streamed text and thinking; tool calls with titles, kinds and locations,
+  Edit/Write diffs from Claude Code's structured patch; plans from TodoWrite
+  and the TaskCreate/TaskUpdate/TaskList task list; permission prompts
+  (`can_use_tool`), with plan mode's choices of mode when Claude asks to leave
+  it; cancel (`interrupt`, called cancelled after 30 s if Claude Code hangs);
+- `mode`, `model`, `effort` and `fast` options (the models and effort levels
+  Claude Code lists, the current model being what it runs); slash commands;
+- context usage: Claude Code's own estimate (`get_context_usage`) after each
+  result, the real window from the start and after a model switch;
+- `session/resume` (`--resume`), and Claude Code started again on the same
+  conversation (with its settings) after it crashes; chat titles and
+  `session/load` replay from Claude Code's transcript
+  (`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<folder>/<id>.jsonl`);
+- what orc's patches added to the adapter: a result settles the prompt it
+  names, so a cycle Claude Code runs on its own (a finished background task's
+  notification) neither ends nor hangs a turn; a turn that goes idle without
+  a result fails instead of staying "Working"; compaction is reported as
+  `session_info_update` `_meta["ao/compaction"]` (started, completed with the
+  tokens it freed, failed), not reply text; `_ao/session/background_tasks`,
+  `background_task_output`, `stop_background_task` and `can_hibernate`.
+
+Not carried over: steering (`_session/steering`) and the session-failure
+extension (retry details), which the Rust daemon does not use. To compare
+with the Node adapter, set `AORS_CLAUDE_DRIVER=node`: the daemon then runs
+`claude-agent-acp` from an ACP runtime folder (`AORS_ACP_RUNTIME_DIR`, else
+the one an installed Orchestrator app has, e.g.
+`%LOCALAPPDATA%Programsagent-orchestratoresourcesacp-runtime`) on its
+bundled Node, else `node` on `PATH`. orc no longer builds or ships one.
 
 To try the UI without spending tokens, point the daemon at the scripted agent:
 
@@ -160,15 +167,17 @@ cd rust && cargo build
 AORS_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix desktop
 ```
 
-To try our own driver without tokens, use the scripted Claude Code instead:
+Or keep the real driver and script Claude Code itself:
 
 ```bash
-AORS_CLAUDE_DRIVER=native AORS_CLAUDE_EXECUTABLE="$PWD/target/debug/fake-claude" npm start --prefix desktop
+AORS_CLAUDE_EXECUTABLE="$PWD/target/debug/fake-claude" npm start --prefix desktop
 ```
 
 It replays stream-json scenarios (`crates/aors/fake-claude/scenarios`) by
 prompt: "permission" (a Write that asks first), "edit", "plan" (enters plan
-mode, then asks to leave it), "tasks", "slow", "fail", "exit", anything else
+mode, then asks to leave it), "tasks", "background" (a background shell),
+"compact", "notice" (a cycle of its own before the answer), "noresult",
+"slow", "fail", "exit", anything else
 thinks, reads README.md and echoes the prompt. With `CLAUDE_CONFIG_DIR` set it
 keeps transcripts there (titles, `session/load`); it never writes to the real
 `~/.claude`.
@@ -211,7 +220,7 @@ resuming one whose folder and branch are both gone fails with
 agent crashed or never started) that has not been ended accepts messages: the
 first one starts the agent again. If the agent had opened a conversation, it
 is reopened with `session/resume` when the agent advertises it (no replay;
-`claude-agent-acp` does), else with `session/load`, whose replayed history is
+our driver does), else with `session/load`, whose replayed history is
 dropped because the daemon already has it. If the agent no longer has the
 conversation (`-32002`, resource not found) or cannot reopen one, a new
 conversation starts and a `system` activity says the earlier messages are not
@@ -388,15 +397,9 @@ Windows x64 is the only target so far: an unsigned NSIS installer,
 copy of the old app's `frontend/makers/maker-nsis.ts`). It installs per user,
 by default into `%LOCALAPPDATA%\Programs\orc`, with shortcuts and an
 uninstaller; app state stays in `~/.ao/rust`. The packaged app carries the
-release `aors.exe` and the patched `claude-agent-acp` adapter in its resources
-folder: `desktop/scripts/build-acp-runtime.mjs` builds the runtime into
-`desktop/resources/acp-runtime`, and `desktop/scripts/prepare-package.mjs`
-stages it into `desktop/.package/acp-runtime` without that runtime's own Node.
-It points the daemon at that adapter and at its own executable as the Node to
-run it (`AORS_ACP_NODE`; the daemon starts it with `ELECTRON_RUN_AS_NODE=1` and
-strips that variable before the adapter loads, so Claude Code and its tools
-never see it), unless `AORS_ACP_RUNTIME_DIR` or `AORS_CLAUDE_ACP_COMMAND` is
-set. Only Chromium's `en-US` locale ships. Claude Code itself is not bundled.
+release `aors.exe` in its resources folder (`desktop/scripts/prepare-package.mjs`
+builds it); it is also the Claude Code driver, so no Node runtime or ACP
+adapter ships. Only Chromium's `en-US` locale ships. Claude Code itself is not bundled.
 To build the installer locally on Windows (Node 24: Electron Forge 7 cannot
 package on Node 26):
 
@@ -445,10 +448,9 @@ this one on 3301).
 | `AORS_BIN` | cargo build output | Desktop app: the `aors` binary to run |
 | `AORS_DEV_ELECTRON_DIR` | `~/.ao/rust/dev/electron` | Desktop app, development only: the Electron profile |
 | `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
-| `AORS_ACP_RUNTIME_DIR` | the installed Orchestrator app's `acp-runtime` (packaged orc: its own) | Where `claude-agent-acp` (and a bundled Node) live |
-| `AORS_ACP_NODE` | the runtime's bundled Node, else `node` on `PATH` (packaged orc: `orc.exe`) | The Node, or an Electron binary run as Node, that runs `claude-agent-acp` |
+| `AORS_ACP_RUNTIME_DIR` | the installed Orchestrator app's `acp-runtime` | With `AORS_CLAUDE_DRIVER=node`: where `claude-agent-acp` (and a bundled Node) live |
 | `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
-| `AORS_CLAUDE_DRIVER` | `node` | `native` runs our own driver (`aors claude-acp`) instead of the Node adapter |
+| `AORS_CLAUDE_DRIVER` | our own driver | `node` runs the Node `claude-agent-acp` adapter instead of `aors claude-acp`, to compare them |
 | `AORS_CLAUDE_TRACE` | unset | `aors claude-acp`: append every line Claude Code writes to this file (debugging, recording scenarios) |
 | `RUST_LOG` | `info` | Daemon log filter |
 
@@ -482,7 +484,7 @@ daemon ended that way leaves its run file behind: `aors status` reports it as
 stale, and the next start replaces it. The single-instance lock is released by
 the OS either way.
 
-**Agent processes.** Each chat's agent (Node running `claude-agent-acp`, and
+**Agent processes.** Each chat's agent (`aors claude-acp`, and
 the Claude Code and tools it starts) runs as one unit:
 
 - Windows: inside a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,

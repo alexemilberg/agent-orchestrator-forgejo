@@ -13,6 +13,12 @@
 //! - contains "plan": enters plan mode (EnterPlanMode), then asks to leave
 //!   it (ExitPlanMode, `can_use_tool`) and follows the answer;
 //! - contains "tasks": a task list (TaskCreate, TaskUpdate);
+//! - contains "background": starts a background shell (task events, its
+//!   output file in the temp directory); `stop_task` stops it;
+//! - contains "compact": compacts the conversation (status, boundary);
+//! - contains "notice": first a cycle of Claude Code's own (a result from a
+//!   task notification), then the answer;
+//! - contains "noresult": streams, then goes idle without a result;
 //! - contains "slow": streams "tick " every 50 ms until interrupted (10 s max);
 //! - contains "fail": an API error (`is_error` result);
 //! - contains "exit": exits mid-turn, as a crash would;
@@ -52,6 +58,10 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("edit", include_str!("scenarios/edit.jsonl")),
     ("plan", include_str!("scenarios/plan.jsonl")),
     ("tasks", include_str!("scenarios/tasks.jsonl")),
+    ("background", include_str!("scenarios/background.jsonl")),
+    ("compact", include_str!("scenarios/compact.jsonl")),
+    ("notice", include_str!("scenarios/notice.jsonl")),
+    ("noresult", include_str!("scenarios/noresult.jsonl")),
     ("slow", include_str!("scenarios/slow.jsonl")),
     ("fail", include_str!("scenarios/fail.jsonl")),
     ("exit", include_str!("scenarios/exit.jsonl")),
@@ -67,6 +77,11 @@ struct Fake {
     model: Arc<std::sync::Mutex<String>>,
     mode: Arc<std::sync::Mutex<String>>,
     transcript: Option<Arc<std::sync::Mutex<Transcript>>>,
+    /// Context in use after the last result (what `get_context_usage` says).
+    used: Arc<AtomicU64>,
+    /// Where scenario files go (`{{tmp}}`).
+    scratch: PathBuf,
+    session: String,
 }
 
 /// Claude Code's transcript of this session, kept only under `CLAUDE_CONFIG_DIR`.
@@ -252,6 +267,9 @@ async fn main() {
             arg(&args, "--permission-mode").unwrap_or_else(|| "default".into()),
         )),
         transcript: Transcript::open(&session, &cwd).map(|t| Arc::new(std::sync::Mutex::new(t))),
+        used: Arc::new(AtomicU64::new(18_000)),
+        scratch: dir.clone(),
+        session: session.clone(),
     };
     let (prompts, mut queue) = mpsc::unbounded_channel::<String>();
     let reader = fake.clone();
@@ -273,20 +291,23 @@ async fn main() {
                             "available_output_styles": ["default"],
                             "models": [
                                 { "value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5",
-                                  "resolvedModel": "claude-opus-5-5", "supportsAutoMode": true },
+                                  "resolvedModel": "claude-opus-5-5", "supportsAutoMode": true,
+                                  "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high"], "supportsFastMode": true },
                                 { "value": "opus", "displayName": "Opus 5.5", "description": "For complex work",
-                                  "resolvedModel": "claude-opus-5-5", "supportsAutoMode": true },
+                                  "resolvedModel": "claude-opus-5-5", "supportsAutoMode": true,
+                                  "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high"], "supportsFastMode": true },
                                 { "value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest",
                                   "resolvedModel": "claude-haiku-5-5" },
                             ],
                             "account": {},
                             "current_permission_mode": reader.mode.lock().expect("mode").clone(),
+                            "fast_mode_state": "off",
                         })),
                         Some("get_context_usage") => {
                             let model = reader.model.lock().expect("model").clone();
                             let window = if model == "haiku" { 200_000 } else { 1_000_000 };
                             Ok(json!({
-                                "totalTokens": 18000, "maxTokens": window, "rawMaxTokens": window,
+                                "totalTokens": reader.used.load(Ordering::SeqCst), "maxTokens": window, "rawMaxTokens": window,
                                 "percentage": 2, "model": resolved(&model), "categories": [],
                             }))
                         }
@@ -294,6 +315,21 @@ async fn main() {
                             reader.interrupted.store(true, Ordering::SeqCst);
                             Ok(json!({}))
                         }
+                        Some("stop_task") => {
+                            let task = request["task_id"].as_str().unwrap_or("").to_string();
+                            let output = reader.scratch.join(format!("{task}.output"));
+                            reader
+                                .send(&json!({ "type": "system", "subtype": "task_notification", "task_id": task,
+                                    "status": "stopped", "output_file": output.to_string_lossy(), "summary": "stopped",
+                                    "session_id": reader.session, "uuid": uuid::Uuid::new_v4().to_string() }))
+                                .await;
+                            reader
+                                .send(&json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [],
+                                    "session_id": reader.session, "uuid": uuid::Uuid::new_v4().to_string() }))
+                                .await;
+                            Ok(json!({}))
+                        }
+                        Some("apply_flag_settings") => Ok(json!({})),
                         Some("set_model") => {
                             *reader.model.lock().expect("model") =
                                 request["model"].as_str().unwrap_or("default").to_string();
@@ -351,6 +387,11 @@ async fn main() {
                 &Value::Null,
             );
         }
+        fake.send(
+            &json!({ "type": "system", "subtype": "session_state_changed", "state": "running",
+                           "session_id": session, "uuid": uuid::Uuid::new_v4().to_string() }),
+        )
+        .await;
         run(&fake, script, &session, &cwd, &prompt, resumed).await;
         if let Some(t) = &fake.transcript {
             let mut t = t.lock().expect("transcript");
@@ -387,6 +428,7 @@ async fn run(
             .replace("{{cwd}}", &cwd)
             .replace("{{prompt}}", &prompt)
             .replace("{{resumed}}", if resumed { "(resumed) " } else { "" })
+            .replace("{{tmp}}", &json_inner(&fake.scratch.to_string_lossy()))
             .replace("{{uuid}}", &uuid::Uuid::new_v4().to_string());
         let mut message: Value = serde_json::from_str(&line).expect("scenario line");
         if let Some(only) = message.as_object_mut().and_then(|m| m.remove("fake_if"))
@@ -430,8 +472,30 @@ async fn run(
                 break;
             }
             Some("exit") => std::process::exit(3),
+            Some("write") => {
+                let path = message["path"].as_str().unwrap_or("");
+                let _ = std::fs::write(path, message["content"].as_str().unwrap_or(""));
+            }
             Some(other) => panic!("unknown directive {other}"),
-            None => fake.say(&message).await,
+            None => {
+                // What get_context_usage reports from now on.
+                if message["type"] == "result" && message["origin"].is_null() {
+                    let u = &message["usage"];
+                    let total = [
+                        "input_tokens",
+                        "output_tokens",
+                        "cache_read_input_tokens",
+                        "cache_creation_input_tokens",
+                    ]
+                    .iter()
+                    .filter_map(|k| u[*k].as_u64())
+                    .sum::<u64>();
+                    if total > 0 {
+                        fake.used.store(total, Ordering::SeqCst);
+                    }
+                }
+                fake.say(&message).await
+            }
         }
     }
     if fake.interrupted.load(Ordering::SeqCst) || script.contains("\"ticks\"") {

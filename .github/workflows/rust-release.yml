@@ -35,8 +35,6 @@ on:
       - "rust/desktop/forge.config.ts"
       - "rust/desktop/makers/**"
       - "rust/desktop/scripts/prepare-package.mjs"
-      - "rust/desktop/scripts/build-acp-runtime*.mjs"
-      - "rust/desktop/acp-runtime/**"
       - "rust/desktop/package.json"
 
 permissions:
@@ -141,15 +139,13 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            rust/desktop/package-lock.json
-            rust/desktop/acp-runtime/package-lock.json
+          cache-dependency-path: rust/desktop/package-lock.json
 
       - name: Install
         working-directory: rust/desktop
         run: npm ci --no-audit --no-fund
 
-      # premake builds the release aors and the ACP adapter, then Forge
+      # premake builds the release aors, then Forge
       # packages the app and builds the installer (rust/desktop/makers).
       - name: Make
         working-directory: rust/desktop
@@ -162,8 +158,8 @@ jobs:
         shell: bash
         run: grep -q "$GITHUB_REPOSITORY" rust/desktop/.vite/build/main.js
 
-      # The size trims: no second Node (the adapter runs on orc.exe's own) and
-      # one Chromium locale.
+      # The size trims: no Node runtime or ACP adapter (aors drives Claude Code
+      # itself) and one Chromium locale.
       - name: Check the package
         shell: bash
         run: |
@@ -171,8 +167,7 @@ jobs:
           app=rust/desktop/out/orc-win32-x64
           resources="$app/resources"
           test -f "$resources/aors.exe"
-          test -f "$resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
-          test ! -e "$resources/acp-runtime/node"
+          test ! -e "$resources/acp-runtime"
           test "$(ls "$app/locales")" = "en-US.pak"
           reported="$("$resources/aors.exe" --version)"
           echo "$reported"
@@ -194,8 +189,8 @@ jobs:
           cat dist/*.sha256
 
       # Install it the way a user would (silently, per user) and check the
-      # installed app's adapter answers ACP on orc.exe's built-in Node, through
-      # the same bootstrap the daemon uses (rust/crates/ao-daemon/src/agent.rs).
+      # installed daemon's Claude Code driver (`aors claude-acp`, which the
+      # daemon runs for a chat) answers ACP. Claude Code is not needed for that.
       - name: Install
         shell: pwsh
         run: |
@@ -212,12 +207,10 @@ jobs:
         run: |
           set -euo pipefail
           dir="$(cygpath -u "$INSTALLED")"
-          entry="$(cygpath -w "$dir/resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")"
-          boot="delete process.env.ELECTRON_RUN_AS_NODE; import(require('node:url').pathToFileURL(process.argv[1]).href)"
           request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
-          reply="$( (echo "$request"; sleep 10) | ELECTRON_RUN_AS_NODE=1 timeout 60 "$dir/orc.exe" -e "$boot" "$entry" | head -n 1 || true)"
+          reply="$(echo "$request" | timeout 60 "$dir/resources/aors.exe" claude-acp | head -n 1 || true)"
           echo "$reply" | head -c 400; echo
-          echo "$reply" | grep -q '"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"'
+          echo "$reply" | grep -q '"name":"aors-claude"'
 
       - uses: actions/upload-artifact@v4
         with:

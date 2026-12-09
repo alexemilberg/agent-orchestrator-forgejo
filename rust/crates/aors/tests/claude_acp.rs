@@ -220,3 +220,170 @@ async fn options_commands_titles_and_load() {
     assert_eq!(unknown["error"]["code"], -32002);
     agent.stop().await;
 }
+
+#[tokio::test]
+async fn effort_fast_background_compaction_and_turn_endings() {
+    let config = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let mut agent = Agent::start(config.path());
+    agent
+        .call(
+            "initialize",
+            json!({ "protocolVersion": 1, "clientCapabilities": {} }),
+        )
+        .await;
+    let opened = agent
+        .call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        .await;
+    let sid = opened["result"]["sessionId"].as_str().unwrap().to_string();
+    let options = &opened["result"]["configOptions"];
+    assert_eq!(option(options, "effort")["currentValue"], "default");
+    assert_eq!(option(options, "effort")["category"], "thought_level");
+    assert_eq!(option(options, "fast")["currentValue"], "off");
+
+    // Effort and fast mode.
+    let set = |id: &str, value: Value| json!({ "sessionId": sid, "configId": id, "value": value });
+    let changed = agent
+        .call("session/set_config_option", set("effort", json!("high")))
+        .await;
+    assert_eq!(
+        option(&changed["result"]["configOptions"], "effort")["currentValue"],
+        "high"
+    );
+    let changed = agent
+        .call("session/set_config_option", set("fast", json!(true)))
+        .await;
+    assert_eq!(
+        option(&changed["result"]["configOptions"], "fast")["currentValue"],
+        "on"
+    );
+    let bad = agent
+        .call("session/set_config_option", set("effort", json!("max")))
+        .await;
+    assert_eq!(bad["error"]["code"], -32602);
+
+    let session = json!({ "sessionId": sid });
+    let can_hibernate = agent
+        .call("_ao/session/can_hibernate", session.clone())
+        .await;
+    assert_eq!(can_hibernate["result"]["canHibernate"], true);
+    let early = agent
+        .call("_ao/session/background_tasks", session.clone())
+        .await;
+    assert_eq!(early["error"]["code"], -32601, "no snapshot yet");
+
+    let prompt =
+        |text: &str| json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] });
+
+    // A background shell: listed, its output read, stopped.
+    let answer = agent
+        .call("session/prompt", prompt("start it in the background"))
+        .await;
+    assert_eq!(answer["result"]["stopReason"], "end_turn");
+    let tasks = agent
+        .call("_ao/session/background_tasks", session.clone())
+        .await;
+    let task = &tasks["result"]["tasks"][0];
+    assert_eq!(task["id"], "bgfake1");
+    assert_eq!(task["state"], "running");
+    assert_eq!(task["kind"], "shell");
+    assert_eq!(task["command"], "sleep 60");
+    let output = agent
+        .call(
+            "_ao/session/background_task_output",
+            json!({ "sessionId": sid, "taskId": "bgfake1" }),
+        )
+        .await;
+    assert_eq!(output["result"]["output"], "tick 1\ntick 2\n", "{output}");
+    let can_hibernate = agent
+        .call("_ao/session/can_hibernate", session.clone())
+        .await;
+    assert_eq!(
+        can_hibernate["result"]["canHibernate"], false,
+        "a task runs"
+    );
+    let stopped = agent
+        .call(
+            "_ao/session/stop_background_task",
+            json!({ "sessionId": sid, "taskId": "bgfake1" }),
+        )
+        .await;
+    assert_eq!(stopped["result"], json!({}), "{stopped}");
+    let mut state = Value::Null;
+    for _ in 0..50 {
+        let tasks = agent
+            .call("_ao/session/background_tasks", session.clone())
+            .await;
+        state = tasks["result"]["tasks"][0]["state"].clone();
+        if state == "stopped" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state, "stopped");
+    let again = agent
+        .call(
+            "_ao/session/stop_background_task",
+            json!({ "sessionId": sid, "taskId": "bgfake1" }),
+        )
+        .await;
+    assert_eq!(again["error"]["code"], -32602);
+
+    // Compaction is status, not reply text.
+    agent.take_updates();
+    let answer = agent.call("session/prompt", prompt("compact now")).await;
+    assert_eq!(answer["result"]["stopReason"], "end_turn");
+    let mut steps = Vec::new();
+    while steps.len() < 3 {
+        let update = agent.wait_update("session_info_update").await;
+        if let Some(step) = update["_meta"]["ao/compaction"].as_object() {
+            steps.push(Value::Object(step.clone()));
+        }
+    }
+    assert_eq!(steps[0]["status"], "started");
+    assert_eq!(steps[1]["status"], "completed");
+    let freed =
+        steps[2]["tokensBefore"].as_u64().unwrap() - steps[2]["tokensAfter"].as_u64().unwrap();
+    assert_eq!(freed, 130_000, "{:?}", steps[2]);
+    let texts: Vec<Value> = agent
+        .take_updates()
+        .into_iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .map(|u| u["content"]["text"].clone())
+        .collect();
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.as_str().unwrap_or("").contains("Compacting")),
+        "{texts:?}"
+    );
+
+    // A result from Claude Code's own cycle does not answer the prompt.
+    agent.take_updates();
+    let answer = agent.call("session/prompt", prompt("notice this")).await;
+    assert_eq!(answer["result"]["stopReason"], "end_turn");
+    let said: String = agent
+        .take_updates()
+        .into_iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|u| u["content"]["text"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        said.contains("After the notice."),
+        "answered too early: {said}"
+    );
+
+    // Going idle without a result fails the turn.
+    let lost = agent
+        .call("session/prompt", prompt("noresult please"))
+        .await;
+    assert!(
+        lost["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("without a result"),
+        "{lost}"
+    );
+    agent.stop().await;
+}

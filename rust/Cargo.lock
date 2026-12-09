@@ -91,6 +91,7 @@ dependencies = [
 name = "ao-claude"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "serde_json",
  "tempfile",
  "tokio",

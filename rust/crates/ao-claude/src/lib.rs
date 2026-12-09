@@ -16,6 +16,7 @@
 //!   `session/prompt`, `session/cancel`, `session/request_permission`).
 
 pub mod agent;
+pub mod background;
 pub mod cli;
 pub mod convert;
 pub mod settings;

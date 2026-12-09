@@ -2,7 +2,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	SseParser,
-	daemonExtraEnv,
 	reconnectDelay,
 	LineTail,
 	isAllowedApiPath,
@@ -79,31 +78,6 @@ describe("resolveDaemonBinary", () => {
 	it("explains how to build when nothing is found", () => {
 		const result = resolveDaemonBinary(base);
 		expect("error" in result && result.error).toMatch(/cargo build/);
-	});
-});
-
-describe("daemonExtraEnv", () => {
-	const resourcesPath = path.join("/opt", "orc", "resources");
-	const runtime = path.join(resourcesPath, "acp-runtime");
-	const execPath = path.join("/opt", "orc", "orc.exe");
-	const packaged = { env: {}, isPackaged: true, resourcesPath, execPath, exists: (f: string) => f === runtime };
-
-	it("points a packaged daemon at the bundled adapter, run on the app's own Node", () => {
-		expect(daemonExtraEnv(packaged)).toEqual({ AORS_ACP_RUNTIME_DIR: runtime, AORS_ACP_NODE: execPath });
-	});
-
-	it("keeps the user's own Node", () => {
-		expect(daemonExtraEnv({ ...packaged, env: { AORS_ACP_NODE: "/my/node" } })).toEqual({ AORS_ACP_RUNTIME_DIR: runtime });
-	});
-
-	it("leaves the user's own runtime or agent command alone", () => {
-		expect(daemonExtraEnv({ ...packaged, env: { AORS_ACP_RUNTIME_DIR: "/mine" } })).toEqual({});
-		expect(daemonExtraEnv({ ...packaged, env: { AORS_CLAUDE_ACP_COMMAND: "/fake" } })).toEqual({});
-	});
-
-	it("adds nothing in development or without a bundled runtime", () => {
-		expect(daemonExtraEnv({ ...packaged, isPackaged: false })).toEqual({});
-		expect(daemonExtraEnv({ ...packaged, exists: () => false })).toEqual({});
 	});
 });
 

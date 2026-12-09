@@ -1913,10 +1913,10 @@ async fn the_device_account_reports_claude_codes_limits() {
 
 // ── The native Claude Code driver (`aors claude-acp`) ──────────────────────
 
-/// Chats run our own driver over the scripted Claude Code: no tokens, no login.
+/// Chats run our own driver (the default) over the scripted Claude Code: no
+/// tokens, no login.
 fn native_claude() -> AgentSettings {
     AgentSettings {
-        driver: ao_daemon::agent::ClaudeDriver::Native,
         aors_executable: Some(env!("CARGO_BIN_EXE_aors").into()),
         claude_executable: Some(env!("CARGO_BIN_EXE_fake-claude").into()),
         ..Default::default()

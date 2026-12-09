@@ -52,7 +52,7 @@ Ubuntu); `.github/workflows/rust-release.yml` builds and releases orc.
 - **UI work follows `DESIGN.md`.** Build from the shadcn primitives in
   `rust/desktop/src/renderer/components/ui`; tokens are in
   `rust/desktop/src/renderer/tokens.css`.
-- **The ACP runtime** (pinned `claude-agent-acp` plus patches) is defined in
-  `rust/desktop/acp-runtime` and built by
-  `rust/desktop/scripts/build-acp-runtime.mjs`; bump the adapter there.
+- **Claude Code is driven by `aors claude-acp`** (`rust/crates/ao-claude`), our
+  own ACP agent over Claude Code's stream-json protocol; no Node adapter ships.
+  Test it with `fake-claude`, whose scenarios are recorded-shape stream-json.
 - One PR per feature; conventional commit messages.
