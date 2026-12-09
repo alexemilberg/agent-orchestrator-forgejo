@@ -46,8 +46,8 @@ Ubuntu); `.github/workflows/rust-release.yml` builds and releases orc.
   including the error envelope. Endpoints that exist only here are listed in
   `rust/README.md`.
 - **Use the scripted agent for tests and demos.** `fake-acp-agent`
-  (`AORS_CLAUDE_ACP_COMMAND`) costs nothing, and so does `fake-claude` (`AORS_CLAUDE_DRIVER=native`
-  with `AORS_CLAUDE_EXECUTABLE`) for our own driver; a check against real Claude Code
+  (`AORS_CLAUDE_ACP_COMMAND`) costs nothing, and so does `fake-claude`
+  (`AORS_CLAUDE_EXECUTABLE`) for our own driver; a check against real Claude Code
   spends the user's tokens, so keep it to one tiny no-tools prompt.
 - **UI work follows `DESIGN.md`.** Build from the shadcn primitives in
   `rust/desktop/src/renderer/components/ui`; tokens are in

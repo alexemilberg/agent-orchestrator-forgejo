@@ -1,6 +1,6 @@
 //! A scripted Claude Code for tests and demos of `aors claude-acp`. It speaks
 //! Claude Code's headless stream-json protocol, costs no tokens and needs no
-//! login. Point the daemon at it with `AORS_CLAUDE_DRIVER=native` and
+//! login. Point the daemon at it with
 //! `AORS_CLAUDE_EXECUTABLE=<path to this binary>`.
 //!
 //! A turn replays one of the scenarios in `scenarios/` (stream-json in the

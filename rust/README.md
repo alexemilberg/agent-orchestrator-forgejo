@@ -153,12 +153,9 @@ What the driver does, in the shapes the Node `claude-agent-acp` adapter used
   `background_task_output`, `stop_background_task` and `can_hibernate`.
 
 Not carried over: steering (`_session/steering`) and the session-failure
-extension (retry details), which the Rust daemon does not use. To compare
-with the Node adapter, set `AORS_CLAUDE_DRIVER=node`: the daemon then runs
-`claude-agent-acp` from an ACP runtime folder (`AORS_ACP_RUNTIME_DIR`, else
-the one an installed Orchestrator app has, e.g.
-`%LOCALAPPDATA%Programsagent-orchestratoresourcesacp-runtime`) on its
-bundled Node, else `node` on `PATH`. orc no longer builds or ships one.
+extension (retry details), which the Rust daemon does not use. The driver is
+the only way a chat runs Claude Code: orc no longer uses or ships the Node
+adapter.
 
 To try the UI without spending tokens, point the daemon at the scripted agent:
 
@@ -448,9 +445,7 @@ this one on 3301).
 | `AORS_BIN` | cargo build output | Desktop app: the `aors` binary to run |
 | `AORS_DEV_ELECTRON_DIR` | `~/.ao/rust/dev/electron` | Desktop app, development only: the Electron profile |
 | `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
-| `AORS_ACP_RUNTIME_DIR` | the installed Orchestrator app's `acp-runtime` | With `AORS_CLAUDE_DRIVER=node`: where `claude-agent-acp` (and a bundled Node) live |
 | `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
-| `AORS_CLAUDE_DRIVER` | our own driver | `node` runs the Node `claude-agent-acp` adapter instead of `aors claude-acp`, to compare them |
 | `AORS_CLAUDE_TRACE` | unset | `aors claude-acp`: append every line Claude Code writes to this file (debugging, recording scenarios) |
 | `RUST_LOG` | `info` | Daemon log filter |
 
