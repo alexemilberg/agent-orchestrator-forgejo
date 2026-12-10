@@ -2,6 +2,7 @@ import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { ForgeConfig } from "@electron-forge/shared-types";
 import { VitePlugin } from "@electron-forge/plugin-vite";
+import MakerAppImage from "./makers/maker-appimage";
 import MakerNSIS from "./makers/maker-nsis";
 import { APP_ID } from "./src/shared/app-id";
 
@@ -10,7 +11,7 @@ import { APP_ID } from "./src/shared/app-id";
 // a packaged app carries in its resources folder: the release `aors`, which
 // also drives Claude Code (`aors claude-acp`; see resolveDaemonBinary in
 // src/main/daemon-protocol.ts). No Node runtime is bundled. Releases are made by
-// .github/workflows/rust-release.yml; Windows is the only target for now.
+// .github/workflows/rust-release.yml, for Windows x64 and Linux x64.
 const rustDir = path.resolve(__dirname, "..");
 const daemon = path.join(rustDir, "target", "release", process.platform === "win32" ? "aors.exe" : "aors");
 
@@ -56,6 +57,18 @@ const config: ForgeConfig = {
 				nsis: { artifactName: "orc-${version}-windows-x64-setup.${ext}" },
 			},
 			["win32"],
+		),
+		// One self-contained, self-updating executable for any distribution.
+		// App state stays in ~/.ao/rust.
+		new MakerAppImage(
+			{
+				appId: APP_ID,
+				productName: "orc",
+				executableName: "orc",
+				icon: "assets/icon.png",
+				appImage: { artifactName: "orc-${version}-linux-x86_64.${ext}" },
+			},
+			["linux"],
 		),
 	],
 	plugins: [

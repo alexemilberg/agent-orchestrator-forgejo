@@ -14,8 +14,10 @@ name: Rust port release
 #   release yet.
 # - Pull requests that change the release machinery build without releasing.
 #
-# Windows x64 only for now: an NSIS installer (per user, no admin prompt). Builds
-# are unsigned, so Windows SmartScreen warns when the installer is first run.
+# Windows x64: an NSIS installer (per user, no admin prompt). Linux x64: an
+# AppImage (one self-contained executable). Each comes with its updater feed
+# (latest.yml, latest-linux.yml). Builds are unsigned, so Windows SmartScreen
+# warns when the installer is first run.
 
 on:
   workflow_run:
@@ -36,6 +38,8 @@ on:
       - "rust/desktop/makers/**"
       - "rust/desktop/scripts/prepare-package.mjs"
       - "rust/desktop/package.json"
+      - "rust/desktop/src/main/updater.ts"
+      - "rust/desktop/src/main/update-feed.ts"
 
 permissions:
   contents: read
@@ -219,8 +223,105 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
 
+  linux:
+    needs: prepare
+    # A push that changes no version needs no build.
+    if: needs.prepare.outputs.release == 'true' || github.event_name == 'pull_request'
+    # The oldest supported Ubuntu: an AppImage runs on systems with this glibc
+    # or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: rust-release-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: rust-release-${{ runner.os }}-
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: rust/desktop/package-lock.json
+
+      - name: Install
+        working-directory: rust/desktop
+        run: npm ci --no-audit --no-fund
+
+      # premake builds the release aors, then Forge packages the app and
+      # builds the AppImage (rust/desktop/makers/maker-appimage.ts).
+      - name: Make
+        working-directory: rust/desktop
+        env:
+          # The repository the app's updater looks in (vite.main.config.ts).
+          ORC_RELEASE_REPO: ${{ github.repository }}
+        run: npm run make
+
+      - name: Check the updater is built in
+        run: grep -q "$GITHUB_REPOSITORY" rust/desktop/.vite/build/main.js
+
+      # The AppImage unpacked (no FUSE needed), as it runs: the daemon reports
+      # this version, one Chromium locale ships, and the daemon's Claude Code
+      # driver answers ACP. Claude Code is not needed for that.
+      - name: Check the package
+        run: |
+          set -euo pipefail
+          name="orc-$VERSION-linux-x86_64.AppImage"
+          image="$PWD/rust/desktop/out/make/$name"
+          test -x "$image"
+          mkdir -p "$RUNNER_TEMP/appimage"
+          (cd "$RUNNER_TEMP/appimage" && "$image" --appimage-extract > /dev/null)
+          root="$RUNNER_TEMP/appimage/squashfs-root"
+          test -x "$root/orc"
+          test ! -e "$root/resources/acp-runtime"
+          test "$(ls "$root/locales")" = "en-US.pak"
+          reported="$("$root/resources/aors" --version)"
+          echo "$reported"
+          test "$reported" = "aors $VERSION"
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
+          reply="$(echo "$request" | timeout 60 "$root/resources/aors" claude-acp | head -n 1 || true)"
+          echo "$reply" | head -c 400; echo
+          echo "$reply" | grep -q '"name":"aors-claude"'
+          du -sh "$image"
+
+      # The AppImage, its checksum, and the updater's feed (latest-linux.yml).
+      # The AppImage carries its own blockmap.
+      - name: Collect the AppImage
+        run: |
+          set -euo pipefail
+          mkdir dist
+          name="orc-$VERSION-linux-x86_64.AppImage"
+          mv "rust/desktop/out/make/$name" dist/
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          node rust/tools/release/feed.mjs "dist/$name" "$VERSION"
+          ls -l dist
+          cat dist/*.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orc-linux-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
+
   release:
-    needs: [prepare, windows]
+    needs: [prepare, windows, linux]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -234,7 +335,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: orc-windows-x64
+          pattern: orc-*
+          merge-multiple: true
           path: dist
 
       - name: Publish
@@ -249,7 +351,11 @@ jobs:
           cat > notes.md <<EOF
           orc $VERSION, the desktop app for the Rust port of Agent Orchestrator.
 
-          **Windows x64:** download and run \`orc-$VERSION-windows-x64-setup.exe\`. It installs for your user only (no admin prompt), by default into \`%LOCALAPPDATA%\\Programs\\orc\`, with Start menu and desktop shortcuts and an uninstaller. The installer is unsigned, so Windows SmartScreen asks for confirmation ("More info" → "Run anyway"). From 0.2.0 on, orc keeps itself up to date: it downloads new releases in the background and offers "Restart to update" in the sidebar.
+          **Windows x64:** download and run \`orc-$VERSION-windows-x64-setup.exe\`. It installs for your user only (no admin prompt), by default into \`%LOCALAPPDATA%\\Programs\\orc\`, with Start menu and desktop shortcuts and an uninstaller. The installer is unsigned, so Windows SmartScreen asks for confirmation ("More info" → "Run anyway").
+
+          **Linux x64:** download \`orc-$VERSION-linux-x86_64.AppImage\`, make it executable (\`chmod +x\`) and run it; nothing to install. Keep it somewhere stable, such as \`~/Applications\`. It needs FUSE 2 (\`libfuse2\` / \`fuse2\`), or run it with \`--appimage-extract-and-run\`.
+
+          orc keeps itself up to date (on Windows from 0.2.0, on Linux from its first AppImage): it downloads new releases in the background and offers "Restart to update" in the sidebar.
 
           orc drives your own Claude Code: install it and sign in first (\`claude\` on PATH or \`~/.local/bin/claude\`). Its state lives in \`~/.ao/rust\`.
           EOF

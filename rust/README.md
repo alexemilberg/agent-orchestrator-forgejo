@@ -437,7 +437,7 @@ builds the version if `orc-v<version>` does not exist yet and publishes it; a
 push that changes no version releases nothing. It can also be run by hand from
 the Actions tab for any ref whose version has no release.
 
-Windows x64 is the only target so far: an unsigned NSIS installer,
+**Windows x64:** an unsigned NSIS installer,
 `orc-<version>-windows-x64-setup.exe` (`desktop/makers/maker-nsis.ts`, a slim
 copy of the old app's `frontend/makers/maker-nsis.ts`). It installs per user,
 by default into `%LOCALAPPDATA%\Programs\orc`, with shortcuts and an
@@ -445,26 +445,41 @@ uninstaller; app state stays in `~/.ao/rust`. The packaged app carries the
 release `aors.exe` in its resources folder (`desktop/scripts/prepare-package.mjs`
 builds it); it is also the Claude Code driver, so no Node runtime or ACP
 adapter ships. Only Chromium's `en-US` locale ships. Claude Code itself is not bundled.
-To build the installer locally on Windows (Node 24: Electron Forge 7 cannot
-package on Node 26):
+
+**Linux x64:** an unsigned AppImage, `orc-<version>-linux-x86_64.AppImage`
+(`desktop/makers/maker-appimage.ts`), built on Ubuntu 22.04 so it runs on that
+glibc or newer. It is one self-contained executable: `chmod +x` it and run it,
+nothing to install. It carries the release `aors` the same way and needs FUSE 2
+(`libfuse2`, `fuse2`) to mount itself, or `--appimage-extract-and-run`.
+
+To build locally, on the target OS (Node 24: Electron Forge 7 cannot package on
+Node 26):
 
 ```bash
 cd rust/desktop
 npm ci
-npm run make        # out/make/orc-<version>-windows-x64-setup.exe
+npm run make        # out/make/orc-<version>-windows-x64-setup.exe on Windows,
+                    # out/make/orc-<version>-linux-x86_64.AppImage on Linux
 ```
 
-**Updates.** From 0.2.0 an installed orc updates itself
-(`desktop/src/main/updater.ts`, electron-updater). GitHub's "Latest" release
-belongs to the fork's own desktop app, so orc lists the repository's releases,
-takes the newest `orc-v*` one that has a `latest.yml` (pre-releases only for a
-pre-release build), and reads that release's `latest.yml`, which
-`tools/release/feed.mjs` writes. It checks 15 seconds after launch, every four
+A local build does not update itself unless `ORC_RELEASE_REPO=<owner>/<repo>` is
+set for `npm run make` (see Updates).
+
+**Updates.** An installed orc updates itself (Windows from 0.2.0, the Linux
+AppImage from its first release; `desktop/src/main/updater.ts`,
+electron-updater). GitHub's "Latest" release belongs to the fork's own desktop
+app, so orc lists the repository's releases, takes the newest `orc-v*` one that
+has this platform's feed (pre-releases only for a pre-release build), and reads
+that feed, which `tools/release/feed.mjs` writes: `latest.yml` for Windows,
+`latest-linux.yml` for Linux. It checks 15 seconds after launch, every four
 hours, and from the sidebar footer. The download runs in the background, and
 the installer's SHA-512 is checked against the feed; the builds are unsigned,
 so there is no publisher check. The footer then offers "Restart to update",
-which stops the daemon and installs silently; otherwise the update installs
-when the app quits. Its cache lives in `~/.ao/rust/updater`. Only builds with
+which stops the daemon and installs silently (Windows) or replaces the
+AppImage file in place (Linux; no root needed); otherwise the update installs
+when the app quits. An AppImage whose file name carries a version is replaced
+by the new version's file name; rename it without one (e.g. `orc.AppImage`)
+to keep a fixed path for launchers. Its cache lives in `~/.ao/rust/updater`. Only builds with
 `ORC_RELEASE_REPO` baked in update (the release workflow sets it); local and
 development builds do not.
 
