@@ -19,7 +19,7 @@ interface SidebarState {
 
 const SidebarContext = createContext<SidebarState>({ open: true, toggle: () => {} });
 
-const STORAGE_KEY = "aors.sidebar-open";
+const STORAGE_KEY = "orc.sidebar-open";
 export const SIDEBAR_SHORTCUT = shortcutLabel("sidebar");
 
 /** The sidebar's open state, kept across restarts, with the keyboard shortcut wired up. */

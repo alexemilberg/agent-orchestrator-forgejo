@@ -6,7 +6,7 @@ import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-c
 //
 // The renderer never talks to the daemon directly: it has no token and its
 // requests would carry an Origin, which the daemon refuses. It asks the main
-// process through `window.aors`, and the main process calls the daemon.
+// process through `window.orc`, and the main process calls the daemon.
 
 export type DaemonState =
 	| { phase: "starting" }
@@ -308,7 +308,7 @@ export interface AgentAccount {
 	problemKind?: "slow" | "rate_limited" | "unavailable" | "cli_missing" | "other_login" | "other_org";
 }
 
-export interface AorsBridge {
+export interface OrcBridge {
 	getDaemonState(): Promise<DaemonState>;
 	/** Returns an unsubscribe function. */
 	onDaemonState(listener: (state: DaemonState) => void): () => void;
@@ -348,24 +348,24 @@ export interface AorsBridge {
 }
 
 export const IPC = {
-	getState: "aors:daemon:get-state",
-	stateChanged: "aors:daemon:state-changed",
-	restart: "aors:daemon:restart",
-	request: "aors:daemon:request",
-	event: "aors:daemon:event",
-	pickFolder: "aors:dialog:pick-folder",
-	openPath: "aors:shell:open-path",
-	copyText: "aors:clipboard:write-text",
-	openTargets: "aors:open-in:targets",
-	openSessionIn: "aors:open-in:open",
-	windowGetState: "aors:window:get-state",
-	windowState: "aors:window:state",
-	windowControl: "aors:window:control",
-	windowGetBounds: "aors:window:get-bounds",
-	windowSetBounds: "aors:window:set-bounds",
-	windowOpenChat: "aors:window:open-chat",
-	updateGetState: "aors:update:get-state",
-	updateState: "aors:update:state",
-	updateCheck: "aors:update:check",
-	updateInstall: "aors:update:install",
+	getState: "orc:daemon:get-state",
+	stateChanged: "orc:daemon:state-changed",
+	restart: "orc:daemon:restart",
+	request: "orc:daemon:request",
+	event: "orc:daemon:event",
+	pickFolder: "orc:dialog:pick-folder",
+	openPath: "orc:shell:open-path",
+	copyText: "orc:clipboard:write-text",
+	openTargets: "orc:open-in:targets",
+	openSessionIn: "orc:open-in:open",
+	windowGetState: "orc:window:get-state",
+	windowState: "orc:window:state",
+	windowControl: "orc:window:control",
+	windowGetBounds: "orc:window:get-bounds",
+	windowSetBounds: "orc:window:set-bounds",
+	windowOpenChat: "orc:window:open-chat",
+	updateGetState: "orc:update:get-state",
+	updateState: "orc:update:state",
+	updateCheck: "orc:update:check",
+	updateInstall: "orc:update:install",
 } as const;

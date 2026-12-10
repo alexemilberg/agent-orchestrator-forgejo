@@ -1,0 +1,340 @@
+//! HTTP routes.
+//!
+//! `/healthz` and `/readyz` match the Go daemon's probes (`status`,
+//! `service`, `pid`) and need no token, so a supervisor can poll them before
+//! it has one. Everything under `/api/v1` goes through [`auth::require_token`]
+//! and uses the paths and JSON shapes of
+//! `backend/internal/httpd/apispec/openapi.yaml`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::extract::{FromRef, State};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router, middleware};
+use chrono::{DateTime, Utc};
+use orc_store::Store;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::accounts::{self, Accounts};
+use crate::auth::{self, Token};
+use crate::envelope::ApiError;
+use crate::events;
+use crate::projects::{self, Projects};
+use crate::sessions::{self, Sessions};
+
+/// Service name reported by the probes; the Go daemon reports its own.
+pub const SERVICE_NAME: &str = "orcd";
+
+/// Facts about this daemon process, fixed at start.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonInfo {
+    pub service: &'static str,
+    pub version: &'static str,
+    pub pid: u32,
+    pub started_at: DateTime<Utc>,
+    pub home: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+/// Becomes `true` when the daemon starts shutting down. Long-lived responses
+/// (the event stream) end on it, so they do not hold the shutdown open.
+#[derive(Clone)]
+pub struct Stopping(pub tokio::sync::watch::Receiver<bool>);
+
+impl Stopping {
+    /// A signal that never fires, for tests.
+    #[cfg(test)]
+    pub fn never() -> Self {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        // Keep the sender alive for the life of the program.
+        std::mem::forget(tx);
+        Self(rx)
+    }
+
+    /// Resolves once shutdown has begun (or the sender is gone).
+    pub async fn wait(mut self) {
+        let _ = self.0.wait_for(|stopping| *stopping).await;
+    }
+}
+
+#[derive(Clone)]
+struct AppState {
+    info: Arc<DaemonInfo>,
+    store: Store,
+    projects: Arc<Projects>,
+    sessions: Arc<Sessions>,
+    accounts: Arc<Accounts>,
+    stopping: Stopping,
+}
+
+impl FromRef<AppState> for Store {
+    fn from_ref(state: &AppState) -> Self {
+        state.store.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<Projects> {
+    fn from_ref(state: &AppState) -> Self {
+        state.projects.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<Sessions> {
+    fn from_ref(state: &AppState) -> Self {
+        state.sessions.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<Accounts> {
+    fn from_ref(state: &AppState) -> Self {
+        state.accounts.clone()
+    }
+}
+
+impl FromRef<AppState> for Stopping {
+    fn from_ref(state: &AppState) -> Self {
+        state.stopping.clone()
+    }
+}
+
+pub fn build(
+    info: DaemonInfo,
+    token: Arc<str>,
+    store: Store,
+    sessions: Arc<Sessions>,
+    accounts: Arc<Accounts>,
+    stopping: Stopping,
+) -> Router {
+    let state = AppState {
+        info: Arc::new(info),
+        projects: Arc::new(Projects::new(store.clone())),
+        sessions,
+        accounts,
+        store,
+        stopping,
+    };
+
+    let api = Router::new()
+        .route("/daemon", get(daemon_info))
+        .route(
+            "/projects",
+            get(projects::list_handler).post(projects::add_handler),
+        )
+        .route(
+            "/projects/{id}",
+            get(projects::get_handler).delete(sessions::remove_project_handler),
+        )
+        .route(
+            "/sessions",
+            get(sessions::list_handler).post(sessions::create_handler),
+        )
+        .route(
+            "/sessions/{id}",
+            get(sessions::get_handler).delete(sessions::delete_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation",
+            get(sessions::conversation_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/file-diff",
+            get(sessions::file_diff_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/messages",
+            post(sessions::send_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/interrupt",
+            post(sessions::interrupt_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/approvals/{request_id}/resolve",
+            post(sessions::resolve_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/models",
+            get(sessions::models_handler),
+        )
+        .route(
+            "/sessions/{id}/conversation/settings",
+            patch(sessions::settings_handler),
+        )
+        .route("/agents/accounts", get(accounts::list_handler))
+        .route(
+            "/agents/{agent}/models",
+            get(sessions::agent_models_handler),
+        )
+        .route("/events", get(events::stream_handler))
+        .fallback(|| async { ApiError::route_not_found() })
+        // `layer`, not `route_layer`: the guard must also cover the fallback,
+        // so an unauthenticated caller cannot probe which routes exist.
+        .layer(middleware::from_fn_with_state(
+            Token(token),
+            auth::require_token,
+        ));
+
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .nest("/api/v1", api)
+        .fallback(|| async { ApiError::route_not_found() })
+        .with_state(state)
+}
+
+fn probe(status: &str, info: &DaemonInfo) -> Json<Value> {
+    Json(json!({
+        "status": status,
+        "service": info.service,
+        "pid": info.pid,
+        "version": info.version,
+    }))
+}
+
+async fn healthz(State(state): State<AppState>) -> Json<Value> {
+    probe("ok", &state.info)
+}
+
+async fn readyz(State(state): State<AppState>) -> Json<Value> {
+    probe("ready", &state.info)
+}
+
+async fn daemon_info(State(state): State<AppState>) -> Json<DaemonInfo> {
+    Json((*state.info).clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    fn app() -> Router {
+        let store = Store::open_in_memory().unwrap();
+        let info = DaemonInfo {
+            service: SERVICE_NAME,
+            version: "0.0.0-test",
+            pid: 99,
+            started_at: Utc::now(),
+            home: PathBuf::from("/tmp/orcd"),
+            data_dir: PathBuf::from("/tmp/orcd/data"),
+        };
+        build(
+            info,
+            Arc::from(TOKEN),
+            store.clone(),
+            Sessions::new(
+                store,
+                crate::agent::AgentSettings::default(),
+                PathBuf::from("/tmp/orcd/data/worktrees"),
+            ),
+            Accounts::new(crate::agent::AgentSettings::default()),
+            Stopping::never(),
+        )
+    }
+
+    async fn call(req: Request<Body>) -> (StatusCode, Value) {
+        let res = app().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, body)
+    }
+
+    fn get(path: &str) -> axum::http::request::Builder {
+        Request::builder().method("GET").uri(path)
+    }
+
+    #[tokio::test]
+    async fn probes_need_no_token() {
+        for (path, status) in [("/healthz", "ok"), ("/readyz", "ready")] {
+            let (code, body) = call(get(path).body(Body::empty()).unwrap()).await;
+            assert_eq!(code, StatusCode::OK, "{path}");
+            assert_eq!(body["status"], status);
+            assert_eq!(body["service"], SERVICE_NAME);
+            assert_eq!(body["pid"], 99);
+        }
+    }
+
+    #[tokio::test]
+    async fn api_requires_token() {
+        let (code, body) = call(get("/api/v1/daemon").body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"], "unauthorized");
+        assert_eq!(body["code"], "UNAUTHORIZED");
+        assert!(body["requestId"].as_str().is_some_and(|id| !id.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn api_rejects_wrong_token() {
+        let req = get("/api/v1/daemon")
+            .header(header::AUTHORIZATION, "Bearer nope")
+            .body(Body::empty())
+            .unwrap();
+        let (code, _) = call(req).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn api_rejects_browser_origin_even_with_token() {
+        let req = get("/api/v1/daemon")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        let (code, body) = call(req).await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "ORIGIN_NOT_ALLOWED");
+    }
+
+    #[tokio::test]
+    async fn daemon_info_with_token() {
+        let req = get("/api/v1/daemon")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let (code, body) = call(req).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(body["service"], SERVICE_NAME);
+        assert_eq!(body["version"], "0.0.0-test");
+        assert!(body["startedAt"].is_string());
+        assert!(body["dataDir"].is_string());
+    }
+
+    #[tokio::test]
+    async fn unknown_api_route_is_unauthorized_without_token() {
+        // The fallback sits behind the guard, so route names do not leak.
+        let (code, _) = call(get("/api/v1/nope").body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn unknown_api_route_is_404_envelope_with_token() {
+        let req = get("/api/v1/nope")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let (code, body) = call(req).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], "ROUTE_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn unknown_top_level_route_is_404() {
+        let (code, body) = call(get("/nope").body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "not_found");
+    }
+}

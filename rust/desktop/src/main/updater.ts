@@ -11,7 +11,7 @@
 //   Builds are unsigned, so there is no publisher check (the feed has no
 //   publisherName); the feed comes only over HTTPS from the release repo.
 // - Where: its download cache and the app-update.yml it insists on reading
-//   live in ~/.ao/rust/updater, not the OS cache folder (CLAUDE.md).
+//   live in ~/.orc/updater, not the OS cache folder (CLAUDE.md).
 // - When: shortly after launch, then every few hours, or on demand. Only a
 //   packaged build that knows its release repository updates: the Windows
 //   install, or the Linux AppImage (an unpacked Linux build has no file to
@@ -185,7 +185,7 @@ export class AppUpdater {
 		this.opts.onState(this.state);
 	}
 
-	/** Appends to `~/.ao/rust/updater/updater.log`; logging never breaks updating. */
+	/** Appends to `~/.orc/updater/updater.log`; logging never breaks updating. */
 	private log(level: string, message: unknown): void {
 		if (!this.logFile) return;
 		try {

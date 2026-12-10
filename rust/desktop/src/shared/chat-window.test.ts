@@ -27,7 +27,7 @@ describe("validateChatWindowTarget", () => {
 
 describe("windowRoute", () => {
 	it("round-trips a chat target through the query", () => {
-		const target = { projectId: "agent orchestrator&co", sessionId: "ao-12" };
+		const target = { projectId: "orc&co project", sessionId: "orc-12" };
 		const search = `?${new URLSearchParams(chatWindowQuery(target))}`;
 		expect(windowRoute(search)).toEqual({ kind: "chat", ...target });
 	});

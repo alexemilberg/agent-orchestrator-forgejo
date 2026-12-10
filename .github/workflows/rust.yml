@@ -1,6 +1,6 @@
 name: Rust port
 
-# CI for the Rust port in rust/ (see rust/README.md): the aors daemon crates
+# CI for the Rust port in rust/ (see rust/README.md): the orcd daemon crates
 # and the orc desktop app. It runs when either, or this file, changes.
 
 on:

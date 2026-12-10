@@ -1,0 +1,2581 @@
+//! End-to-end API tests: a real daemon on a free port, real git repositories.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use orc_daemon::agent::AgentSettings;
+use orc_daemon::paths::Paths;
+use orc_daemon::server::{self, ServeOptions};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+const TOKEN: &str = "test-token-0123456789abcdef0123456789";
+
+struct Daemon {
+    base: String,
+    client: reqwest::Client,
+    stop: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    _home: Option<tempfile::TempDir>,
+}
+
+/// Chats run the scripted agent: no tokens, no login.
+fn fake_agent() -> AgentSettings {
+    AgentSettings {
+        // Cargo builds the package's binaries for its integration tests.
+        acp_command: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        ..Default::default()
+    }
+}
+
+impl Daemon {
+    async fn start() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let mut d = Self::start_in(home.path().join("orcd"), fake_agent()).await;
+        d._home = Some(home);
+        d
+    }
+
+    /// A daemon on an explicit home (kept by the caller) and agent settings.
+    async fn start_in(home: PathBuf, agents: AgentSettings) -> Self {
+        let paths = Paths::under(home);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server::serve(
+                &paths,
+                ServeOptions {
+                    port: 0,
+                    token: Some(TOKEN.into()),
+                    agents,
+                },
+                move |info| {
+                    let _ = ready_tx.send(info.port);
+                },
+                async move {
+                    let _ = stop_rx.await;
+                },
+            )
+            .await
+        });
+        let port = match ready_rx.await {
+            Ok(port) => port,
+            // Say why: `serve` returned before it was ready.
+            Err(_) => panic!("daemon did not start: {:?}", task.await),
+        };
+        Self {
+            base: format!("http://127.0.0.1:{port}/api/v1"),
+            client: reqwest::Client::new(),
+            stop: Some(stop_tx),
+            task: Some(task),
+            _home: None,
+        }
+    }
+
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(TOKEN)
+    }
+
+    async fn json(
+        &self,
+        method: reqwest::Method,
+        path: impl AsRef<str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = self.req(method, path.as_ref());
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let res = req.send().await.unwrap();
+        let status = res.status();
+        let text = res.text().await.unwrap();
+        let value = if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap()
+        };
+        (status, value)
+    }
+
+    async fn add(&self, body: Value) -> (StatusCode, Value) {
+        self.json(reqwest::Method::POST, "/projects", Some(body))
+            .await
+    }
+
+    async fn stop(mut self) {
+        self.stop.take().unwrap().send(()).unwrap();
+        self.task.take().unwrap().await.unwrap().unwrap();
+    }
+}
+
+fn git_cmd(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=orcd",
+            "-c",
+            "user.email=orcd@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .expect("git is installed")
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = git_cmd(dir, args);
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = git_cmd(dir, args);
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn branch_exists(repo: &Path, branch: &str) -> bool {
+    git_cmd(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .status
+    .success()
+}
+
+/// The fake agent's bookkeeping folder for a worktree. Must match
+/// `bookkeeping_dir` in `fake-agent/main.rs`: the temp dir, keyed by FNV-1a of
+/// the canonical path, so those files are not uncommitted work.
+fn fake_bookkeeping(workspace: &Path) -> PathBuf {
+    let abs = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in abs.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    std::env::temp_dir()
+        .join("orcd-fake-acp")
+        .join(format!("{hash:016x}"))
+}
+
+/// A repository at `parent/name`, with one commit unless `unborn`.
+fn repo(parent: &Path, name: &str, unborn: bool) -> PathBuf {
+    let dir = parent.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    if !unborn {
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+    dir
+}
+
+fn p(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn add_list_get_remove() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let dir = repo(work.path(), "My Repo", false);
+    git(
+        &dir,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/me/my-repo.git",
+        ],
+    );
+
+    let (status, body) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let project = &body["project"];
+    assert_eq!(project["id"], "my-repo");
+    assert_eq!(project["name"], "my-repo");
+    assert_eq!(project["kind"], "single_repo");
+    assert_eq!(project["repo"], "https://example.invalid/me/my-repo.git");
+    assert_eq!(project["defaultBranch"], "auto");
+    assert_eq!(project["folderMissing"], false);
+    assert_eq!(project["agent"], "claude-code");
+
+    let (status, body) = d.json(reqwest::Method::GET, "/projects", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let list = body["projects"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["id"], "my-repo");
+    assert_eq!(list[0]["sessionPrefix"], "my-repo");
+    assert_eq!(list[0]["folderMissing"], false);
+    for key in [
+        "id",
+        "name",
+        "path",
+        "kind",
+        "sessionPrefix",
+        "folderMissing",
+    ] {
+        assert!(list[0].get(key).is_some(), "summary is missing {key}");
+    }
+
+    let (status, body) = d
+        .json(reqwest::Method::GET, "/projects/my-repo", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["project"]["id"], "my-repo");
+
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, "/projects/my-repo", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "projectId": "my-repo", "removedStorageDir": false })
+    );
+
+    let (status, body) = d
+        .json(reqwest::Method::GET, "/projects/my-repo", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "PROJECT_NOT_FOUND");
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, "/projects/my-repo", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, body) = d.json(reqwest::Method::GET, "/projects", None).await;
+    assert_eq!(body["projects"], json!([]));
+
+    // Adding the same folder again re-registers the archived id.
+    let (status, body) = d.add(json!({ "path": p(&dir), "name": "Mine" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["project"]["id"], "my-repo");
+    assert_eq!(body["project"]["name"], "Mine");
+
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn add_errors_match_the_go_codes() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let dir = repo(work.path(), "app", false);
+    let plain = work.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let unborn = repo(work.path(), "fresh", true);
+
+    let expect =
+        |body: &Value, status: StatusCode, want_status: StatusCode, kind: &str, code: &str| {
+            assert_eq!(status, want_status, "{body}");
+            assert_eq!(body["error"], kind, "{body}");
+            assert_eq!(body["code"], code, "{body}");
+            assert!(body["requestId"].is_string());
+        };
+
+    let res = d
+        .req(reqwest::Method::POST, "/projects")
+        .body("{not json")
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let body: Value = res.json().await.unwrap();
+    expect(
+        &body,
+        status,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "INVALID_JSON",
+    );
+
+    let (s, b) = d.add(json!({})).await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "PATH_REQUIRED",
+    );
+    let (s, b) = d.add(json!({ "path": p(&plain) })).await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "NOT_A_GIT_REPO",
+    );
+    let (s, b) = d.add(json!({ "path": p(&sub) })).await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "NOT_A_GIT_REPO",
+    );
+    let (s, b) = d
+        .add(json!({ "path": p(&work.path().join("missing")) }))
+        .await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "NOT_A_GIT_REPO",
+    );
+    let (s, b) = d.add(json!({ "path": p(&unborn) })).await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "PROJECT_UNBORN",
+    );
+    assert!(
+        b["details"]["suggestedFix"]
+            .as_str()
+            .unwrap()
+            .contains("git commit")
+    );
+    let (s, b) = d.add(json!({ "path": p(&dir), "projectId": "a/b" })).await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "INVALID_PROJECT_ID",
+    );
+    let (s, b) = d
+        .add(json!({ "path": p(&dir), "name": "x".repeat(101) }))
+        .await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "DISPLAY_NAME_TOO_LONG",
+    );
+    let (s, b) = d.add(json!({ "path": p(&dir), "asWorkspace": true })).await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "NOT_SUPPORTED",
+    );
+    let (s, b) = d
+        .json(reqwest::Method::GET, "/projects/bad..id", None)
+        .await;
+    expect(
+        &b,
+        s,
+        StatusCode::BAD_REQUEST,
+        "bad_request",
+        "INVALID_PROJECT_ID",
+    );
+
+    // Nothing above registered anything.
+    let (_, body) = d.json(reqwest::Method::GET, "/projects", None).await;
+    assert_eq!(body["projects"], json!([]));
+
+    // Duplicates: the same folder, also spelled differently.
+    let (s, _) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(s, StatusCode::CREATED);
+    for spelling in [
+        p(&dir),
+        format!("{}/sub/..", p(&dir)),
+        format!("{}/.", p(&dir)),
+    ] {
+        let (s, b) = d.add(json!({ "path": spelling })).await;
+        expect(
+            &b,
+            s,
+            StatusCode::CONFLICT,
+            "conflict",
+            "PATH_ALREADY_REGISTERED",
+        );
+        assert_eq!(b["details"]["existingProjectId"], "app");
+        assert_eq!(b["details"]["suggestedProjectId"], "app1");
+    }
+
+    // An explicit id already used for another folder is a conflict...
+    let other_parent = work.path().join("elsewhere");
+    let other = repo(&other_parent, "app", false);
+    let (s, b) = d
+        .add(json!({ "path": p(&other), "projectId": "app" }))
+        .await;
+    expect(
+        &b,
+        s,
+        StatusCode::CONFLICT,
+        "conflict",
+        "ID_ALREADY_REGISTERED",
+    );
+    // ...but a derived one moves to the next free id.
+    let (s, b) = d.add(json!({ "path": p(&other) })).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(b["project"]["id"], "app1");
+
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn read_time_facts_and_session_prefixes() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+
+    // Default branch from the cached remote HEAD only.
+    let dir = repo(work.path(), "branchy", false);
+    git(
+        &dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    );
+    let (_, body) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(body["project"]["defaultBranch"], "trunk");
+
+    // Two ids sharing their first 12 characters get distinct prefixes.
+    let a = repo(work.path(), "orch-setup-test", false);
+    let b = repo(work.path(), "orch-setup-test2", false);
+    d.add(json!({ "path": p(&a) })).await;
+    d.add(json!({ "path": p(&b) })).await;
+    let (_, body) = d.json(reqwest::Method::GET, "/projects", None).await;
+    let prefix = |id: &str| {
+        body["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()["sessionPrefix"]
+            .clone()
+    };
+    assert_eq!(prefix("orch-setup-test"), "orch-setup-t");
+    assert_eq!(prefix("orch-setup-test2"), "orch-setup-test2");
+
+    // A deleted folder is reported, not dropped.
+    std::fs::remove_dir_all(&a).unwrap();
+    let (_, body) = d.json(reqwest::Method::GET, "/projects", None).await;
+    let missing = body["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "orch-setup-test")
+        .unwrap()["folderMissing"]
+        .clone();
+    assert_eq!(missing, true);
+    let (_, body) = d
+        .json(reqwest::Method::GET, "/projects/orch-setup-test", None)
+        .await;
+    assert_eq!(body["project"]["folderMissing"], true);
+    assert_eq!(body["project"]["defaultBranch"], "auto");
+
+    d.stop().await;
+}
+
+// ── Event stream ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Default)]
+struct Frame {
+    id: Option<String>,
+    event: Option<String>,
+    data: String,
+}
+
+struct Sse {
+    res: reqwest::Response,
+    buf: String,
+}
+
+impl Sse {
+    async fn open(d: &Daemon, query: &str, last_event_id: Option<&str>) -> (Self, String) {
+        let mut req = d.req(reqwest::Method::GET, &format!("/events{query}"));
+        if let Some(id) = last_event_id {
+            req = req.header("Last-Event-ID", id);
+        }
+        let res = req.send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/event-stream"),
+            "content type"
+        );
+        let after = res.headers()["x-orc-event-after"]
+            .to_str()
+            .unwrap()
+            .to_string();
+        (
+            Self {
+                res,
+                buf: String::new(),
+            },
+            after,
+        )
+    }
+
+    /// The next frame that is not a heartbeat.
+    async fn next(&mut self) -> Frame {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(end) = self.buf.find("\n\n") {
+                    let raw: String = self.buf.drain(..end + 2).collect();
+                    let mut frame = Frame::default();
+                    for line in raw.lines() {
+                        if let Some(v) = line
+                            .strip_prefix("id: ")
+                            .or_else(|| line.strip_prefix("id:"))
+                        {
+                            frame.id = Some(v.to_string());
+                        } else if let Some(v) = line
+                            .strip_prefix("event: ")
+                            .or_else(|| line.strip_prefix("event:"))
+                        {
+                            frame.event = Some(v.to_string());
+                        } else if let Some(v) = line
+                            .strip_prefix("data: ")
+                            .or_else(|| line.strip_prefix("data:"))
+                        {
+                            frame.data.push_str(v);
+                        }
+                    }
+                    if frame.event.as_deref() == Some("heartbeat")
+                        || (frame.event.is_none() && frame.data.is_empty())
+                    {
+                        continue;
+                    }
+                    return frame;
+                }
+                let chunk = self.res.chunk().await.unwrap().expect("stream ended");
+                self.buf.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .expect("no frame within 5 seconds")
+    }
+}
+
+#[tokio::test]
+async fn event_stream_cursor_live_and_replay() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let dir = repo(work.path(), "evented", false);
+
+    // Starting at the head: a cursor frame first, then live changes.
+    let (mut head, after) = Sse::open(&d, "?after=latest", None).await;
+    assert_eq!(after, "0");
+    let cursor = head.next().await;
+    assert_eq!(cursor.event.as_deref(), Some("cursor"));
+    assert_eq!(cursor.id.as_deref(), Some("0"));
+
+    let (s, _) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let created = head.next().await;
+    assert_eq!(created.event.as_deref(), Some("project_created"));
+    assert_eq!(created.id.as_deref(), Some("1"));
+    let data: Value = serde_json::from_str(&created.data).unwrap();
+    assert_eq!(data["seq"], 1);
+    assert_eq!(data["type"], "project_created");
+    assert_eq!(data["projectId"], "evented");
+    assert_eq!(data["payload"]["projectId"], "evented");
+    assert!(data["createdAt"].is_string());
+    assert!(data.get("sessionId").is_none());
+
+    d.json(reqwest::Method::DELETE, "/projects/evented", None)
+        .await;
+    let removed = head.next().await;
+    assert_eq!(removed.event.as_deref(), Some("project_removed"));
+    assert_eq!(removed.id.as_deref(), Some("2"));
+
+    // From zero: the whole history, in order, no cursor frame.
+    let (mut all, after) = Sse::open(&d, "?after=0", None).await;
+    assert_eq!(after, "0");
+    assert_eq!(all.next().await.id.as_deref(), Some("1"));
+    assert_eq!(all.next().await.id.as_deref(), Some("2"));
+
+    // A reconnect's Last-Event-ID resumes after it, even with ?after=latest.
+    let (mut resumed, after) = Sse::open(&d, "?after=latest", Some("1")).await;
+    assert_eq!(after, "1");
+    let next = resumed.next().await;
+    assert_eq!(next.event.as_deref(), Some("project_removed"));
+
+    // A cursor past the head (a replaced database) starts at the head.
+    let (_, after) = Sse::open(&d, "?after=999", None).await;
+    assert_eq!(after, "2");
+
+    let (status, body) = d.json(reqwest::Method::GET, "/events?after=-1", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "INVALID_AFTER");
+
+    // The stream is behind the token like everything else.
+    let res = d
+        .client
+        .get(format!("{}/events", d.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    drop((head, all, resumed));
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn shutdown_ends_open_event_streams() {
+    let d = Daemon::start().await;
+    let (mut stream, _) = Sse::open(&d, "?after=latest", None).await;
+    assert_eq!(stream.next().await.event.as_deref(), Some("cursor"));
+
+    // The stream stays open; stopping must not wait on it.
+    tokio::time::timeout(Duration::from_secs(5), d.stop())
+        .await
+        .expect("shutdown hung on an open event stream");
+
+    // And the client sees its stream end.
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match stream.res.chunk().await {
+                Ok(Some(_)) => continue,
+                _ => return,
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the stream did not end");
+}
+
+// ── Chat sessions (scripted ACP agent) ─────────────────────────────────────
+
+/// A repository at `parent/name`, added as a project; returns its id.
+async fn project(d: &Daemon, parent: &Path, name: &str) -> String {
+    let dir = repo(parent, name, false);
+    let (status, body) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["project"]["id"].as_str().unwrap().to_string()
+}
+
+async fn spawn_chat(d: &Daemon, project: &str, prompt: &str) -> String {
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project, "prompt": prompt })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["session"]["id"].as_str().unwrap().to_string()
+}
+
+async fn conversation(d: &Daemon, sid: &str) -> Value {
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            &format!("/sessions/{sid}/conversation"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+async fn session(d: &Daemon, sid: &str) -> Value {
+    let (status, body) = d
+        .json(reqwest::Method::GET, &format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["session"].clone()
+}
+
+/// Polls the conversation until `done` holds (10 s at most).
+async fn wait_for(d: &Daemon, sid: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let conv = conversation(d, sid).await;
+        if done(&conv) {
+            return conv;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}: {conv:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+fn turn_states(conv: &Value) -> Vec<String> {
+    conv["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn texts(conv: &Value, role: &str) -> Vec<String> {
+    conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == role)
+        .map(|m| m["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn activities<'a>(conv: &'a Value, kind: &str) -> Vec<&'a Value> {
+    conv["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["activityKind"] == kind)
+        .collect()
+}
+
+fn all_done(conv: &Value, n: usize) -> bool {
+    let states = turn_states(conv);
+    states.len() == n && states.iter().all(|s| s != "queued" && s != "running")
+}
+
+#[tokio::test]
+async fn chat_round_trip() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "chatty").await;
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello there" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["promptBytes"], 11);
+    assert_eq!(body["systemPromptBytes"], 0);
+    let s = &body["session"];
+    let sid = s["id"].as_str().unwrap().to_string();
+    assert_eq!(sid, "chatty-1", "<session prefix>-<number>");
+    assert_eq!(s["projectId"], project_id);
+    assert_eq!(s["mode"], "chat");
+    assert_eq!(s["kind"], "worker");
+    assert_eq!(s["harness"], "claude-code");
+    assert_eq!(s["isTerminated"], false);
+    for key in [
+        "needsResume",
+        "autoReviewEnabled",
+        "outputType",
+        "createdAt",
+        "updatedAt",
+        "isPinned",
+        "prs",
+        "statusReadiness",
+        "kanbanColumn",
+        "displayStatus",
+        "lastEventAt",
+    ] {
+        assert!(s.get(key).is_some(), "session view is missing {key}");
+    }
+
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["completed"]);
+    assert_eq!(texts(&conv, "user"), ["hello there"]);
+    assert_eq!(texts(&conv, "assistant"), ["You said: hello there."]);
+    assert!(
+        conv["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["streaming"] == false && m["kind"] == "message")
+    );
+    let thinking = activities(&conv, "reasoning");
+    assert_eq!(thinking.len(), 1);
+    assert_eq!(thinking[0]["status"], "completed");
+    assert_eq!(thinking[0]["detail"]["text"], "Thinking about it");
+    let read = activities(&conv, "mcp_tool");
+    assert_eq!(read.len(), 1, "a read tool is an mcp_tool, as in Go");
+    assert_eq!(read[0]["summary"], "Read README.md");
+    assert_eq!(read[0]["status"], "completed");
+    assert!(read[0]["providerItemId"].is_string());
+    assert_eq!(conv["controller"], "ready");
+    assert_eq!(conv["conversationId"], sid);
+    let max_seq = conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(conv["activities"].as_array().unwrap())
+        .chain(conv["turns"].as_array().unwrap())
+        .map(|x| {
+            x.get("sequence")
+                .or(x.get("anchorSequence"))
+                .unwrap()
+                .as_i64()
+                .unwrap()
+        })
+        .max()
+        .unwrap();
+    assert_eq!(conv["latestSequence"], max_seq);
+
+    let s = session(&d, &sid).await;
+    assert_eq!(
+        s["displayName"], "Fake: hello there",
+        "the agent's title names the chat"
+    );
+    assert_eq!(s["status"], "idle");
+    assert_eq!(s["displayStatus"], "Idle");
+    assert_eq!(s["activity"]["state"], "idle");
+    assert_eq!(s["provisionState"], "ready");
+
+    // Follow-ups queue in order; a repeated clientMessageId is not sent twice.
+    let send = |text: &str, cid: &str| {
+        d.json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": text, "clientMessageId": cid })),
+        )
+    };
+    let (status, first) = send("second", "c-1").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    assert_eq!(first["duplicate"], false);
+    assert_eq!(first["state"], "queued");
+    let (_, again) = send("second", "c-1").await;
+    assert_eq!(again["duplicate"], true);
+    assert_eq!(again["turnId"], first["turnId"]);
+    let (status, _) = send("third", "c-2").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "three turns", |c| all_done(c, 3)).await;
+    assert_eq!(turn_states(&conv), ["completed", "completed", "completed"]);
+    assert_eq!(texts(&conv, "user"), ["hello there", "second", "third"]);
+    assert_eq!(texts(&conv, "assistant")[2], "You said: third.");
+
+    // A second chat in the project gets the next number; the list is newest first.
+    let other = spawn_chat(&d, &project_id, "again").await;
+    assert_eq!(other, "chatty-2");
+    let (_, list) = d
+        .json(
+            reqwest::Method::GET,
+            &format!("/sessions?project={project_id}"),
+            None,
+        )
+        .await;
+    let ids: Vec<_> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["chatty-2", "chatty-1"]);
+
+    // The change stream announces chats the Go way.
+    let (mut stream, _) = Sse::open(&d, "?after=0", None).await;
+    let mut seen = Vec::new();
+    while seen.len() < 4 {
+        let frame = stream.next().await;
+        let data: Value = serde_json::from_str(&frame.data).unwrap();
+        if data["sessionId"] == sid {
+            seen.push(data);
+        }
+    }
+    assert_eq!(seen[0]["type"], "session_created");
+    assert_eq!(seen[0]["projectId"], project_id);
+    let update = seen
+        .iter()
+        .find(|e| e["type"] == "session_updated")
+        .unwrap();
+    assert_eq!(update["payload"]["conversationId"], sid);
+    assert!(update["payload"]["activity"].is_string());
+    assert_eq!(update["payload"]["isTerminated"], false);
+    drop(stream);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_reports_the_files_its_edits_changed() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "editor").await;
+    let sid = spawn_chat(&d, &project_id, "make 3 edits").await;
+
+    let conv = wait_for(&d, &sid, "the editing turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["completed"]);
+    let files = conv["turns"][0]["diff"]["files"]
+        .as_array()
+        .expect("a turn diff")
+        .clone();
+    let summary: Vec<(String, &str, u64, u64)> = files
+        .iter()
+        .map(|f| {
+            let path = f["path"].as_str().unwrap().replace('\\', "/");
+            let name = path.rsplit('/').next().unwrap().to_string();
+            (
+                name,
+                f["status"].as_str().unwrap(),
+                f["additions"].as_u64().unwrap(),
+                f["deletions"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("module_1.rs".to_string(), "added", 1, 0),
+            ("module_2.rs".to_string(), "modified", 2, 1),
+            ("module_3.rs".to_string(), "modified", 3, 1),
+        ]
+    );
+    let edits = activities(&conv, "file_change");
+    assert_eq!(edits.len(), 3);
+    assert_eq!(
+        edits[1]["detail"]["diff"][0]["additions"], 2,
+        "each edit keeps its own counts"
+    );
+    assert!(
+        edits[1]["detail"].get("edits").is_none(),
+        "the snapshot leaves the edit text out"
+    );
+
+    // One file's edits, with their text, by its path relative to the worktree.
+    let turn_id = conv["turns"][0]["id"].as_str().unwrap().to_string();
+    let (status, diff) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/file-diff?path=src/module_2.rs&turnId={turn_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let file_edits = diff["edits"].as_array().expect("edits");
+    assert_eq!(file_edits.len(), 1, "{diff}");
+    assert_eq!(file_edits[0]["status"], "modified");
+    assert_eq!(file_edits[0]["oldText"], "// old\nfn keep() {}\n");
+    assert_eq!(
+        file_edits[0]["newText"],
+        "fn keep() {}\npub fn f0() {}\npub fn f1() {}\n"
+    );
+    assert_eq!(file_edits[0]["activityId"], edits[1]["id"]);
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/file-diff?path="),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = d
+        .json(
+            reqwest::Method::GET,
+            "/sessions/nope/conversation/file-diff?path=a.rs",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A turn without an edit reports no diff.
+    assert_eq!(send(&d, &sid, "hello").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the second turn", |c| all_done(c, 2)).await;
+    assert!(
+        conv["turns"][1].get("diff").is_none(),
+        "{}",
+        conv["turns"][1]
+    );
+    assert_eq!(
+        conv["turns"][0]["diff"]["files"].as_array().map(Vec::len),
+        Some(3)
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn approvals_interrupt_errors_and_ending_a_chat() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "careful").await;
+    let sid = spawn_chat(&d, &project_id, "ask permission first").await;
+    let path = |rest: &str| format!("/sessions/{sid}/conversation{rest}");
+
+    let conv = wait_for(&d, &sid, "an approval", |c| {
+        activities(c, "approval")
+            .iter()
+            .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")[0].clone();
+    assert_eq!(approval["summary"], "Edit README.md");
+    assert_eq!(
+        approval["detail"]["options"][0],
+        json!({ "id": "allow", "name": "Allow", "kind": "allow_once" })
+    );
+    let request_id = approval["requestId"].as_str().unwrap().to_string();
+    let s = session(&d, &sid).await;
+    assert_eq!(s["status"], "needs_input");
+    assert_eq!(s["displayStatus"], "Needs input");
+    assert_eq!(conv["controller"], "busy");
+
+    let resolve = |rid: &str, body: Value| {
+        d.json(
+            reqwest::Method::POST,
+            path(&format!("/approvals/{rid}/resolve")),
+            Some(body),
+        )
+    };
+    let (status, body) = resolve(&request_id, json!({})).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_DECISION_REQUIRED"))
+    );
+    let (status, body) = resolve(&request_id, json!({ "decisionId": "nope" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_DECISION_NOT_OFFERED"))
+    );
+    let (status, body) = resolve("req-unknown", json!({ "decisionId": "allow" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_REQUEST_NOT_PENDING"))
+    );
+    let (status, _) = resolve(&request_id, json!({ "decisionId": "allow" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let conv = wait_for(&d, &sid, "the approved turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["completed"]);
+    let approval = activities(&conv, "approval")[0];
+    assert_eq!(approval["status"], "resolved");
+    assert_eq!(approval["detail"]["decision"], "allow");
+    let edit = activities(&conv, "file_change");
+    assert_eq!(edit.len(), 1, "an edit tool is a file_change");
+    assert_eq!(edit[0]["status"], "completed");
+    assert_eq!(texts(&conv, "assistant"), ["Edited README.md."]);
+
+    // Interrupt a streaming turn.
+    let send = |text: &str| {
+        d.json(
+            reqwest::Method::POST,
+            path("/messages"),
+            Some(json!({ "text": text })),
+        )
+    };
+    send("go slow").await;
+    wait_for(&d, &sid, "streaming", |c| {
+        texts(c, "assistant").iter().any(|t| t.contains("tick"))
+    })
+    .await;
+    let (status, _) = d
+        .json(reqwest::Method::POST, &path("/interrupt"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let conv = wait_for(&d, &sid, "the interrupted turn", |c| all_done(c, 2)).await;
+    assert_eq!(turn_states(&conv)[1], "interrupted");
+    assert!(
+        conv["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["streaming"] == false)
+    );
+    let (status, body) = d
+        .json(reqwest::Method::POST, &path("/interrupt"), None)
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_NO_ACTIVE_TURN"))
+    );
+
+    // An agent error fails the turn and is reported on the session.
+    send("please fail").await;
+    let conv = wait_for(&d, &sid, "the failed turn", |c| all_done(c, 3)).await;
+    let failed = &conv["turns"][2];
+    assert_eq!(failed["state"], "failed");
+    assert!(
+        failed["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("failed on purpose"),
+        "{failed}"
+    );
+    assert!(
+        session(&d, &sid).await["lastTurnError"]
+            .as_str()
+            .unwrap()
+            .contains("failed on purpose")
+    );
+
+    let (status, body) = send("   ").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_MESSAGE_EMPTY"))
+    );
+
+    // Ending the chat.
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "ok": true, "sessionId": sid }));
+    let s = session(&d, &sid).await;
+    assert_eq!(s["isTerminated"], true);
+    assert_eq!(s["status"], "terminated");
+    assert_eq!(s["kanbanColumn"], "archive");
+    let (status, body) = send("hello?").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SESSION_TERMINATED"))
+    );
+    assert_eq!(conversation(&d, &sid).await["controller"], "stopped");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn crashes_start_failures_and_bad_requests() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "fragile").await;
+
+    // The agent dies mid-turn.
+    let sid = spawn_chat(&d, &project_id, "now exit").await;
+    let conv = wait_for(&d, &sid, "the crashed turn", |c| all_done(c, 1)).await;
+    assert_eq!(conv["turns"][0]["state"], "failed");
+    assert_eq!(conv["turns"][0]["failureCode"], "AGENT_EXITED");
+    assert_eq!(session(&d, &sid).await["status"], "exited");
+    assert_eq!(conversation(&d, &sid).await["controller"], "hibernated");
+    // Interrupting or answering needs a running agent...
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/interrupt"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_DRIVER_UNAVAILABLE"))
+    );
+    // ...but a message starts it again and resumes the conversation.
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": "still there?" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the resumed turn", |c| all_done(c, 2)).await;
+    assert_eq!(turn_states(&conv), ["failed", "completed"]);
+    assert_eq!(
+        texts(&conv, "assistant").last().unwrap(),
+        "(resumed) You said: still there?."
+    );
+    assert!(
+        activities(&conv, "system").is_empty(),
+        "resumed, not started over"
+    );
+    assert_eq!(session(&d, &sid).await["status"], "idle");
+
+    // Spawn validation.
+    let spawn = |body: Value| d.json(reqwest::Method::POST, "/sessions", Some(body));
+    let (status, body) = spawn(json!({})).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("PROJECT_ID_REQUIRED"))
+    );
+    let (status, body) = spawn(json!({ "projectId": "nope" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("PROJECT_NOT_FOUND"))
+    );
+    let (status, body) = spawn(json!({ "projectId": project_id, "harness": "codex" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("UNKNOWN_HARNESS"))
+    );
+    let (status, body) = spawn(json!({ "projectId": project_id, "mode": "tui" })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("MODE_NOT_SUPPORTED"))
+    );
+    let (status, body) = d.json(reqwest::Method::GET, "/sessions/nope", None).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("SESSION_NOT_FOUND"))
+    );
+
+    // A named chat keeps its name over the agent's suggestion.
+    let (_, body) =
+        spawn(json!({ "projectId": project_id, "prompt": "name me", "displayName": "My chat" }))
+            .await;
+    let named = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(&d, &named, "the named chat", |c| all_done(c, 1)).await;
+    assert_eq!(session(&d, &named).await["displayName"], "My chat");
+
+    // Removing the project ends its chats.
+    let idle = spawn_chat(&d, &project_id, "hi").await;
+    wait_for(&d, &idle, "the idle chat", |c| all_done(c, 1)).await;
+    let (status, _) = d
+        .json(
+            reqwest::Method::DELETE,
+            &format!("/projects/{project_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session(&d, &idle).await["isTerminated"], true);
+    d.stop().await;
+
+    // An agent that cannot start: the chat says why, and its first turn fails.
+    let home = tempfile::tempdir().unwrap();
+    let broken = AgentSettings {
+        acp_command: Some(work.path().join("no-such-agent")),
+        ..Default::default()
+    };
+    let d = Daemon::start_in(home.path().join("orcd"), broken).await;
+    let project_id = project(&d, work.path(), "unlucky").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    let conv = wait_for(&d, &sid, "the failed start", |c| all_done(c, 1)).await;
+    assert_eq!(conv["turns"][0]["failureCode"], "AGENT_START_FAILED");
+    let s = session(&d, &sid).await;
+    assert_eq!(s["provisionState"], "failed");
+    assert!(
+        s["provisionError"]
+            .as_str()
+            .unwrap()
+            .contains("Could not start"),
+        "{s}"
+    );
+    d.stop().await;
+}
+
+/// A chat that was streaming when the daemon stopped, seen by a new daemon on
+/// the same home. `prepare` runs between the two (to change what the fake
+/// agent will find in the chat's worktree).
+async fn restarted_chat(
+    name: &str,
+    prepare: impl FnOnce(&Path),
+) -> (Daemon, String, String, tempfile::TempDir, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let project_id = project(&d, work.path(), name).await;
+    let sid = spawn_chat(&d, &project_id, "stay slow").await;
+    wait_for(&d, &sid, "streaming", |c| {
+        texts(c, "assistant").iter().any(|t| t.contains("tick"))
+    })
+    .await;
+    let workspace = session(&d, &sid).await["workspacePath"]
+        .as_str()
+        .expect("the chat's worktree")
+        .to_string();
+    d.stop().await;
+    prepare(Path::new(&workspace));
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    (d, project_id, sid, home, work)
+}
+
+async fn send(d: &Daemon, sid: &str, text: &str) -> StatusCode {
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(json!({ "text": text })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    status
+}
+
+#[tokio::test]
+async fn a_restart_hibernates_chats_and_a_message_resumes_them() {
+    let (d, project_id, sid, _home, _work) = restarted_chat("restarty", |_| {}).await;
+
+    let conv = conversation(&d, &sid).await;
+    assert_eq!(turn_states(&conv), ["interrupted"]);
+    assert_eq!(conv["turns"][0]["failureCode"], "DAEMON_RESTARTED");
+    assert_eq!(conv["controller"], "hibernated");
+    let s = session(&d, &sid).await;
+    assert_eq!(s["status"], "idle");
+    assert!(s["hibernatedAt"].is_string(), "{s}");
+
+    // Two messages at once: one agent starts, resumes, and runs both in order.
+    let (a, b) = tokio::join!(send(&d, &sid, "are you back?"), send(&d, &sid, "and again"));
+    assert_eq!((a, b), (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
+    let conv = wait_for(&d, &sid, "both resumed turns", |c| all_done(c, 3)).await;
+    assert_eq!(
+        turn_states(&conv),
+        ["interrupted", "completed", "completed"]
+    );
+    let replies = texts(&conv, "assistant");
+    let mut resumed: Vec<&String> = replies
+        .iter()
+        .filter(|t| t.starts_with("(resumed)"))
+        .collect();
+    resumed.sort();
+    assert_eq!(
+        resumed,
+        [
+            "(resumed) You said: and again.",
+            "(resumed) You said: are you back?."
+        ]
+    );
+    assert!(
+        activities(&conv, "system").is_empty(),
+        "the agent had the conversation"
+    );
+    assert_eq!(conv["controller"], "ready");
+    let s = session(&d, &sid).await;
+    assert!(
+        s.get("hibernatedAt").is_none(),
+        "resuming clears the mark: {s}"
+    );
+
+    // A new chat works as usual.
+    let fresh = spawn_chat(&d, &project_id, "hello").await;
+    assert_eq!(fresh, "restarty-2");
+    let conv = wait_for(&d, &fresh, "the new chat", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["You said: hello."]);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_works_on_its_own_branch() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let dir = repo(work.path(), "branched", false);
+    let (status, body) = d.add(json!({ "path": p(&dir) })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let project_id = body["project"]["id"].as_str().unwrap().to_string();
+    let project_branch = git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let project_head = git_out(&dir, &["rev-parse", "HEAD"]);
+
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first chat", |c| all_done(c, 1)).await;
+    let s = session(&d, &sid).await;
+    let branch = format!("orchestrator/{sid}");
+    assert_eq!(s["branch"], branch);
+    assert_eq!(s["diffBaseSha"], project_head);
+    assert_eq!(s["diffBaseRef"], format!("refs/heads/{project_branch}"));
+    assert_eq!(s["workspace"]["kind"], "worktree");
+    assert_eq!(s["workspace"]["state"], "ready");
+    assert_eq!(s["workspace"]["path"], s["workspacePath"]);
+    assert_eq!(s["workspace"]["base"]["ref"], s["diffBaseRef"]);
+    assert_eq!(s["workspace"]["base"]["sha"], project_head);
+    assert!(s["workspace"].get("note").is_none(), "{s}");
+    let wt = PathBuf::from(s["workspacePath"].as_str().unwrap());
+    assert!(
+        wt.ends_with(Path::new(&project_id).join(&sid)),
+        "{}",
+        wt.display()
+    );
+    assert_eq!(git_out(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+    assert_eq!(
+        git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        project_branch,
+        "the project folder stays on its own branch"
+    );
+
+    // Uncommitted work is kept: ending the chat does not delete the folder.
+    std::fs::write(wt.join("draft.txt"), "unsaved").unwrap();
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(wt.join("draft.txt").is_file(), "the draft survives");
+    assert!(branch_exists(&dir, &branch));
+    let ended = session(&d, &sid).await;
+    assert_eq!(ended["workspace"]["state"], "kept");
+    assert_eq!(ended["workspace"]["note"], "uncommitted changes");
+
+    // A commit belongs to the user: the folder goes, the branch stays.
+    let committed = spawn_chat(&d, &project_id, "hello again").await;
+    wait_for(&d, &committed, "the committing chat", |c| all_done(c, 1)).await;
+    let committed_session = session(&d, &committed).await;
+    let committed_branch = committed_session["branch"].as_str().unwrap().to_string();
+    let committed_wt = PathBuf::from(committed_session["workspacePath"].as_str().unwrap());
+    std::fs::write(committed_wt.join("work.txt"), "saved").unwrap();
+    git(&committed_wt, &["add", "work.txt"]);
+    git(&committed_wt, &["commit", "-q", "-m", "work"]);
+    let (status, _) = d
+        .json(
+            reqwest::Method::DELETE,
+            format!("/sessions/{committed}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!committed_wt.exists(), "a clean worktree is removed");
+    assert!(
+        branch_exists(&dir, &committed_branch),
+        "commits stay on {committed_branch}"
+    );
+    assert_eq!(
+        session(&d, &committed).await["workspace"]["state"],
+        "removed"
+    );
+    assert_eq!(
+        session(&d, &committed).await["workspace"]["note"],
+        "The branch was kept"
+    );
+
+    // Nothing of the user's is left: the folder and the unused branch go.
+    let clean = spawn_chat(&d, &project_id, "and once more").await;
+    wait_for(&d, &clean, "the clean chat", |c| all_done(c, 1)).await;
+    let clean_session = session(&d, &clean).await;
+    let clean_branch = clean_session["branch"].as_str().unwrap().to_string();
+    let clean_wt = PathBuf::from(clean_session["workspacePath"].as_str().unwrap());
+    assert!(
+        !clean_wt.join(".fake-acp-sessions").exists(),
+        "the fake agent's bookkeeping stays out of the worktree"
+    );
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{clean}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!clean_wt.exists());
+    assert!(!branch_exists(&dir, &clean_branch));
+    let ended = session(&d, &clean).await;
+    assert_eq!(ended["workspace"]["state"], "removed");
+    assert!(ended["workspace"].get("note").is_none(), "{ended}");
+    assert_eq!(
+        git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        project_branch
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn resuming_through_session_load_drops_the_replay() {
+    // This agent advertises session/load but not session/resume.
+    let (d, _project, sid, _home, _work) = restarted_chat("loady", |repo| {
+        let dir = fake_bookkeeping(repo);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("no-resume"), "").unwrap();
+    })
+    .await;
+    send(&d, &sid, "remember me?").await;
+    let conv = wait_for(&d, &sid, "the loaded turn", |c| all_done(c, 2)).await;
+    let replies = texts(&conv, "assistant");
+    assert_eq!(replies.last().unwrap(), "(resumed) You said: remember me?.");
+    assert!(
+        !replies.iter().any(|t| t.contains("REPLAYED")),
+        "replayed history must not be recorded again: {replies:?}"
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_forgotten_conversation_starts_over_and_says_so() {
+    // The agent no longer knows the conversation (resume answers -32002).
+    let (d, _project, sid, _home, _work) = restarted_chat("forgetful", |repo| {
+        std::fs::remove_file(fake_bookkeeping(repo).join("sessions")).unwrap()
+    })
+    .await;
+    send(&d, &sid, "who are you?").await;
+    let conv = wait_for(&d, &sid, "the fresh turn", |c| all_done(c, 2)).await;
+    let note = activities(&conv, "system");
+    assert_eq!(note.len(), 1, "{conv:#}");
+    assert!(
+        note[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("no longer had this conversation")
+    );
+    assert_eq!(
+        texts(&conv, "assistant").last().unwrap(),
+        "You said: who are you?."
+    );
+    // The note sits before the new turn's reply.
+    let reply = conv["messages"].as_array().unwrap().last().unwrap();
+    assert!(note[0]["sequence"].as_i64() < reply["sequence"].as_i64());
+    d.stop().await;
+}
+
+// ── Agent process trees ─────────────────────────────────────────────────────
+
+/// Whether a process with this id exists.
+fn alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .expect("tasklist runs");
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .any(|word| word == pid.to_string())
+    } else {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+async fn wait_until_dead(pid: u32, within: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < deadline {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    !alive(pid)
+}
+
+/// The pid in the fake agent's "child <pid>" reply.
+fn child_pid(conv: &Value) -> u32 {
+    let reply = texts(conv, "assistant").pop().expect("a reply");
+    reply
+        .strip_prefix("child ")
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("no child pid in {reply:?}"))
+}
+
+#[tokio::test]
+async fn ending_a_chat_ends_everything_its_agent_started() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "parent").await;
+    let sid = spawn_chat(&d, &project_id, "start a child").await;
+    let conv = wait_for(&d, &sid, "the child", |c| all_done(c, 1)).await;
+    let pid = child_pid(&conv);
+    assert!(alive(pid), "the agent's child {pid} should be running");
+
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        wait_until_dead(pid, Duration::from_secs(10)).await,
+        "the agent's child {pid} outlived the chat"
+    );
+    d.stop().await;
+}
+
+/// The real `orcd` binary, killed without a chance to clean up (as a crash
+/// would): on Windows the agent's job object must take the whole tree down.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_killed_daemon_takes_its_agents_with_it() {
+    use tokio::io::AsyncBufReadExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+        .args(["serve", "--port", "0"])
+        .env("ORC_HOME", home.path().join("orcd"))
+        .env("ORC_TOKEN", TOKEN)
+        .env(
+            "ORC_CLAUDE_ACP_COMMAND",
+            env!("CARGO_BIN_EXE_fake-acp-agent"),
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("orcd starts");
+    let mut stdout = tokio::io::BufReader::new(daemon.stdout.take().unwrap()).lines();
+    let ready: Value =
+        serde_json::from_str(&stdout.next_line().await.unwrap().expect("ready line")).unwrap();
+    let base = format!("http://127.0.0.1:{}/api/v1", ready["port"]);
+    let client = reqwest::Client::new();
+    let post = |path: &str, body: Value| {
+        client
+            .post(format!("{base}{path}"))
+            .bearer_auth(TOKEN)
+            .json(&body)
+            .send()
+    };
+
+    let dir = repo(work.path(), "crashy", false);
+    let project: Value = post("/projects", json!({ "path": p(&dir) }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project_id = project["project"]["id"].as_str().unwrap().to_string();
+    let session: Value = post(
+        "/sessions",
+        json!({ "projectId": project_id, "prompt": "start a child" }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let sid = session["session"]["id"].as_str().unwrap().to_string();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let conv = loop {
+        let conv: Value = client
+            .get(format!("{base}/sessions/{sid}/conversation"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if all_done(&conv, 1) {
+            break conv;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no reply: {conv:#}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let pid = child_pid(&conv);
+    assert!(alive(pid));
+
+    daemon.kill().await.unwrap(); // TerminateProcess: no shutdown, no cleanup code
+    assert!(
+        wait_until_dead(pid, Duration::from_secs(10)).await,
+        "the agent's child {pid} outlived a killed daemon"
+    );
+}
+
+async fn patch_settings(d: &Daemon, sid: &str, body: Value) -> (StatusCode, Value) {
+    d.json(
+        reqwest::Method::PATCH,
+        format!("/sessions/{sid}/conversation/settings"),
+        Some(body),
+    )
+    .await
+}
+
+fn model_ids(models: &Value) -> Vec<String> {
+    models["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn chat_settings_and_context_usage() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let project_id = project(&d, work.path(), "settings").await;
+
+    // Before any chat: no models known yet, Claude Code's usual permission modes.
+    let (status, agent) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/models", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{agent}");
+    assert_eq!(agent["agentId"], "claude-code");
+    assert_eq!(agent["models"], json!([]));
+    assert_eq!(agent["permissionModes"].as_array().unwrap().len(), 4);
+    let (status, body) = d
+        .json(reqwest::Method::GET, "/agents/codex/models", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "UNKNOWN_HARNESS");
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hi", "permissionMode": "sometimes" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "INVALID_APPROVAL_MODE");
+
+    // A chat that starts with a model and permission mode: the agent gets both.
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({
+                "projectId": project_id, "prompt": "hello",
+                "model": "haiku", "permissionMode": "accept-edits"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| {
+        all_done(c, 1) && c["usage"].is_object()
+    })
+    .await;
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "accept-edits" })
+    );
+    assert_eq!(conv["usage"]["contextUsed"], 12_000);
+    assert_eq!(conv["usage"]["contextWindow"], 200_000);
+
+    let (status, models) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/models"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(model_ids(&models), ["default", "opus", "haiku"]);
+    assert_eq!(models["models"][0]["default"], true);
+    assert_eq!(models["selected"]["model"], "haiku");
+    let names: Vec<&str> = models["permissionModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["Manual", "Accept Edits", "Plan Mode", "Bypass Permissions"]
+    );
+    // A new chat now sees the models this agent offered.
+    let (_, agent) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/models", None)
+        .await;
+    assert_eq!(model_ids(&agent), ["default", "opus", "haiku"]);
+
+    // Changing settings on the running agent.
+    let (status, selected) = patch_settings(&d, &sid, json!({ "planMode": true })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(
+        selected,
+        json!({ "model": "haiku", "approvalMode": "default", "planMode": true })
+    );
+    let (status, body) = patch_settings(&d, &sid, json!({ "model": "gpt" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "MODEL_NOT_OFFERED");
+    let (status, body) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "PERMISSION_MODE_NOT_OFFERED");
+
+    // The agent leaving plan mode on its own is recorded.
+    send(&d, &sid, "exitplan").await;
+    let conv = wait_for(&d, &sid, "plan mode to end", |c| {
+        all_done(c, 2) && c["settings"].get("planMode").is_none()
+    })
+    .await;
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "default" })
+    );
+    send(&d, &sid, "hello again").await;
+    let conv = wait_for(&d, &sid, "more usage", |c| {
+        all_done(c, 3) && c["usage"]["contextUsed"] == 24_000
+    })
+    .await;
+    assert_eq!(conv["usage"]["contextWindow"], 200_000);
+
+    // After a restart the agent is stopped: a change is stored, and the
+    // resumed agent (a new process, back at its defaults) gets the chat's
+    // model and mode again.
+    d.stop().await;
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let conv = conversation(&d, &sid).await;
+    assert_eq!(conv["controller"], "hibernated");
+    assert_eq!(
+        conv["usage"]["contextUsed"], 24_000,
+        "kept across the restart"
+    );
+    let (status, selected) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(
+        selected,
+        json!({ "model": "haiku", "approvalMode": "bypass-permissions" })
+    );
+    send(&d, &sid, "are you back?").await;
+    let conv = wait_for(&d, &sid, "the resumed turn", |c| {
+        all_done(c, 4) && c["usage"]["contextUsed"] == 12_000
+    })
+    .await;
+    assert_eq!(
+        texts(&conv, "assistant").last().map(String::as_str),
+        Some("(resumed) You said: are you back?.")
+    );
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "bypass-permissions" }),
+        "re-applied to the new agent, not reset to its defaults"
+    );
+
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = patch_settings(&d, &sid, json!({ "model": "opus" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "SESSION_TERMINATED");
+    d.stop().await;
+}
+
+/// Claude Code chats on the scripted agent, and OpenCode chats on the same
+/// binary playing `opencode acp`.
+fn fake_agents() -> AgentSettings {
+    let fake: PathBuf = env!("CARGO_BIN_EXE_fake-acp-agent").into();
+    AgentSettings {
+        opencode_executable: Some(fake.clone()),
+        cursor_executable: Some(fake.clone()),
+        grok_executable: Some(fake),
+        ..fake_agent()
+    }
+}
+
+/// Starts a `harness` chat with `extra` settings and waits for its first turn.
+async fn spawn_harness_chat(d: &Daemon, project: &str, harness: &str, extra: Value) -> String {
+    let mut body = json!({ "projectId": project, "prompt": "hello", "harness": harness });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let (status, body) = d.json(reqwest::Method::POST, "/sessions", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    sid
+}
+
+/// Asks the fake agent how it was launched; `n` is the turn count after.
+async fn launched_with(d: &Daemon, sid: &str, n: usize) -> String {
+    assert_eq!(send(d, sid, "flags").await, StatusCode::ACCEPTED);
+    let conv = wait_for(d, sid, "the flags turn", |c| all_done(c, n)).await;
+    texts(&conv, "assistant")
+        .last()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Cursor: our modes over its `agent`/`plan` modes. Accept-edits is the
+/// daemon allowing edits; auto and bypass are launch flags, so changing to
+/// or from them restarts the agent, which reloads the conversation. A
+/// restart waits for the running turn.
+#[tokio::test]
+async fn cursor_chats_restart_for_launch_modes() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "cursor").await;
+    let sid = spawn_harness_chat(
+        &d,
+        &project_id,
+        "cursor",
+        json!({ "permissionMode": "accept-edits" }),
+    )
+    .await;
+    let conv = conversation(&d, &sid).await;
+    assert_eq!(conv["harness"], "cursor");
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "default[]", "approvalMode": "accept-edits" })
+    );
+    let models = models_of(&d, &sid).await;
+    assert_eq!(models["permissionModes"].as_array().unwrap().len(), 5);
+
+    // Accept edits: the daemon allows the edit.
+    send(&d, &sid, "permission").await;
+    let conv = wait_for(&d, &sid, "the allowed edit", |c| all_done(c, 2)).await;
+    assert!(activities(&conv, "approval").is_empty(), "{conv}");
+    assert_eq!(launched_with(&d, &sid, 3).await, "flags: acp auto: false");
+
+    // Bypass: restarted with --force, in the same conversation.
+    let (status, selected) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["approvalMode"], "bypass-permissions");
+    assert_eq!(
+        launched_with(&d, &sid, 4).await,
+        "flags: --force acp auto: false"
+    );
+    let conv = conversation(&d, &sid).await;
+    assert!(
+        activities(&conv, "system").is_empty(),
+        "the conversation was reloaded, not lost: {conv}"
+    );
+    assert!(
+        !texts(&conv, "assistant")
+            .iter()
+            .any(|t| t.contains("REPLAYED"))
+    );
+
+    // Plan mode is Cursor's plan, launched plainly again.
+    let (_, selected) = patch_settings(&d, &sid, json!({ "planMode": true })).await;
+    assert_eq!(
+        selected,
+        json!({ "model": "default[]", "approvalMode": "default", "planMode": true })
+    );
+    assert_eq!(launched_with(&d, &sid, 5).await, "flags: acp auto: false");
+    let models = models_of(&d, &sid).await;
+    assert_eq!(models["selected"]["planMode"], true);
+
+    // No restart while a turn runs.
+    send(&d, &sid, "slow").await;
+    wait_for(&d, &sid, "the slow turn", |c| {
+        texts(c, "assistant")
+            .last()
+            .is_some_and(|t| t.contains("tick"))
+    })
+    .await;
+    let (status, body) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "CHAT_BUSY");
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/interrupt"),
+            None,
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    wait_for(&d, &sid, "the interrupted turn", |c| all_done(c, 6)).await;
+    let (status, _) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        launched_with(&d, &sid, 7).await,
+        "flags: --auto-review acp auto: false"
+    );
+    d.stop().await;
+}
+
+/// Cursor keeps no session before its first prompt, and says "invalid
+/// params … not found" when asked for one. A chat restarted before its first
+/// message starts over quietly: there was nothing to lose.
+#[tokio::test]
+async fn a_cursor_chat_without_messages_restarts_cleanly() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "empty").await;
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "harness": "cursor" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(&d, &sid, "the agent to start", |c| {
+        c["settings"]["approvalMode"] == "default"
+    })
+    .await;
+
+    let (status, body) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        launched_with(&d, &sid, 1).await,
+        "flags: --force acp auto: false"
+    );
+    let conv = conversation(&d, &sid).await;
+    assert!(activities(&conv, "system").is_empty(), "{conv}");
+    d.stop().await;
+}
+
+/// Grok: no mode option, so every mode is the launch's: auto is
+/// `_meta.autoMode`, bypass `--always-approve`. A stopped chat keeps its
+/// mode and starts with it.
+#[tokio::test]
+async fn grok_chats_launch_by_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "grok").await;
+    let sid =
+        spawn_harness_chat(&d, &project_id, "grok", json!({ "permissionMode": "auto" })).await;
+    assert_eq!(
+        conversation(&d, &sid).await["settings"],
+        json!({ "model": "grok-4.7", "approvalMode": "auto" })
+    );
+    assert_eq!(
+        launched_with(&d, &sid, 2).await,
+        "flags: agent stdio auto: true"
+    );
+
+    let models = models_of(&d, &sid).await;
+    let modes: Vec<&str> = models["permissionModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["approvalMode"].as_str().unwrap())
+        .collect();
+    assert_eq!(modes, ["default", "auto", "bypass-permissions"]);
+    for change in [
+        json!({ "planMode": true }),
+        json!({ "approvalMode": "accept-edits" }),
+    ] {
+        let (status, body) = patch_settings(&d, &sid, change).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "PERMISSION_MODE_NOT_OFFERED");
+    }
+
+    let (status, _) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        launched_with(&d, &sid, 3).await,
+        "flags: agent --always-approve stdio auto: false"
+    );
+
+    // After a daemon restart the chat starts again with its stored mode.
+    d.stop().await;
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agents()).await;
+    let (status, _) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        launched_with(&d, &sid, 4).await,
+        "flags: agent stdio auto: true"
+    );
+    d.stop().await;
+}
+
+/// An OpenCode chat runs `opencode acp`: the harness is recorded, its
+/// approval modes are the agents the launch adds (shown under our names),
+/// the daemon answers edits in accept-edits, and its catalog is its own.
+#[tokio::test]
+async fn opencode_chats_run_opencode_acp() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "open").await;
+
+    let (status, agent) = d
+        .json(reqwest::Method::GET, "/agents/opencode/models", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{agent}");
+    assert_eq!(agent["agentId"], "opencode");
+    assert_eq!(agent["permissionModes"].as_array().unwrap().len(), 5);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({
+                "projectId": project_id, "prompt": "hello", "harness": "opencode",
+                "permissionMode": "accept-edits"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert_eq!(conv["harness"], "opencode");
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "anthropic/claude-sonnet", "approvalMode": "accept-edits" }),
+        "the chat's mode, not the agent's starting one"
+    );
+
+    let models = models_of(&d, &sid).await;
+    assert_eq!(
+        model_ids(&models),
+        ["anthropic/claude-sonnet", "openai/gpt-5"]
+    );
+    let names: Vec<&str> = models["permissionModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Manual",
+            "Accept Edits",
+            "Auto",
+            "Plan Mode",
+            "Bypass Permissions"
+        ]
+    );
+    // Each agent keeps its own catalog.
+    let (_, claude) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/models", None)
+        .await;
+    assert_eq!(claude["models"], json!([]));
+    let (_, opencode) = d
+        .json(reqwest::Method::GET, "/agents/opencode/models", None)
+        .await;
+    assert_eq!(
+        model_ids(&opencode),
+        ["anthropic/claude-sonnet", "openai/gpt-5"]
+    );
+
+    // Accept edits: the edit is allowed without asking.
+    send(&d, &sid, "permission").await;
+    let conv = wait_for(&d, &sid, "the allowed edit", |c| all_done(c, 2)).await;
+    assert!(activities(&conv, "approval").is_empty(), "{conv}");
+    assert_eq!(
+        texts(&conv, "assistant").last().map(String::as_str),
+        Some("Edited README.md.")
+    );
+
+    // Manual: the same edit waits for the user.
+    let (status, selected) = patch_settings(&d, &sid, json!({ "approvalMode": "default" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["approvalMode"], "default");
+    send(&d, &sid, "permission").await;
+    let conv = wait_for(&d, &sid, "an approval", |c| {
+        activities(c, "approval")
+            .iter()
+            .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")[0].clone();
+    let request_id = approval["requestId"].as_str().unwrap();
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/approvals/{request_id}/resolve"),
+            Some(json!({ "decisionId": "reject" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let conv = wait_for(&d, &sid, "the rejected edit", |c| all_done(c, 3)).await;
+    assert_eq!(
+        texts(&conv, "assistant").last().map(String::as_str),
+        Some("Skipped the edit.")
+    );
+
+    // Plan mode is OpenCode's own plan agent; bypass is ours.
+    let (_, selected) = patch_settings(&d, &sid, json!({ "planMode": true })).await;
+    assert_eq!(
+        selected,
+        json!({ "model": "anthropic/claude-sonnet", "approvalMode": "default", "planMode": true })
+    );
+    let (_, selected) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(selected["approvalMode"], "bypass-permissions");
+    let (status, body) = patch_settings(&d, &sid, json!({ "model": "opus" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "MODEL_NOT_OFFERED");
+    d.stop().await;
+}
+
+/// The sidebar's usage meters: Claude Code's own limits through its
+/// stream-json `get_usage`, with the fake agent playing the CLI. Readings are
+/// shared for a minute and `?refresh=true` still waits ten seconds.
+#[tokio::test]
+async fn the_device_account_reports_claude_codes_limits() {
+    let home = tempfile::tempdir().unwrap();
+    let claude_dir = tempfile::tempdir().unwrap();
+    let probes = || {
+        std::fs::read_to_string(claude_dir.path().join("probes"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let agents = AgentSettings {
+        claude_executable: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        claude_config_dir: Some(claude_dir.path().into()),
+        ..fake_agent()
+    };
+    let d = Daemon::start_in(home.path().join("orcd"), agents).await;
+
+    // Two callers at once share one probe.
+    let (a, b) = tokio::join!(
+        d.json(reqwest::Method::GET, "/agents/accounts", None),
+        d.json(reqwest::Method::GET, "/agents/accounts", None),
+    );
+    assert_eq!(a, b);
+    let (status, body) = a;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let account = &body["accounts"][0];
+    assert_eq!(account["id"], "device-claude");
+    assert_eq!(account["signedIn"], true);
+    assert_eq!(account["plan"], "pro");
+    let windows = account["limits"]["windows"].as_array().unwrap();
+    let got: Vec<_> = windows
+        .iter()
+        .map(|w| {
+            (
+                w["id"].as_str().unwrap(),
+                w["usedPercent"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(got, [("five_hour", 17.0), ("seven_day", 62.0)]);
+    assert!(windows[0]["resetsAt"].is_string());
+    assert_eq!(probes(), 1);
+
+    // Fresh: neither a plain read nor a refresh asks again yet.
+    d.json(reqwest::Method::GET, "/agents/accounts?refresh=true", None)
+        .await;
+    assert_eq!(probes(), 1);
+
+    // An expired login Claude Code will renew itself is left alone, and the
+    // account keeps its last reading. A fresh daemon has none to keep.
+    d.stop().await;
+    let expired = chrono::Utc::now().timestamp_millis() - 60_000;
+    std::fs::write(
+        claude_dir.path().join(".credentials.json"),
+        json!({ "claudeAiOauth": { "accessToken": "a", "refreshToken": "r", "expiresAt": expired } })
+            .to_string(),
+    )
+    .unwrap();
+    let agents = AgentSettings {
+        claude_executable: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        claude_config_dir: Some(claude_dir.path().into()),
+        ..fake_agent()
+    };
+    let d = Daemon::start_in(home.path().join("orcd"), agents.clone()).await;
+    let (_, body) = d.json(reqwest::Method::GET, "/agents/accounts", None).await;
+    let account = &body["accounts"][0];
+    assert_eq!(account["signedIn"], true);
+    assert_eq!(account["problemKind"], "unavailable");
+    assert!(account["limits"].is_null());
+    assert_eq!(probes(), 1, "no probe while the login waits for renewal");
+    d.stop().await;
+
+    // Signed out: no plan, no limits.
+    std::fs::remove_file(claude_dir.path().join(".credentials.json")).unwrap();
+    std::fs::write(claude_dir.path().join("signed-out"), "").unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), agents).await;
+    let (_, body) = d.json(reqwest::Method::GET, "/agents/accounts", None).await;
+    let account = &body["accounts"][0];
+    assert_eq!(account["signedIn"], false);
+    assert!(account["limits"].is_null());
+    assert_eq!(probes(), 2);
+    d.stop().await;
+}
+
+// ── The native Claude Code driver (`orcd claude-acp`) ──────────────────────
+
+/// Chats run our own driver (the default) over the scripted Claude Code: no
+/// tokens, no login.
+fn native_claude() -> AgentSettings {
+    AgentSettings {
+        orcd_executable: Some(env!("CARGO_BIN_EXE_orcd").into()),
+        claude_executable: Some(env!("CARGO_BIN_EXE_fake-claude").into()),
+        ..Default::default()
+    }
+}
+
+async fn resolve_first_pending(d: &Daemon, sid: &str, decision: &str) -> Value {
+    let conv = wait_for(d, sid, "an approval", |c| {
+        activities(c, "approval")
+            .iter()
+            .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")
+        .into_iter()
+        .find(|a| a["status"] == "pending")
+        .unwrap()
+        .clone();
+    let rid = approval["requestId"].as_str().unwrap();
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/approvals/{rid}/resolve"),
+            Some(json!({ "decisionId": decision })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    approval
+}
+
+#[tokio::test]
+async fn the_native_driver_chats_edits_asks_and_stops() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), native_claude()).await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "native").await;
+    let sid = spawn_chat(&d, &project_id, "hello there").await;
+
+    // Thinking, a read, streamed text, and the context it fills.
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["completed"]);
+    assert_eq!(texts(&conv, "user"), ["hello there"]);
+    assert_eq!(texts(&conv, "assistant"), ["You said: hello there"]);
+    let thinking = activities(&conv, "reasoning");
+    assert_eq!(thinking.len(), 1, "{conv:#}");
+    assert_eq!(
+        thinking[0]["detail"]["text"],
+        "Let me look at the README first."
+    );
+    let read = activities(&conv, "mcp_tool");
+    assert_eq!(read.len(), 1, "{conv:#}");
+    assert_eq!(read[0]["summary"], "Read README.md");
+    assert_eq!(read[0]["status"], "completed");
+    assert_eq!(conv["usage"]["contextUsed"], 22_050);
+    assert_eq!(conv["usage"]["contextWindow"], 1_000_000);
+
+    // An edit carries Claude Code's patch; TodoWrite is the turn's plan.
+    assert_eq!(send(&d, &sid, "make an edit").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the edit", |c| all_done(c, 2)).await;
+    assert_eq!(turn_states(&conv)[1], "completed");
+    let edits = activities(&conv, "file_change");
+    assert_eq!(edits.len(), 1, "{conv:#}");
+    assert_eq!(edits[0]["status"], "completed");
+    let files = conv["turns"][1]["diff"]["files"]
+        .as_array()
+        .expect("a diff");
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0]["path"].as_str().unwrap().ends_with("lib.rs"));
+    assert_eq!(
+        (
+            files[0]["additions"].as_u64(),
+            files[0]["deletions"].as_u64()
+        ),
+        (Some(1), Some(0))
+    );
+    let plan = activities(&conv, "plan");
+    assert_eq!(plan.len(), 1, "{conv:#}");
+    assert_eq!(texts(&conv, "assistant")[1], "Added a function.");
+
+    // Permission prompts: allowed, then denied.
+    assert_eq!(send(&d, &sid, "ask permission").await, StatusCode::ACCEPTED);
+    let approval = resolve_first_pending(&d, &sid, "allow").await;
+    assert_eq!(approval["summary"], "Write notes.txt");
+    let ids: Vec<&str> = approval["detail"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["reject", "allow", "allow_always"]);
+    let conv = wait_for(&d, &sid, "the allowed write", |c| all_done(c, 3)).await;
+    assert_eq!(texts(&conv, "assistant")[2], "Wrote notes.txt.");
+    assert_eq!(
+        send(&d, &sid, "ask permission again").await,
+        StatusCode::ACCEPTED
+    );
+    resolve_first_pending(&d, &sid, "reject").await;
+    let conv = wait_for(&d, &sid, "the denied write", |c| all_done(c, 4)).await;
+    assert_eq!(turn_states(&conv)[3], "completed");
+    assert_eq!(texts(&conv, "assistant")[3], "Permission denied.");
+
+    // Interrupting a streaming turn.
+    assert_eq!(send(&d, &sid, "go slow").await, StatusCode::ACCEPTED);
+    wait_for(&d, &sid, "streaming", |c| {
+        texts(c, "assistant").iter().any(|t| t.contains("tick"))
+    })
+    .await;
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/interrupt"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let conv = wait_for(&d, &sid, "the interrupted turn", |c| all_done(c, 5)).await;
+    assert_eq!(turn_states(&conv)[4], "interrupted");
+
+    // An API error fails the turn.
+    assert_eq!(send(&d, &sid, "please fail").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the failed turn", |c| all_done(c, 6)).await;
+    let failed = &conv["turns"][5];
+    assert_eq!(failed["state"], "failed");
+    assert!(
+        failed["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("failed on purpose"),
+        "{failed}"
+    );
+
+    // Claude Code crashing mid-turn fails that turn; the next message
+    // starts it again on the same conversation.
+    assert_eq!(send(&d, &sid, "exit now").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the crashed turn", |c| all_done(c, 7)).await;
+    assert_eq!(turn_states(&conv)[6], "failed");
+    assert_eq!(send(&d, &sid, "still there?").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the turn after the crash", |c| all_done(c, 8)).await;
+    assert_eq!(turn_states(&conv)[7], "completed");
+    assert_eq!(
+        texts(&conv, "assistant").last().unwrap(),
+        "(resumed) You said: still there?"
+    );
+
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn the_native_driver_resumes_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), native_claude()).await;
+    let project_id = project(&d, work.path(), "nativeresume").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    d.stop().await;
+
+    let d = Daemon::start_in(home.path().join("orcd"), native_claude()).await;
+    assert_eq!(send(&d, &sid, "are you back?").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the resumed turn", |c| all_done(c, 2)).await;
+    assert_eq!(
+        texts(&conv, "assistant"),
+        ["You said: hello", "(resumed) You said: are you back?"]
+    );
+    assert!(activities(&conv, "system").is_empty(), "{conv:#}");
+
+    // A conversation Claude Code no longer has starts over, and says so.
+    let workspace = session(&d, &sid).await["workspacePath"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    d.stop().await;
+    std::fs::remove_dir_all(fake_claude_bookkeeping(Path::new(&workspace))).unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), native_claude()).await;
+    assert_eq!(send(&d, &sid, "anyone?").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the restarted turn", |c| all_done(c, 3)).await;
+    assert_eq!(texts(&conv, "assistant")[2], "You said: anyone?");
+    assert_eq!(activities(&conv, "system").len(), 1, "{conv:#}");
+    d.stop().await;
+    let _ = project_id;
+}
+
+/// The fake Claude Code's bookkeeping folder for a worktree. Must match
+/// `bookkeeping_dir` in `fake-claude/main.rs`.
+fn fake_claude_bookkeeping(workspace: &Path) -> PathBuf {
+    let abs = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in abs.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    std::env::temp_dir()
+        .join("orcd-fake-claude")
+        .join(format!("{hash:016x}"))
+}
+
+async fn models_of(d: &Daemon, sid: &str) -> Value {
+    let (status, models) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/models"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    models
+}
+
+/// The native driver with its own Claude Code config folder (where the
+/// scripted Claude Code keeps transcripts).
+fn native_claude_in(config: &Path) -> AgentSettings {
+    AgentSettings {
+        env: vec![("CLAUDE_CONFIG_DIR".into(), p(config))],
+        ..native_claude()
+    }
+}
+
+#[tokio::test]
+async fn the_native_driver_offers_settings_titles_and_plan_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), native_claude_in(config.path())).await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "nativeplan").await;
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello there", "model": "haiku" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "haiku", "approvalMode": "default" })
+    );
+
+    // Claude Code's title names the chat.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while session(&d, &sid).await["displayName"] != "Fake: hello there" {
+        assert!(tokio::time::Instant::now() < deadline, "no title");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    // Models and modes, as the agent offers them.
+    let models = models_of(&d, &sid).await;
+    assert_eq!(model_ids(&models), ["default", "opus", "haiku"]);
+    assert_eq!(models["selected"]["model"], "haiku");
+    let mode_names = |models: &Value| -> Vec<String> {
+        models["permissionModes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(
+        !mode_names(&models).contains(&"Auto".to_string()),
+        "haiku has no auto mode"
+    );
+    let (status, selected) = patch_settings(&d, &sid, json!({ "model": "opus" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["model"], "opus");
+    let models = models_of(&d, &sid).await;
+    assert!(
+        mode_names(&models).contains(&"Auto".to_string()),
+        "{models}"
+    );
+
+    // Claude Code enters plan mode, then asks to leave it.
+    assert_eq!(send(&d, &sid, "plan it first").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "plan mode and the question", |c| {
+        c["settings"]["planMode"] == true
+            && activities(c, "approval")
+                .iter()
+                .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")[0].clone();
+    assert_eq!(approval["summary"], "Ready to code?");
+    let ids: Vec<&str> = approval["detail"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap())
+        .collect();
+    for id in ["auto", "acceptEdits", "default", "plan"] {
+        assert!(ids.contains(&id), "{ids:?}");
+    }
+    resolve_first_pending(&d, &sid, "acceptEdits").await;
+    let conv = wait_for(&d, &sid, "the approved plan", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "assistant")[1], "Plan approved.");
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "opus", "approvalMode": "accept-edits" })
+    );
+
+    // Keeping on planning stays in plan mode.
+    assert_eq!(send(&d, &sid, "plan again").await, StatusCode::ACCEPTED);
+    resolve_first_pending(&d, &sid, "plan").await;
+    let conv = wait_for(&d, &sid, "the rejected plan", |c| all_done(c, 3)).await;
+    assert_eq!(texts(&conv, "assistant")[2], "Still planning.");
+    assert_eq!(conv["settings"]["planMode"], true, "{}", conv["settings"]);
+
+    // A task list is the turn's plan.
+    assert_eq!(send(&d, &sid, "tasks please").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the task turn", |c| all_done(c, 4)).await;
+    let plans = activities(&conv, "plan");
+    assert!(
+        plans
+            .iter()
+            .any(|p| p.to_string().contains("Writing the tests")),
+        "{plans:?}"
+    );
+    d.stop().await;
+}

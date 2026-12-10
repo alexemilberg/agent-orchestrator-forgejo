@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -14,13 +15,54 @@ import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFA
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
 import { AppUpdater } from "./main/updater";
-import { resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
+import { earlierStateRoot, resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, stateRoot, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
 
+/** The daemon binary this app runs: built, bundled, or ORC_BIN. */
+function daemonBinary(): { path: string } | { error: string } {
+	return resolveDaemonBinary({
+		env: process.env,
+		platform: process.platform,
+		isPackaged: app.isPackaged,
+		appPath: app.getAppPath(),
+		resourcesPath: process.resourcesPath,
+		exists: existsSync,
+	});
+}
+
+/**
+ * Earlier builds kept their state in ~/.ao/rust. Moves it to ~/.orc (and fixes
+ * the chats' paths, worktrees and transcripts) before anything below creates
+ * ~/.orc, or quits saying why it could not.
+ */
+function moveEarlierState(): void {
+	const home = os.homedir();
+	if (existsSync(stateRoot(home)) || !existsSync(earlierStateRoot(home))) return;
+	const binary = daemonBinary();
+	let reason: string;
+	if ("error" in binary) {
+		reason = binary.error;
+	} else {
+		try {
+			execFileSync(binary.path, ["move-home"], { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+			return;
+		} catch (err) {
+			const stderr = (err as { stderr?: string }).stderr?.trim();
+			reason = stderr || String(err);
+		}
+	}
+	dialog.showErrorBox("orc could not move its data", `orc keeps its data in ${stateRoot(home)} now, and could not move it there from ${earlierStateRoot(home)}.\n\n${reason}`);
+	// At once: the code below would create ~/.orc, and the next start would then
+	// skip the move.
+	process.exit(1);
+}
+
+moveEarlierState();
+
 // Pin all Electron-owned state (Chromium cache, cookies, storage, crash dumps)
-// under ~/.ao, never the OS default app-data folder (see CLAUDE.md). Must run
+// under ~/.orc, never the OS default app-data folder (see CLAUDE.md). Must run
 // before the app is ready. Development gets its own profile so it can run
 // beside a packaged build.
 app.setName("orc");
@@ -52,15 +94,7 @@ const events = new EventStream({
 
 const daemon = new DaemonSupervisor({
 	home: resolveDaemonHome(process.env, os.homedir(), app.isPackaged),
-	resolveBinary: () =>
-		resolveDaemonBinary({
-			env: process.env,
-			platform: process.platform,
-			isPackaged: app.isPackaged,
-			appPath: app.getAppPath(),
-			resourcesPath: process.resourcesPath,
-			exists: existsSync,
-		}),
+	resolveBinary: daemonBinary,
 	onState: (state: DaemonState) => {
 		broadcast(IPC.stateChanged, state);
 		const connection = daemon.connection();
@@ -73,9 +107,9 @@ const daemon = new DaemonSupervisor({
 // at build time (vite.main.config.ts); without it the updater stays off.
 const updater = new AppUpdater({
 	repo: process.env.ORC_RELEASE_REPO ?? "",
-	root: path.join(os.homedir(), ".ao", "rust"),
+	root: stateRoot(os.homedir()),
 	onState: (state) => broadcast(IPC.updateState, state),
-	// The update replaces aors, so the daemon (and its chats) stop first.
+	// The update replaces orcd, so the daemon (and its chats) stop first.
 	beforeInstall: async () => {
 		events.stop();
 		await daemon.stop();
@@ -169,7 +203,7 @@ const openIn = createOpenIn({
 	logError: (message, error) => console.error(`[open-in] ${message}`, error),
 });
 
-/** Under userData, which is pinned under ~/.ao. */
+/** Under userData, which is pinned under ~/.orc. */
 function openInSettingsFile(): string {
 	return path.join(app.getPath("userData"), "open-in.json");
 }

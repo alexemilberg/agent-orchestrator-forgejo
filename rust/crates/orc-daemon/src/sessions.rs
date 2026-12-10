@@ -1,0 +1,1440 @@
+//! Chat sessions and their conversations:
+//!
+//! - `POST /api/v1/sessions`, `GET /api/v1/sessions[?project=]`
+//! - `GET/DELETE /api/v1/sessions/{id}`
+//! - `GET /api/v1/sessions/{id}/conversation`
+//! - `GET /api/v1/sessions/{id}/conversation/file-diff?path=&turnId=` (see
+//!   [`crate::file_diff`])
+//! - `POST /api/v1/sessions/{id}/conversation/messages`
+//! - `POST /api/v1/sessions/{id}/conversation/interrupt`
+//! - `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve`
+//! - `GET /api/v1/sessions/{id}/conversation/models`,
+//!   `PATCH /api/v1/sessions/{id}/conversation/settings` (model and
+//!   permission mode; see [`crate::settings`])
+//! - `GET /api/v1/agents/{agent}/models` (for a chat not started yet)
+//!
+//! Paths, JSON shapes and error codes follow the Go daemon's OpenAPI spec
+//! (`ControllersSessionView`, `ConversationSnapshotResponse`, ...), filled in
+//! as far as this port has the facts. Each chat runs Claude Code over ACP in
+//! its own git worktree ([`crate::worktree`]); one task per session owns its
+//! agent ([`crate::chat`]).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::StatusCode;
+use chrono::Utc;
+use orc_store::conversation::{self, NewMessage};
+use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
+use orc_store::{NewEvent, Store};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::agent::{self, AgentSettings, Harness};
+use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
+use crate::envelope::ApiError;
+use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
+use crate::settings::{self, SettingsInput};
+use crate::worktree::{Removal, Worktrees};
+
+/// What a chat's `workspace` object reports.
+mod workspace {
+    pub const KIND_WORKTREE: &str = "worktree";
+    pub const KIND_PROJECT: &str = "project";
+    pub const PREPARING: &str = "preparing";
+    pub const READY: &str = "ready";
+    pub const REMOVED: &str = "removed";
+    pub const KEPT: &str = "kept";
+    pub const NOTE_PREPARING: &str = "Preparing the worktree";
+    pub const NOTE_UNCOMMITTED: &str = "uncommitted changes";
+    pub const NOTE_BRANCH_KEPT: &str = "The branch was kept";
+}
+
+pub struct Sessions {
+    store: Store,
+    agents: AgentSettings,
+    worktrees: Worktrees,
+    /// Sessions whose agent task is alive.
+    /// Each entry carries the generation it was registered with, so an agent
+    /// that exits late cannot unregister the one that replaced it.
+    live: Mutex<HashMap<String, (u64, mpsc::UnboundedSender<Command>)>>,
+    generation: AtomicU64,
+    me: Weak<Sessions>,
+}
+
+/// `SpawnSessionRequest`, the parts this port uses.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnInput {
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The model to start with (as the agent names it); the agent's default otherwise.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Go's approval mode to start with: `default`, `accept-edits`, `auto`
+    /// or `bypass-permissions`.
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    /// Rust-only: start in plan mode.
+    #[serde(default)]
+    pub plan_mode: Option<bool>,
+}
+
+/// `SendConversationMessageRequest`, the parts this port uses.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendInput {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub client_message_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveInput {
+    #[serde(default)]
+    pub decision_id: String,
+}
+
+fn not_found() -> ApiError {
+    ApiError::not_found("SESSION_NOT_FOUND", "Unknown session")
+}
+
+/// `UNKNOWN_HARNESS`: 404 for a path segment, 400 for a request field.
+fn unknown_harness(id: &str, in_path: bool) -> ApiError {
+    let message = format!(
+        "Unknown agent {id:?}: supported agents are {}.",
+        Harness::supported()
+    );
+    if in_path {
+        ApiError::not_found("UNKNOWN_HARNESS", message)
+    } else {
+        ApiError::bad_request("UNKNOWN_HARNESS", message)
+    }
+}
+
+fn terminated() -> ApiError {
+    ApiError::conflict("SESSION_TERMINATED", "This chat has ended.")
+}
+
+fn internal(e: anyhow::Error) -> ApiError {
+    ApiError::internal_cause(
+        "SESSION_STORE_FAILED",
+        "Failed to read or write the session",
+        &e,
+    )
+}
+
+impl Sessions {
+    pub fn new(store: Store, agents: AgentSettings, worktrees_root: PathBuf) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            store,
+            agents,
+            worktrees: Worktrees::new(worktrees_root),
+            live: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(0),
+            me: me.clone(),
+        })
+    }
+
+    /// At start-up no agent runs: sessions that were live are marked exited
+    /// and their open turns closed (resuming them is a later phase).
+    pub async fn recover(&self) -> anyhow::Result<()> {
+        let (closed, _) = self
+            .store
+            .write(|c| {
+                let closed = sessions::close_out_after_restart(c, Utc::now())?;
+                let mut events = Vec::new();
+                for s in &closed {
+                    events.extend(updated_event(c, &s.id)?);
+                }
+                Ok((closed.len(), events))
+            })
+            .await?;
+        if closed > 0 {
+            tracing::info!(
+                sessions = closed,
+                "marked chats from before the restart as exited"
+            );
+        }
+        Ok(())
+    }
+
+    fn sender(&self, id: &str) -> Option<mpsc::UnboundedSender<Command>> {
+        self.live
+            .lock()
+            .expect("live lock")
+            .get(id)
+            .map(|(_, sender)| sender.clone())
+    }
+
+    /// How to start `session`'s agent with the permission `mode`.
+    fn agent_launch(&self, session: &SessionRecord, mode: &str) -> chat::AgentLaunch {
+        let harness = Harness::of_record(&session.harness);
+        chat::AgentLaunch {
+            harness,
+            spec: self
+                .agents
+                .launch(harness, Path::new(&session.workspace_path), mode),
+            session_meta: agent::session_meta(harness, mode),
+        }
+    }
+
+    /// Starts a chat's agent task and registers it. Call with the registry
+    /// locked, after checking no agent is registered for the chat.
+    fn start_agent(
+        &self,
+        live: &mut HashMap<String, (u64, mpsc::UnboundedSender<Command>)>,
+        session: &SessionRecord,
+        resume: Option<String>,
+        first_turn: Option<(String, String)>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        live.insert(session.id.clone(), (generation, tx));
+        let me = self.me.clone();
+        let id = session.id.clone();
+        chat::spawn(
+            session.id.clone(),
+            self.store.clone(),
+            self.agent_launch(session, &session.permission_mode),
+            resume,
+            first_turn,
+            rx,
+            Box::new(move || {
+                if let Some(me) = me.upgrade() {
+                    let mut live = me.live.lock().expect("live lock");
+                    if live.get(&id).is_some_and(|(g, _)| *g == generation) {
+                        live.remove(&id);
+                    }
+                }
+            }),
+        );
+    }
+
+    async fn load(&self, id: &str) -> Result<SessionRecord, ApiError> {
+        let id = id.to_string();
+        self.store
+            .read(move |c| sessions::get(c, &id))
+            .await
+            .map_err(internal)?
+            .ok_or_else(not_found)
+    }
+
+    pub async fn create(&self, input: SpawnInput) -> Result<(Value, usize), ApiError> {
+        let project_id = input.project_id.trim().to_string();
+        if project_id.is_empty() {
+            return Err(ApiError::bad_request(
+                "PROJECT_ID_REQUIRED",
+                "projectId is required",
+            ));
+        }
+        let harness = match input
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
+            None => Harness::ClaudeCode,
+            Some(h) => Harness::parse(h).ok_or_else(|| unknown_harness(h, false))?,
+        };
+        if let Some(mode) = input
+            .mode
+            .as_deref()
+            .filter(|m| !m.is_empty() && *m != "chat")
+        {
+            return Err(ApiError::bad_request(
+                "MODE_NOT_SUPPORTED",
+                format!("Only chat sessions are supported so far, not {mode}."),
+            ));
+        }
+        let display_name = input
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        if display_name
+            .as_ref()
+            .is_some_and(|n| n.chars().count() > MAX_DISPLAY_NAME_LEN)
+        {
+            return Err(ApiError::bad_request(
+                "DISPLAY_NAME_TOO_LONG",
+                format!("Display name must be {MAX_DISPLAY_NAME_LEN} characters or fewer"),
+            ));
+        }
+        let prompt = input.prompt.filter(|p| !p.trim().is_empty());
+        // Checked against what the agent last offered; applied when it starts.
+        let wanted = settings::resolve(
+            harness,
+            &SettingsInput {
+                model: input.model,
+                approval_mode: input.permission_mode,
+                plan_mode: input.plan_mode,
+            },
+            "",
+            &self.agent_catalog(harness.id()).await?,
+        )?;
+
+        let project = self
+            .store
+            .get_project(&project_id)
+            .await
+            .map_err(internal)?
+            .filter(|p| p.archived_at.is_none())
+            .ok_or_else(|| ApiError::not_found("PROJECT_NOT_FOUND", "Unknown project"))?;
+        if !projects::is_dir(Path::new(&project.path)) {
+            return Err(ApiError::conflict(
+                "PROJECT_FOLDER_MISSING",
+                "The project's folder is missing.",
+            ));
+        }
+
+        let prefix = projects::resolve_session_prefix(&project);
+        let repo = PathBuf::from(&project.path);
+        let explicit = display_name.is_some();
+        let name = display_name.unwrap_or_default();
+        let project_for_id = project_id.clone();
+        let managed_root = self.worktrees.managed_root().to_path_buf();
+        // The id names the branch and the folder, so it is reserved first.
+        // The chat is announced while the worktree is still being prepared;
+        // a failure leaves the chat recorded with the error.
+        let (session_id, _) = self
+            .store
+            .write(move |c| {
+                let now = Utc::now();
+                let number = sessions::next_number(c, &project_for_id)?;
+                let id = format!("{prefix}-{number}");
+                let path = managed_root.join(&project_for_id).join(&id);
+                let record = SessionRecord {
+                    id: id.clone(),
+                    project_id: project_for_id.clone(),
+                    number,
+                    display_name: name,
+                    display_name_explicit: explicit,
+                    harness: harness.id().into(),
+                    workspace_path: path.display().to_string(),
+                    branch: String::new(),
+                    base_ref: String::new(),
+                    base_sha: String::new(),
+                    workspace_kind: workspace::KIND_WORKTREE.into(),
+                    workspace_state: workspace::PREPARING.into(),
+                    workspace_note: workspace::NOTE_PREPARING.into(),
+                    activity_state: activity::STARTING.into(),
+                    is_terminated: false,
+                    provider_session_id: String::new(),
+                    provision_error: String::new(),
+                    last_turn_error: String::new(),
+                    latest_sequence: 0,
+                    created_at: now,
+                    updated_at: now,
+                    last_activity_at: now,
+                    hibernated_at: None,
+                    model: wanted.model.unwrap_or_default(),
+                    permission_mode: wanted.mode.unwrap_or_default(),
+                    config_options: String::new(),
+                    context_used: 0,
+                    context_window: 0,
+                };
+                sessions::insert(c, &record)?;
+                let created = NewEvent {
+                    project_id: project_for_id.clone(),
+                    session_id: Some(id.clone()),
+                    event_type: "session_created",
+                    payload: json!({
+                        "id": &id,
+                        "sessionId": &id,
+                        "projectId": &project_for_id,
+                    }),
+                };
+                Ok((record.id, vec![created]))
+            })
+            .await
+            .map_err(internal)?;
+
+        let worktree = match self.worktrees.create(&repo, &project_id, &session_id).await {
+            Ok(worktree) => worktree,
+            Err(err) => {
+                let id = session_id.clone();
+                let message = err.clone();
+                if let Err(store_err) = self
+                    .store
+                    .write(move |c| {
+                        sessions::update(
+                            c,
+                            &id,
+                            &SessionPatch {
+                                activity_state: Some(activity::EXITED.into()),
+                                provision_error: Some(message.clone()),
+                                workspace_state: Some(String::new()),
+                                workspace_note: Some(message),
+                                ..Default::default()
+                            },
+                            Utc::now(),
+                        )?;
+                        Ok(((), updated_event(c, &id)?))
+                    })
+                    .await
+                {
+                    tracing::warn!(
+                        session = %session_id,
+                        error = %format!("{store_err:#}"),
+                        "could not record the worktree failure"
+                    );
+                }
+                return Err(ApiError::conflict("WORKTREE_CREATE_FAILED", err));
+            }
+        };
+
+        let workspace = worktree.path.display().to_string();
+        let branch = worktree.branch.clone();
+        let base_ref = worktree.base_ref.clone();
+        let base_sha = worktree.base_sha.clone();
+        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
+        let turn_for_write = first_turn.clone();
+        let id_for_write = session_id.clone();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                sessions::update(
+                    c,
+                    &id_for_write,
+                    &SessionPatch {
+                        workspace_path: Some(workspace),
+                        branch: Some(branch),
+                        base_ref: Some(base_ref),
+                        base_sha: Some(base_sha),
+                        workspace_kind: Some(workspace::KIND_WORKTREE.into()),
+                        workspace_state: Some(workspace::READY.into()),
+                        workspace_note: Some(String::new()),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                if let Some((turn, prompt)) = &turn_for_write {
+                    add_user_turn(c, &id_for_write, turn, prompt, "")?;
+                }
+                let session = sessions::get(c, &id_for_write)?.expect("just inserted");
+                Ok((session, updated_event(c, &id_for_write)?))
+            })
+            .await
+            .map_err(internal)?;
+
+        {
+            let mut live = self.live.lock().expect("live lock");
+            self.start_agent(&mut live, &session, None, first_turn);
+        }
+        let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
+        Ok((session_view(&session), prompt_bytes))
+    }
+
+    pub async fn list(&self, project: Option<String>) -> Result<Vec<Value>, ApiError> {
+        let rows = self
+            .store
+            .read(move |c| sessions::list(c, project.as_deref().filter(|p| !p.is_empty())))
+            .await
+            .map_err(internal)?;
+        Ok(rows.iter().map(session_view).collect())
+    }
+
+    pub async fn get(&self, id: &str) -> Result<Value, ApiError> {
+        Ok(session_view(&self.load(id).await?))
+    }
+
+    /// Ends a chat: stops its agent, cancels what is open, marks it terminated.
+    pub async fn terminate(&self, id: &str) -> Result<(), ApiError> {
+        let session = self.load(id).await?;
+        if let Some(sender) = self.sender(id) {
+            let (reply, done) = oneshot::channel();
+            if sender.send(Command::Terminate { reply }).is_ok() {
+                let _ = done.await;
+                self.retire_worktree(&session).await;
+                return Ok(());
+            }
+        }
+        if !session.is_terminated {
+            let id = id.to_string();
+            self.store
+                .write(move |c| {
+                    sessions::update(
+                        c,
+                        &id,
+                        &SessionPatch {
+                            is_terminated: Some(true),
+                            activity_state: Some(activity::EXITED.into()),
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )?;
+                    Ok(((), updated_event(c, &id)?))
+                })
+                .await
+                .map_err(internal)?;
+        }
+        self.retire_worktree(&session).await;
+        Ok(())
+    }
+
+    /// Ends every chat of a removed project.
+    pub async fn terminate_project(&self, project_id: &str) {
+        let project = project_id.to_string();
+        let ids = match self
+            .store
+            .read(move |c| sessions::list(c, Some(&project)))
+            .await
+        {
+            Ok(rows) => rows
+                .into_iter()
+                .filter(|s| !s.is_terminated)
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "could not list the removed project's chats");
+                return;
+            }
+        };
+        for id in ids {
+            let _ = self.terminate(&id).await;
+        }
+    }
+
+    pub async fn snapshot(&self, id: &str) -> Result<Value, ApiError> {
+        let id = id.to_string();
+        let (session, conv) = self
+            .store
+            .read(move |c| Ok((sessions::get(c, &id)?, conversation::load(c, &id)?)))
+            .await
+            .map_err(internal)?;
+        let session = session.ok_or_else(not_found)?;
+        let live = self.sender(&session.id).is_some();
+        Ok(snapshot_view(&session, &conv, live))
+    }
+
+    /// `GET .../conversation/file-diff`: one file's edits, in order, for the
+    /// whole chat or one turn (see [`crate::file_diff`]).
+    pub async fn file_diff(&self, id: &str, q: FileDiffQuery) -> Result<Value, ApiError> {
+        let path = q.path.trim().to_string();
+        if path.is_empty() {
+            return Err(ApiError::bad_request(
+                "WORKSPACE_PATH_REQUIRED",
+                "path is required",
+            ));
+        }
+        let id = id.to_string();
+        let (session, conv) = self
+            .store
+            .read(move |c| Ok((sessions::get(c, &id)?, conversation::load(c, &id)?)))
+            .await
+            .map_err(internal)?;
+        session.ok_or_else(not_found)?;
+        let turn = q.turn_id.filter(|t| !t.is_empty());
+        let edits = crate::file_diff::file_edits(&conv.activities, &path, turn.as_deref());
+        let mut out = json!({ "path": path, "edits": edits });
+        if let Some(t) = turn {
+            out["turnId"] = json!(t);
+        }
+        Ok(out)
+    }
+
+    pub async fn send(&self, id: &str, input: SendInput) -> Result<Value, ApiError> {
+        if input.text.trim().is_empty() {
+            return Err(ApiError::bad_request(
+                "CHAT_MESSAGE_EMPTY",
+                "The message is empty.",
+            ));
+        }
+        let session = self.load(id).await?;
+        if session.is_terminated {
+            return Err(terminated());
+        }
+        let client_id = input
+            .client_message_id
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !client_id.is_empty() {
+            let (sid, cid) = (id.to_string(), client_id.clone());
+            let existing = self
+                .store
+                .read(move |c| conversation::find_by_client_message_id(c, &sid, &cid))
+                .await
+                .map_err(internal)?;
+            if let Some(message) = existing {
+                let turn = message.turn_id.unwrap_or_default();
+                let (sid, t) = (id.to_string(), turn.clone());
+                let state = self
+                    .store
+                    .read(move |c| {
+                        Ok(conversation::get_turn(c, &t)?
+                            .filter(|t| t.session_id == sid)
+                            .map(|t| t.state))
+                    })
+                    .await
+                    .map_err(internal)?
+                    .unwrap_or_default();
+                return Ok(json!({ "duplicate": true, "turnId": turn, "state": state }));
+            }
+        }
+        // A chat whose agent is not running (the daemon restarted, the agent
+        // crashed or never started) is started again by the message, resuming
+        // its conversation where the agent still has it. Recreate the worktree
+        // first when its folder was removed, before the turn is recorded.
+        let restart = self.sender(id).is_none();
+        if restart {
+            self.prepare_workspace(&session).await?;
+        }
+        let turn_id = new_id("turn");
+        let (sid, turn, text, cid) = (
+            id.to_string(),
+            turn_id.clone(),
+            input.text.clone(),
+            client_id,
+        );
+        self.store
+            .write(move |c| {
+                add_user_turn(c, &sid, &turn, &text, &cid)?;
+                if restart {
+                    sessions::update(
+                        c,
+                        &sid,
+                        &SessionPatch {
+                            activity_state: Some(activity::STARTING.into()),
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )?;
+                }
+                Ok(((), updated_event(c, &sid)?))
+            })
+            .await
+            .map_err(internal)?;
+
+        // Hand the turn to the running agent, or start one with it. Checked
+        // again under the lock: another message may have started it meanwhile.
+        let mut live = self.live.lock().expect("live lock");
+        let running = live.get(id).map(|(_, sender)| sender.clone());
+        let delivered = running.is_some_and(|sender| {
+            sender
+                .send(Command::Enqueue {
+                    turn_id: turn_id.clone(),
+                    prompt: input.text.clone(),
+                })
+                .is_ok()
+        });
+        if !delivered {
+            live.remove(id);
+            self.start_agent(
+                &mut live,
+                &session,
+                Some(session.provider_session_id.clone()),
+                Some((turn_id.clone(), input.text)),
+            );
+        }
+        Ok(json!({ "duplicate": false, "turnId": turn_id, "state": "queued" }))
+    }
+
+    async fn ask(
+        &self,
+        id: &str,
+        make: impl FnOnce(oneshot::Sender<Result<(), ApiError>>) -> Command,
+    ) -> Result<(), ApiError> {
+        let session = self.load(id).await?;
+        if session.is_terminated {
+            return Err(terminated());
+        }
+        let sender = self.sender(id).ok_or_else(driver_unavailable)?;
+        let (reply, answer) = oneshot::channel();
+        sender.send(make(reply)).map_err(|_| driver_unavailable())?;
+        answer.await.unwrap_or_else(|_| Err(driver_unavailable()))
+    }
+
+    pub async fn interrupt(&self, id: &str) -> Result<(), ApiError> {
+        self.ask(id, |reply| Command::Interrupt { reply }).await
+    }
+
+    pub async fn resolve(
+        &self,
+        id: &str,
+        request_id: &str,
+        input: ResolveInput,
+    ) -> Result<(), ApiError> {
+        let decision = input.decision_id.trim().to_string();
+        if decision.is_empty() {
+            return Err(ApiError::bad_request(
+                "CHAT_DECISION_REQUIRED",
+                "decisionId is required",
+            ));
+        }
+        let request_id = request_id.to_string();
+        self.ask(id, move |reply| Command::Resolve {
+            request_id,
+            option_id: decision,
+            reply,
+        })
+        .await
+    }
+
+    // ── Model and permission mode ───────────────────────────────────────────
+
+    /// The settings catalog the `harness` agent reported most recently, in
+    /// any chat (empty before one has started).
+    async fn agent_catalog(&self, harness: &str) -> Result<Vec<orc_acp::ConfigOption>, ApiError> {
+        let harness = harness.to_string();
+        let stored = self
+            .store
+            .read(move |c| sessions::latest_config_options(c, &harness))
+            .await
+            .map_err(internal)?;
+        Ok(stored
+            .as_deref()
+            .map(settings::parse_stored)
+            .unwrap_or_default())
+    }
+
+    /// The chat's own catalog, else (not started yet) its agent's latest.
+    async fn chat_catalog(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<(Vec<orc_acp::ConfigOption>, bool), ApiError> {
+        let own = settings::parse_stored(&session.config_options);
+        if !own.is_empty() {
+            return Ok((own, true));
+        }
+        Ok((self.agent_catalog(&session.harness).await?, false))
+    }
+
+    /// `GET .../conversation/models`: the models and permission modes the
+    /// chat's agent offers, and what the chat uses.
+    pub async fn models(&self, id: &str) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        let (catalog, _) = self.chat_catalog(&session).await?;
+        Ok(settings::models_view(
+            Harness::of_record(&session.harness),
+            &catalog,
+            &session.model,
+            &session.permission_mode,
+        ))
+    }
+
+    /// `GET /api/v1/agents/{agent}/models`: what a new chat can start with,
+    /// from the agent's most recently reported catalog.
+    pub async fn agent_models(&self, agent: &str) -> Result<Value, ApiError> {
+        let harness = Harness::parse(agent).ok_or_else(|| unknown_harness(agent, true))?;
+        let catalog = self.agent_catalog(agent).await?;
+        let mut view = settings::models_view(harness, &catalog, "", "");
+        view["agentId"] = json!(agent);
+        Ok(view)
+    }
+
+    /// `PATCH .../conversation/settings`: changes the chat's model and/or
+    /// permission mode. A running agent gets them now; otherwise they are
+    /// stored and given to the agent when it next starts. A mode that
+    /// launches the agent differently (Cursor's and Grok's auto and bypass)
+    /// restarts a running agent, which reopens the conversation.
+    pub async fn set_settings(&self, id: &str, input: SettingsInput) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        if session.is_terminated {
+            return Err(terminated());
+        }
+        let harness = Harness::of_record(&session.harness);
+        let (catalog, own) = self.chat_catalog(&session).await?;
+        let current_mode = if session.permission_mode.is_empty() && own {
+            settings::chat_mode(harness, "", settings::current(&catalog, "mode"))
+                .unwrap_or_default()
+        } else {
+            session.permission_mode.clone()
+        };
+        let change = settings::resolve(harness, &input, &current_mode, &catalog)?;
+        if change.is_empty() {
+            return Ok(settings::selected_view(
+                harness,
+                &session.model,
+                &session.permission_mode,
+            ));
+        }
+        let relaunch = change
+            .mode
+            .as_deref()
+            .filter(|m| settings::launch(harness, m) != settings::launch(harness, &current_mode));
+        let applied = match self.sender(id) {
+            Some(sender) => {
+                let (reply, answer) = oneshot::channel();
+                let command = match relaunch {
+                    Some(mode) => Command::Restart {
+                        agent: self.agent_launch(&session, mode),
+                        change: change.clone(),
+                        reply,
+                    },
+                    None => Command::Settings {
+                        change: change.clone(),
+                        reply,
+                    },
+                };
+                let sent = sender.send(command).is_ok();
+                match sent {
+                    true => match answer.await.unwrap_or_else(|_| Err(driver_unavailable())) {
+                        Ok(()) => true,
+                        Err(e) if e.code == "CHAT_DRIVER_UNAVAILABLE" => false,
+                        Err(e) => return Err(e),
+                    },
+                    false => false,
+                }
+            }
+            None => false,
+        };
+        let sid = id.to_string();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                if !applied {
+                    sessions::update(
+                        c,
+                        &sid,
+                        &SessionPatch {
+                            model: change.model,
+                            permission_mode: change.mode,
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )?;
+                }
+                let session =
+                    sessions::get(c, &sid)?.ok_or_else(|| anyhow::anyhow!("session vanished"))?;
+                Ok((session, updated_event(c, &sid)?))
+            })
+            .await
+            .map_err(internal)?;
+        Ok(settings::selected_view(
+            harness,
+            &session.model,
+            &session.permission_mode,
+        ))
+    }
+
+    /// The project's repository, where this chat's worktree is registered.
+    async fn project_repo(&self, project_id: &str) -> Result<PathBuf, ApiError> {
+        let id = project_id.to_string();
+        let project = self
+            .store
+            .get_project(&id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| ApiError::not_found("PROJECT_NOT_FOUND", "Unknown project"))?;
+        Ok(PathBuf::from(project.path))
+    }
+
+    /// Makes sure the folder the agent will run in is there. Chats from before
+    /// worktrees keep using the project folder.
+    async fn prepare_workspace(&self, session: &SessionRecord) -> Result<(), ApiError> {
+        let path = PathBuf::from(&session.workspace_path);
+        if path.as_os_str().is_empty() {
+            return Err(ApiError::conflict(
+                "WORKTREE_MISSING",
+                "This chat has no worktree.",
+            ));
+        }
+        if !self.worktrees.manages(&path) {
+            if projects::is_dir(&path) {
+                return Ok(());
+            }
+            return Err(ApiError::conflict(
+                "PROJECT_FOLDER_MISSING",
+                "The project's folder is missing.",
+            ));
+        }
+        let repo = self.project_repo(&session.project_id).await?;
+        self.worktrees
+            .ensure(&repo, &path, &session.branch)
+            .await
+            .map_err(|err| ApiError::conflict("WORKTREE_MISSING", err))
+    }
+
+    /// Removes the chat's worktree once its agent has stopped. A worktree with
+    /// uncommitted changes is kept, and so is a branch that has commits.
+    async fn retire_worktree(&self, session: &SessionRecord) {
+        let path = PathBuf::from(&session.workspace_path);
+        if !self.worktrees.manages(&path) {
+            return;
+        }
+        let Ok(repo) = self.project_repo(&session.project_id).await else {
+            tracing::warn!(
+                session = %session.id,
+                "could not find the project to remove its worktree"
+            );
+            return;
+        };
+        let (state, note) = match self
+            .worktrees
+            .remove(&repo, &path, &session.branch, &session.base_sha)
+            .await
+        {
+            Ok(Removal::KeptDirty) => {
+                tracing::info!(
+                    session = %session.id,
+                    path = %path.display(),
+                    "kept the worktree; it has uncommitted changes"
+                );
+                (workspace::KEPT, workspace::NOTE_UNCOMMITTED.to_string())
+            }
+            Ok(Removal::Removed { branch_deleted }) => {
+                tracing::info!(session = %session.id, branch_deleted, "removed the worktree");
+                let note = if branch_deleted {
+                    String::new()
+                } else {
+                    workspace::NOTE_BRANCH_KEPT.to_string()
+                };
+                (workspace::REMOVED, note)
+            }
+            Err(err) => {
+                tracing::warn!(session = %session.id, error = %err, "could not remove the worktree");
+                return;
+            }
+        };
+        let id = session.id.clone();
+        if let Err(err) = self
+            .store
+            .write(move |c| {
+                sessions::update(
+                    c,
+                    &id,
+                    &SessionPatch {
+                        workspace_state: Some(state.into()),
+                        workspace_note: Some(note),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                Ok(((), updated_event(c, &id)?))
+            })
+            .await
+        {
+            tracing::warn!(
+                session = %session.id,
+                error = %format!("{err:#}"),
+                "could not record what happened to the worktree"
+            );
+        }
+    }
+}
+
+/// The Rust-only `workspace` object: kind, path, base, state and note.
+fn workspace_view(s: &SessionRecord) -> Option<Value> {
+    if s.workspace_kind.is_empty() && s.workspace_path.is_empty() {
+        return None;
+    }
+    let kind = if !s.workspace_kind.is_empty() {
+        s.workspace_kind.as_str()
+    } else {
+        workspace::KIND_PROJECT
+    };
+    let state = if !s.workspace_state.is_empty() {
+        s.workspace_state.as_str()
+    } else if !s.provision_error.is_empty() {
+        "failed"
+    } else {
+        workspace::READY
+    };
+    let mut view = json!({ "kind": kind, "state": state });
+    if !s.workspace_path.is_empty() {
+        view["path"] = json!(s.workspace_path);
+    }
+    if !s.base_ref.is_empty() || !s.base_sha.is_empty() {
+        view["base"] = json!({ "ref": s.base_ref, "sha": s.base_sha });
+    }
+    if !s.workspace_note.is_empty() {
+        view["note"] = json!(s.workspace_note);
+    }
+    Some(view)
+}
+
+/// A queued turn and the user's message that asked for it.
+fn add_user_turn(
+    c: &rusqlite::Connection,
+    session: &str,
+    turn: &str,
+    text: &str,
+    client_message_id: &str,
+) -> anyhow::Result<()> {
+    let now = Utc::now();
+    conversation::insert_turn(c, session, turn, text, now)?;
+    conversation::insert_message(
+        c,
+        NewMessage {
+            id: &new_id("msg"),
+            session_id: session,
+            turn_id: Some(turn),
+            role: "user",
+            origin: "human",
+            text,
+            client_message_id,
+            streaming: false,
+        },
+        now,
+    )?;
+    Ok(())
+}
+
+// ── Views (Go shapes) ───────────────────────────────────────────────────────
+
+/// `ControllersSessionView`: every required field, plus what this port knows.
+pub fn session_view(s: &SessionRecord) -> Value {
+    let (status, display_status) = if s.is_terminated {
+        ("terminated", "Terminated")
+    } else if s.workspace_state == workspace::PREPARING {
+        ("working", workspace::NOTE_PREPARING)
+    } else {
+        match s.activity_state.as_str() {
+            activity::WAITING_INPUT => ("needs_input", "Needs input"),
+            activity::ACTIVE | activity::STARTING => ("working", "Working"),
+            activity::EXITED => ("exited", "Exited"),
+            _ => ("idle", "Idle"),
+        }
+    };
+    let activity_state = if s.activity_state == activity::STARTING {
+        activity::ACTIVE
+    } else {
+        s.activity_state.as_str()
+    };
+    let provision_state = if !s.provision_error.is_empty() {
+        "failed"
+    } else if s.activity_state == activity::STARTING {
+        "provisioning"
+    } else {
+        "ready"
+    };
+    let mut view = json!({
+        "id": s.id,
+        "projectId": s.project_id,
+        "kind": "worker",
+        "mode": "chat",
+        "harness": s.harness,
+        "displayName": s.display_name,
+        "activity": { "state": activity_state, "lastActivityAt": s.last_activity_at },
+        "isTerminated": s.is_terminated,
+        "status": status,
+        "displayStatus": display_status,
+        "kanbanColumn": if s.is_terminated { "archive" } else { "building" },
+        "provisionState": provision_state,
+        "outputType": "none",
+        "prs": [],
+        "needsResume": false,
+        "autoReviewEnabled": false,
+        "terminateOnPrMerge": false,
+        "autoInjectReview": false,
+        "autoInjectCI": false,
+        "isPinned": false,
+        "workspacePublished": false,
+        "statusReadiness": "ready",
+        "chatProviderPreserved": false,
+        "createdAt": s.created_at,
+        "updatedAt": s.updated_at,
+        "lastEventAt": s.updated_at,
+    });
+    if !s.provision_error.is_empty() {
+        view["provisionError"] = json!(s.provision_error);
+    }
+    if let Some(at) = s.hibernated_at {
+        view["hibernatedAt"] = json!(at);
+    }
+    if !s.branch.is_empty() {
+        view["branch"] = json!(s.branch);
+    }
+    if !s.workspace_path.is_empty() {
+        view["workspacePath"] = json!(s.workspace_path);
+    }
+    if !s.base_sha.is_empty() {
+        view["diffBaseSha"] = json!(s.base_sha);
+    }
+    if !s.base_ref.is_empty() {
+        view["diffBaseRef"] = json!(s.base_ref);
+    }
+    if let Some(workspace) = workspace_view(s) {
+        view["workspace"] = workspace;
+    }
+    if !s.last_turn_error.is_empty() {
+        view["lastTurnError"] = json!(s.last_turn_error);
+    }
+    view
+}
+
+/// `ConversationSnapshotResponse`: the whole conversation (no paging yet).
+/// `live`: an agent task is running for the chat. Without one, a chat that
+/// has not ended is `hibernated` when its conversation can be resumed and
+/// `stopped` otherwise; either way a message starts its agent again.
+pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live: bool) -> Value {
+    let controller = if s.is_terminated {
+        "stopped"
+    } else if !live {
+        if s.provider_session_id.is_empty() {
+            "stopped"
+        } else {
+            "hibernated"
+        }
+    } else if s.activity_state == activity::EXITED {
+        "stopped"
+    } else if s.activity_state == activity::STARTING {
+        "connecting"
+    } else if s.activity_state == activity::ACTIVE || s.activity_state == activity::WAITING_INPUT {
+        "busy"
+    } else {
+        "ready"
+    };
+    let some = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let mut diffs = crate::diff_stats::turn_diffs(&conv.activities);
+    let turns: Vec<Value> = conv
+        .turns
+        .iter()
+        .map(|t| {
+            let mut v = json!({
+                "id": t.id, "state": t.state, "requestedAt": t.requested_at,
+                "anchorSequence": t.sequence, "hasHumanPrompt": true,
+            });
+            if let Some(at) = t.started_at {
+                v["startedAt"] = json!(at);
+            }
+            if let Some(at) = t.completed_at {
+                v["completedAt"] = json!(at);
+            }
+            if let Some(m) = some(&t.error_message) {
+                v["errorMessage"] = json!(m);
+            }
+            if let Some(c) = some(&t.failure_code) {
+                v["failureCode"] = json!(c);
+            }
+            // What the turn's edit tools changed, so far. Absent without an edit.
+            if let Some(diff) = diffs.remove(&t.id) {
+                v["diff"] = diff;
+            }
+            v
+        })
+        .collect();
+    let messages: Vec<Value> = conv
+        .messages
+        .iter()
+        .map(|m| {
+            let mut v = json!({
+                "kind": "message", "id": m.id, "sequence": m.sequence, "revision": m.revision,
+                "role": m.role, "origin": m.origin, "text": m.text, "editAvailable": false,
+                "streaming": m.streaming, "createdAt": m.created_at, "authoredByUser": m.role == "user",
+            });
+            if let Some(t) = &m.turn_id { v["turnId"] = json!(t); }
+            if let Some(c) = some(&m.client_message_id) { v["clientMessageId"] = json!(c); }
+            v
+        })
+        .collect();
+    let activities: Vec<Value> = conv
+        .activities
+        .iter()
+        .map(|a| {
+            let mut v = json!({
+                "kind": "activity", "id": a.id, "sequence": a.sequence, "revision": a.revision,
+                "activityKind": a.activity_kind, "status": a.status, "summary": a.summary,
+                "createdAt": a.created_at, "detail": crate::file_diff::without_edit_text(&a.detail),
+            });
+            if let Some(t) = &a.turn_id {
+                v["turnId"] = json!(t);
+            }
+            if let Some(r) = some(&a.request_id) {
+                v["requestId"] = json!(r);
+            }
+            if let Some(p) = some(&a.provider_item_id) {
+                v["providerItemId"] = json!(p);
+            }
+            v
+        })
+        .collect();
+    json!({
+        "conversationId": s.id,
+        "sessionId": s.id,
+        "mode": "chat",
+        "controller": controller,
+        "harness": s.harness,
+        "title": s.display_name,
+        "latestSequence": s.latest_sequence,
+        "hasMoreBefore": false,
+        "continueTurnId": "",
+        "branchedFromEarlierMessage": false,
+        "nativeForkAvailableAfterSequence": 0,
+        "turns": turns,
+        "messages": messages,
+        "activities": activities,
+        "settings": settings::selected_view(Harness::of_record(&s.harness), &s.model, &s.permission_mode),
+        "usage": usage_view(s),
+    })
+}
+
+/// `ConversationUsagePayload`: how full the context window is, as the agent
+/// last reported (token counts it does not report are 0); null before any.
+fn usage_view(s: &SessionRecord) -> Value {
+    if s.context_used <= 0 && s.context_window <= 0 {
+        return Value::Null;
+    }
+    json!({
+        "contextUsed": s.context_used,
+        "contextWindow": s.context_window,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cachedTokens": 0,
+        "totalTokens": 0,
+    })
+}
+
+// ── HTTP handlers ───────────────────────────────────────────────────────────
+
+fn parse<T: serde::de::DeserializeOwned + Default>(body: &Bytes) -> Result<T, ApiError> {
+    if body.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(body).map_err(|e| ApiError::invalid_json(&e))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListQuery {
+    #[serde(default)]
+    project: Option<String>,
+}
+
+pub async fn create_handler(
+    State(s): State<Arc<Sessions>>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let (session, prompt_bytes) = s.create(parse(&body)?).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "session": session, "promptBytes": prompt_bytes, "systemPromptBytes": 0 })),
+    ))
+}
+
+pub async fn list_handler(
+    State(s): State<Arc<Sessions>>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "sessions": s.list(q.project).await? })))
+}
+
+pub async fn get_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "session": s.get(&id).await? })))
+}
+
+pub async fn delete_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    s.terminate(&id).await?;
+    Ok(Json(json!({ "ok": true, "sessionId": id })))
+}
+
+pub async fn conversation_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.snapshot(&id).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiffQuery {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+}
+
+pub async fn file_diff_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<FileDiffQuery>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.file_diff(&id, q).await?))
+}
+
+pub async fn send_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(s.send(&id, parse(&body)?).await?),
+    ))
+}
+
+pub async fn interrupt_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<StatusCode, ApiError> {
+    s.interrupt(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn resolve_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath((id, request_id)): UrlPath<(String, String)>,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    s.resolve(&id, &request_id, parse(&body)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn models_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.models(&id).await?))
+}
+
+pub async fn settings_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.set_settings(&id, parse(&body)?).await?))
+}
+
+pub async fn agent_models_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(agent): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.agent_models(&agent).await?))
+}
+
+/// `DELETE /api/v1/projects/{id}`: removes the project, then ends its chats.
+pub async fn remove_project_handler(
+    State(projects): State<Arc<Projects>>,
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    projects.remove(&id).await?;
+    s.terminate_project(&id).await;
+    Ok(Json(json!({ "projectId": id, "removedStorageDir": false })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orc_store::sessions::activity;
+
+    fn record() -> SessionRecord {
+        let now = Utc::now();
+        SessionRecord {
+            id: "app-1".into(),
+            project_id: "app".into(),
+            number: 1,
+            display_name: String::new(),
+            display_name_explicit: false,
+            harness: "claude-code".into(),
+            workspace_path: "C:/worktrees/app/app-1".into(),
+            branch: String::new(),
+            base_ref: String::new(),
+            base_sha: String::new(),
+            workspace_kind: workspace::KIND_WORKTREE.into(),
+            workspace_state: workspace::PREPARING.into(),
+            workspace_note: workspace::NOTE_PREPARING.into(),
+            activity_state: activity::STARTING.into(),
+            is_terminated: false,
+            provider_session_id: String::new(),
+            provision_error: String::new(),
+            last_turn_error: String::new(),
+            latest_sequence: 0,
+            created_at: now,
+            updated_at: now,
+            last_activity_at: now,
+            hibernated_at: None,
+            model: String::new(),
+            permission_mode: String::new(),
+            config_options: String::new(),
+            context_used: 0,
+            context_window: 0,
+        }
+    }
+
+    #[test]
+    fn the_snapshot_reports_settings_and_usage() {
+        let conv = conversation::Conversation::default();
+        let mut s = record();
+        let view = snapshot_view(&s, &conv, true);
+        assert_eq!(view["settings"], json!({}));
+        assert_eq!(view["usage"], Value::Null);
+        s.model = "opus".into();
+        s.permission_mode = "acceptEdits".into();
+        s.context_used = 52_000;
+        s.context_window = 200_000;
+        let view = snapshot_view(&s, &conv, true);
+        assert_eq!(
+            view["settings"],
+            json!({ "model": "opus", "approvalMode": "accept-edits" })
+        );
+        assert_eq!(view["usage"]["contextUsed"], 52_000);
+        assert_eq!(view["usage"]["contextWindow"], 200_000);
+    }
+
+    #[test]
+    fn preparing_a_worktree_is_reported_on_the_session() {
+        let view = session_view(&record());
+        assert_eq!(view["displayStatus"], "Preparing the worktree");
+        assert_eq!(view["provisionState"], "provisioning");
+        assert_eq!(view["workspace"]["kind"], "worktree");
+        assert_eq!(view["workspace"]["state"], "preparing");
+        assert_eq!(view["workspace"]["note"], "Preparing the worktree");
+        assert_eq!(view["workspace"]["path"], "C:/worktrees/app/app-1");
+        assert!(view["workspace"].get("base").is_none());
+    }
+
+    #[test]
+    fn a_kept_or_removed_worktree_keeps_its_result() {
+        let mut kept = record();
+        kept.workspace_state = workspace::KEPT.into();
+        kept.workspace_note = workspace::NOTE_UNCOMMITTED.into();
+        kept.is_terminated = true;
+        kept.branch = "orchestrator/app-1".into();
+        kept.base_ref = "refs/heads/trunk".into();
+        kept.base_sha = "abc".into();
+        let view = session_view(&kept);
+        assert_eq!(view["status"], "terminated");
+        assert_eq!(view["workspace"]["state"], "kept");
+        assert_eq!(view["workspace"]["note"], "uncommitted changes");
+        assert_eq!(
+            view["workspace"]["base"],
+            json!({ "ref": "refs/heads/trunk", "sha": "abc" })
+        );
+
+        let mut removed = kept;
+        removed.workspace_state = workspace::REMOVED.into();
+        removed.workspace_note = workspace::NOTE_BRANCH_KEPT.into();
+        let view = session_view(&removed);
+        assert_eq!(view["workspace"]["state"], "removed");
+        assert_eq!(view["workspace"]["note"], "The branch was kept");
+    }
+
+    #[test]
+    fn an_older_chat_reports_the_project_folder() {
+        let mut s = record();
+        s.workspace_kind.clear();
+        s.workspace_state.clear();
+        s.workspace_note.clear();
+        s.workspace_path = "/repo".into();
+        s.activity_state = activity::IDLE.into();
+        let view = session_view(&s);
+        assert_eq!(view["workspace"]["kind"], "project");
+        assert_eq!(view["workspace"]["state"], "ready");
+        assert!(view["workspace"].get("note").is_none());
+    }
+}

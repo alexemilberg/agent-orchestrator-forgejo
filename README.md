@@ -3,14 +3,14 @@
 orc is a desktop app for supervising AI coding agents: projects, chats with
 Claude Code over the Agent Client Protocol, a git worktree per chat. It is a
 from-scratch Rust port of [Agent Orchestrator](https://github.com/OrchestratorInc/agent-orchestrator):
-the `aors` daemon (Rust) and a slim Electron + React app that drives it.
+the `orcd` daemon (Rust) and a slim Electron + React app that drives it.
 
 Everything lives in [`rust/`](rust/); [`rust/README.md`](rust/README.md) covers
 the phases, the API, running it, releases and where state lives.
 
 | Path | What it is |
 | --- | --- |
-| `rust/crates` | The `aors` daemon and its libraries (ACP client, SQLite store) |
+| `rust/crates` | The `orcd` daemon and its libraries (ACP client, SQLite store) |
 | `rust/desktop` | orc, the Electron + React desktop app |
 | `rust/tools` | Release versioning and the db-flow dev tool |
 | `legacy/agent-orchestrator` | The old Go + Electron app, for reference only (a submodule, see below) |
@@ -20,7 +20,7 @@ the phases, the API, running it, releases and where state lives.
 
 ```bash
 cd rust
-cargo build                              # the aors daemon
+cargo build                              # the orcd daemon
 npm ci --prefix desktop && npm start --prefix desktop
 ```
 

@@ -220,7 +220,7 @@ export function Sidebar({
 export const SIDEBAR_MIN_WIDTH = 180;
 export const SIDEBAR_MAX_WIDTH = 520;
 const SIDEBAR_DEFAULT_WIDTH = 240;
-const WIDTH_KEY = "aors.sidebar-width";
+const WIDTH_KEY = "orc.sidebar-width";
 
 function clampSidebarWidth(width: number): number {
 	return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
@@ -296,7 +296,7 @@ function SidebarResizeHandle({ width, onResize, onResizeEnd }: { width: number; 
 	);
 }
 
-const EXPANDED_KEY = "aors.sidebar.expanded-projects";
+const EXPANDED_KEY = "orc.sidebar.expanded-projects";
 
 /** Which projects show their chats, as their ids, kept across restarts. */
 function useExpandedProjects(): { expanded: Set<string>; toggle: (id: string) => void; expand: (id: string) => void; keepOnly: (ids: string[]) => void } {

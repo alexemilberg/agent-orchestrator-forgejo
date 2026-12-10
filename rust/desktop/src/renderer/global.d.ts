@@ -1,9 +1,9 @@
-import type { AorsBridge } from "../shared/bridge";
+import type { OrcBridge } from "../shared/bridge";
 
 declare global {
 	interface Window {
 		/** Set by the preload script; absent in a plain browser. */
-		aors?: AorsBridge;
+		orc?: OrcBridge;
 	}
 }
 

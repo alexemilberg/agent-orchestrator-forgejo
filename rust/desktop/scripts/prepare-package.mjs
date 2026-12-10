@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Builds what a packaged orc bundles beside the app (forge.config.ts lists
 // it as an extra resource), before `npm run package` / `npm run make`:
-// `aors`, the daemon, a release build (rust/target/release). It also drives
-// Claude Code (`aors claude-acp`), so no Node runtime or ACP adapter is
+// `orcd`, the daemon, a release build (rust/target/release). It also drives
+// Claude Code (`orcd claude-acp`), so no Node runtime or ACP adapter is
 // bundled. Run on the target OS: it is a native build. Claude Code itself is
 // not bundled; the daemon drives the user's installed `claude`.
 
@@ -28,4 +28,4 @@ function run(command, args, cwd) {
 	if (result.status !== 0) throw new Error(`${command} exited ${result.status}`);
 }
 
-run("cargo", ["build", "--release", "--locked", "-p", "aors", "--bin", "aors"], rustDir);
+run("cargo", ["build", "--release", "--locked", "-p", "orcd", "--bin", "orcd"], rustDir);

@@ -10,10 +10,10 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-ao-acp = { path = "crates/ao-acp" }
-ao-claude = { path = "crates/ao-claude" }
-ao-daemon = { path = "crates/ao-daemon" }
-ao-store = { path = "crates/ao-store" }
+orc-acp = { path = "crates/orc-acp" }
+orc-claude = { path = "crates/orc-claude" }
+orc-daemon = { path = "crates/orc-daemon" }
+orc-store = { path = "crates/orc-store" }
 
 anyhow = "1"
 axum = "0.8"

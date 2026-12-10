@@ -2,7 +2,7 @@
 
 A page that steps through every write the Rust daemon makes to its database
 during one chat's life. It is recorded from a real run, not drawn by hand:
-`aors` with the fake ACP agent, driven through the HTTP API, with every table
+`orcd` with the fake ACP agent, driven through the HTTP API, with every table
 copied after each write.
 
 ```bash
