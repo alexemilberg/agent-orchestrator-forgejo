@@ -568,6 +568,48 @@ body {
 	-webkit-font-smoothing: antialiased;
 }
 
+/* ── Scrollbars ──
+   Every native scroller gets a quiet bar: an 8px gutter on a clear track,
+   with a 4px rounded thumb (the transparent border insets it). The thumb rests
+   at --color-scrollbar, firms up while the pointer is over its scroller, and
+   firms up again under the pointer or while dragged. The chat thread and the
+   sidebar draw the same bar as an overlay instead (ui/scroll-area.tsx).
+   A scroller that sets `scrollbar-width` (none, to hide it) opts out, since
+   Chromium then ignores these pseudo-elements. */
+::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+	background: transparent;
+}
+
+::-webkit-scrollbar-button {
+	display: none;
+	width: 0;
+	height: 0;
+}
+
+::-webkit-scrollbar-thumb {
+	min-height: 24px;
+	min-width: 24px;
+	border: 2px solid transparent;
+	border-radius: 999px;
+	background-clip: padding-box;
+	background-color: var(--color-scrollbar);
+}
+
+:hover::-webkit-scrollbar-thumb {
+	background-color: var(--color-scrollbar-board);
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+	background-color: var(--color-scrollbar-board-hover);
+}
+
 /* ── Copied from frontend/src/renderer/styles.css: pointer cursor ──
    Tailwind v4's preflight gives buttons `cursor: default`; the main app puts
    the pointer back on everything clickable, and not-allowed on disabled. */

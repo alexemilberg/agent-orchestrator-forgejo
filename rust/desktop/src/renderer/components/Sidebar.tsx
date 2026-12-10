@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
 import { StatusGlyph, statusLabel } from "./DaemonPanel";
@@ -85,117 +86,119 @@ export function Sidebar({
 				</Button>
 			</div>
 
-			<nav aria-label="Projects" className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-				{ready && !loading && projects.length === 0 ? (
-					<p className="m-0 px-1.5 py-1 text-caption text-passive">No projects yet</p>
-				) : (
-					<ul className="m-0 flex list-none flex-col p-0">
-						{projects.map((project) => {
-							const selected = project.id === selectedId;
-							const open = expanded.has(project.id);
-							const chats = sessionsByProject.get(project.id) ?? [];
-							const Icon = project.folderMissing ? FolderX : Folder;
-							return (
-								<li key={project.id}>
-									<div
-										className={cn(
-											"group/project flex h-8 items-center rounded-md text-control text-muted-foreground",
-											"hover:bg-interactive-hover hover:text-foreground",
-											selected && "bg-interactive-active text-foreground hover:bg-interactive-active",
-										)}
-									>
-										{/* The folder turns into a chevron under the pointer; it shows or hides the project's chats. */}
-										<button
-											type="button"
-											aria-expanded={open}
-											aria-label={`${open ? "Hide" : "Show"} chats in ${project.name}`}
-											title={open ? "Hide chats" : "Show chats"}
-											onClick={() => toggle(project.id)}
-											className="grid size-7 shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			<ScrollArea className="min-h-0 flex-1">
+				<nav aria-label="Projects" className="px-1.5 pb-2">
+					{ready && !loading && projects.length === 0 ? (
+						<p className="m-0 px-1.5 py-1 text-caption text-passive">No projects yet</p>
+					) : (
+						<ul className="m-0 flex list-none flex-col p-0">
+							{projects.map((project) => {
+								const selected = project.id === selectedId;
+								const open = expanded.has(project.id);
+								const chats = sessionsByProject.get(project.id) ?? [];
+								const Icon = project.folderMissing ? FolderX : Folder;
+								return (
+									<li key={project.id}>
+										<div
+											className={cn(
+												"group/project flex h-8 items-center rounded-md text-control text-muted-foreground",
+												"hover:bg-interactive-hover hover:text-foreground",
+												selected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+											)}
 										>
-											<Icon
-												aria-hidden
-												size={14}
-												className={cn("col-start-1 row-start-1 group-hover/project:opacity-0 group-has-[:focus-visible]/project:opacity-0", project.folderMissing && "text-passive")}
-											/>
-											<ChevronRight
-												aria-hidden
-												size={14}
-												className={cn(
-													"col-start-1 row-start-1 text-muted-foreground opacity-0 transition-[rotate] duration-150 ease-out group-hover/project:opacity-100 group-has-[:focus-visible]/project:opacity-100 motion-reduce:transition-none",
-													open && "rotate-90",
-												)}
-											/>
-										</button>
-										<button
-											type="button"
-											aria-current={selected ? "page" : undefined}
-											title={project.folderMissing ? `${project.path} (folder missing)` : project.path}
-											onClick={() => {
-												expand(project.id);
-												onSelect(project.id);
-											}}
-											className="flex h-full min-w-0 flex-1 items-center rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-										>
-											<span className="truncate">{project.name}</span>
-											{project.folderMissing ? <span className="sr-only">(folder missing)</span> : null}
-										</button>
-									</div>
-									{open ? (
-										chats.length > 0 ? (
-											<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
-												{chats.map((s) => {
-													const current = s.id === selectedSessionId;
-													const title = sessionTitle(s);
-													return (
-														<ChatContextMenu key={s.id} session={s}>
-															<li className="group/chat relative">
-																<button
-																	type="button"
-																	aria-current={current ? "page" : undefined}
-																	title={`${title} (${s.displayStatus})`}
-																	onClick={() => onSelectSession(project.id, s.id)}
-																	className={cn(
-																		"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
-																		"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-																		"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
-																		!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
-																		current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
-																	)}
-																>
-																	<SessionGlyph session={s} />
-																	<span className="truncate">{title}</span>
-																</button>
-																{!s.isTerminated ? (
-																	// Row actions show under the pointer or keyboard focus, as in the main app.
-																	<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
-																		<Button
-																			variant="quiet"
-																			size="icon-xs"
-																			aria-label={`End chat ${title}`}
-																			title="End chat"
-																			onClick={() => setEnding({ id: s.id, title })}
-																			className="hover:text-destructive focus-visible:text-destructive"
-																		>
-																			<CircleStop />
-																		</Button>
-																	</div>
-																) : null}
-															</li>
-														</ChatContextMenu>
-													);
-												})}
-											</ul>
-										) : (
-											<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">No chats yet</p>
-										)
-									) : null}
-								</li>
-							);
-						})}
-					</ul>
-				)}
-			</nav>
+											{/* The folder turns into a chevron under the pointer; it shows or hides the project's chats. */}
+											<button
+												type="button"
+												aria-expanded={open}
+												aria-label={`${open ? "Hide" : "Show"} chats in ${project.name}`}
+												title={open ? "Hide chats" : "Show chats"}
+												onClick={() => toggle(project.id)}
+												className="grid size-7 shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+											>
+												<Icon
+													aria-hidden
+													size={14}
+													className={cn("col-start-1 row-start-1 group-hover/project:opacity-0 group-has-[:focus-visible]/project:opacity-0", project.folderMissing && "text-passive")}
+												/>
+												<ChevronRight
+													aria-hidden
+													size={14}
+													className={cn(
+														"col-start-1 row-start-1 text-muted-foreground opacity-0 transition-[rotate] duration-150 ease-out group-hover/project:opacity-100 group-has-[:focus-visible]/project:opacity-100 motion-reduce:transition-none",
+														open && "rotate-90",
+													)}
+												/>
+											</button>
+											<button
+												type="button"
+												aria-current={selected ? "page" : undefined}
+												title={project.folderMissing ? `${project.path} (folder missing)` : project.path}
+												onClick={() => {
+													expand(project.id);
+													onSelect(project.id);
+												}}
+												className="flex h-full min-w-0 flex-1 items-center rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+											>
+												<span className="truncate">{project.name}</span>
+												{project.folderMissing ? <span className="sr-only">(folder missing)</span> : null}
+											</button>
+										</div>
+										{open ? (
+											chats.length > 0 ? (
+												<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
+													{chats.map((s) => {
+														const current = s.id === selectedSessionId;
+														const title = sessionTitle(s);
+														return (
+															<ChatContextMenu key={s.id} session={s}>
+																<li className="group/chat relative">
+																	<button
+																		type="button"
+																		aria-current={current ? "page" : undefined}
+																		title={`${title} (${s.displayStatus})`}
+																		onClick={() => onSelectSession(project.id, s.id)}
+																		className={cn(
+																			"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
+																			"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+																			"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
+																			!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
+																			current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
+																		)}
+																	>
+																		<SessionGlyph session={s} />
+																		<span className="truncate">{title}</span>
+																	</button>
+																	{!s.isTerminated ? (
+																		// Row actions show under the pointer or keyboard focus, as in the main app.
+																		<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
+																			<Button
+																				variant="quiet"
+																				size="icon-xs"
+																				aria-label={`End chat ${title}`}
+																				title="End chat"
+																				onClick={() => setEnding({ id: s.id, title })}
+																				className="hover:text-destructive focus-visible:text-destructive"
+																			>
+																				<CircleStop />
+																			</Button>
+																		</div>
+																	) : null}
+																</li>
+															</ChatContextMenu>
+														);
+													})}
+												</ul>
+											) : (
+												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">No chats yet</p>
+											)
+										) : null}
+									</li>
+								);
+							})}
+						</ul>
+					)}
+				</nav>
+			</ScrollArea>
 
 			{ready ? <UsageMeters usage={usage} /> : null}
 

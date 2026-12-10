@@ -23,6 +23,7 @@ import {
 	X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tab, TabStrip } from "@/components/ui/tab";
 import { cn } from "@/lib/utils";
 import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
@@ -190,13 +191,13 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					<div inert={activeDiff !== undefined} className="flex min-h-0 flex-1 flex-col">
 						<WorktreeNote session={session} />
 
-						<div
-							ref={scroller}
-							onScroll={(e) => {
+						<ScrollArea
+							viewportRef={scroller}
+							onViewportScroll={(e) => {
 								const el = e.currentTarget;
 								atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
 							}}
-							className="min-h-0 flex-1 overflow-y-auto"
+							className="min-h-0 flex-1"
 						>
 							<div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-6 py-6">
 								{session.provisionError ? (
@@ -217,7 +218,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
 								{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
 							</div>
-						</div>
+						</ScrollArea>
 
 						<Composer
 							sessionId={session.id}
