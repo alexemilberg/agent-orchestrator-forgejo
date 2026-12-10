@@ -13,6 +13,7 @@ import {
 	FilePen,
 	Info,
 	ListChecks,
+	MessageCircleQuestion,
 	PanelRight,
 	LoaderCircle,
 	ShieldCheck,
@@ -52,6 +53,7 @@ import {
 import { ChatInspector } from "./ChatInspector";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { harnessName } from "../lib/composer-settings";
+import { answerSummary, formComplete, formContent, formQuestions, pickOption, type InputAnswers } from "../lib/input-form";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
@@ -70,7 +72,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	const controller = conversation?.controller ?? "connecting";
 	const busy = controller === "busy";
 	const running = conversation?.turns.some((t) => t.state === "running") ?? false;
-	const waitingOnApproval = conversation?.activities.some((a) => a.activityKind === "approval" && a.status === "pending") ?? false;
+	const waitingOnApproval = conversation?.activities.some((a) => (a.activityKind === "approval" || a.activityKind === "user_input") && a.status === "pending") ?? false;
 
 	// Follow new content only while the reader is already at the bottom.
 	const scroller = useRef<HTMLDivElement>(null);
@@ -507,6 +509,7 @@ function ActivityStatus({ status }: { status: string }) {
 
 function ActivityItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
 	if (activity.activityKind === "approval") return <ApprovalItem activity={activity} sessionId={sessionId} />;
+	if (activity.activityKind === "user_input") return <QuestionItem activity={activity} sessionId={sessionId} />;
 	if (activity.activityKind === "system") {
 		return (
 			<div role="note" className="flex items-start gap-2 text-label text-muted-foreground">
@@ -572,6 +575,8 @@ function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity;
 	const [deciding, setDeciding] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const options = activity.detail?.options ?? [];
+	// A plan to approve (Cursor's create_plan) says what it is, not "asks to".
+	const plan = activity.detail?.plan as { overview?: string } | undefined;
 
 	if (activity.status !== "pending") {
 		const chosen = options.find((o) => o.id === activity.detail?.decision);
@@ -605,9 +610,16 @@ function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity;
 				<span aria-hidden className="w-3.5 shrink-0 text-center font-semibold text-status-in-review">
 					?
 				</span>
-				<span>
-					{agentName} asks to: <span className="font-medium">{activity.summary}</span>
-				</span>
+				{plan ? (
+					<span className="flex min-w-0 flex-col gap-1">
+						<span className="font-medium">{activity.summary}</span>
+						{plan.overview ? <span className="text-label text-muted-foreground">{plan.overview}</span> : null}
+					</span>
+				) : (
+					<span>
+						{agentName} asks to: <span className="font-medium">{activity.summary}</span>
+					</span>
+				)}
 			</div>
 			<div className="flex flex-wrap gap-2 pl-5.5">
 				{options.map((option, i) => (
@@ -621,6 +633,98 @@ function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity;
 						{deciding === option.id ? "…" : option.name}
 					</Button>
 				))}
+			</div>
+			{error ? (
+				<p role="alert" className="m-0 pl-5.5 text-label text-destructive">
+					{error}
+				</p>
+			) : null}
+		</div>
+	);
+}
+
+/**
+ * The agent's questions (a `user_input` form, such as Cursor's ask_question):
+ * each option is a toggle button, pressed when chosen. Answer sends the
+ * choices once every one-answer question has one; Skip declines.
+ */
+function QuestionItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
+	const agentName = useContext(AgentName);
+	const questions = useMemo(() => formQuestions(activity.detail), [activity.detail]);
+	const [answers, setAnswers] = useState<InputAnswers>({});
+	const [sending, setSending] = useState<"accept" | "decline" | null>(null);
+	const [error, setError] = useState<string | null>(null);
+
+	if (activity.status !== "pending") {
+		const response = activity.detail?.response as { action?: string; content?: unknown } | undefined;
+		const line =
+			activity.status === "resolved" && response?.action === "accept"
+				? `Answered: ${answerSummary(questions, response.content) || activity.summary}`
+				: activity.status === "resolved"
+					? `Skipped: ${activity.summary}`
+					: `No answer (the turn ended): ${activity.summary}`;
+		return (
+			<div className="flex items-center gap-2 text-label text-muted-foreground">
+				<MessageCircleQuestion aria-hidden size={14} className="shrink-0" />
+				<span className="min-w-0 flex-1 truncate" title={line}>
+					{line}
+				</span>
+			</div>
+		);
+	}
+
+	const send = async (action: "accept" | "decline") => {
+		if (!activity.requestId) return;
+		setSending(action);
+		setError(null);
+		const res = await api.resolveInput(sessionId, activity.requestId, action, action === "accept" ? formContent(questions, answers) : undefined);
+		if (!res.ok) {
+			setError(res.error.message);
+			setSending(null);
+		}
+	};
+
+	return (
+		<div role="group" aria-label={`Questions from ${agentName}`} className="flex flex-col gap-3 rounded-lg bg-card p-3">
+			<div className="flex items-start gap-2 text-body">
+				<span aria-hidden className="w-3.5 shrink-0 text-center font-semibold text-status-in-review">
+					?
+				</span>
+				<span>
+					{agentName} asks: <span className="font-medium">{activity.summary}</span>
+				</span>
+			</div>
+			{questions.map((question) => (
+				<div key={question.id} role="group" aria-label={question.prompt} className="flex flex-col gap-1.5 pl-5.5">
+					<span className="text-label text-muted-foreground">
+						{question.prompt}
+						{question.multiple ? " (any number)" : null}
+					</span>
+					<div className="flex flex-wrap gap-1.5">
+						{question.options.map((option) => (
+							<Button
+								key={option.id}
+								size="sm"
+								variant="secondary"
+								aria-pressed={answers[question.id]?.includes(option.id) ?? false}
+								disabled={sending !== null}
+								onClick={() => setAnswers((a) => pickOption(a, question, option.id))}
+							>
+								{/* The pressed fill alone is too faint to read a choice by. */}
+								{answers[question.id]?.includes(option.id) ? <Check aria-hidden className="size-3.5" /> : null}
+								{option.label}
+							</Button>
+						))}
+					</div>
+				</div>
+			))}
+			<div className="flex flex-wrap gap-2 pl-5.5">
+				<Button size="sm" variant="primary" disabled={sending !== null || !formComplete(questions, answers)} onClick={() => void send("accept")}>
+					{sending === "accept" ? "…" : "Answer"}
+				</Button>
+				<Button size="sm" variant="secondary" disabled={sending !== null} onClick={() => void send("decline")}>
+					{sending === "decline" ? "…" : "Skip"}
+				</Button>
 			</div>
 			{error ? (
 				<p role="alert" className="m-0 pl-5.5 text-label text-destructive">

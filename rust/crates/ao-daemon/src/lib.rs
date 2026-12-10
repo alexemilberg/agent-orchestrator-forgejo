@@ -9,6 +9,7 @@ pub mod accounts;
 pub mod agent;
 pub mod auth;
 pub mod chat;
+pub mod cursor;
 pub mod diff_stats;
 pub mod envelope;
 pub mod events;

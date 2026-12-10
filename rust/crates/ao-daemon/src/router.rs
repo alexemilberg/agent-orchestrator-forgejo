@@ -156,6 +156,10 @@ pub fn build(
             post(sessions::resolve_handler),
         )
         .route(
+            "/sessions/{id}/conversation/inputs/{request_id}/resolve",
+            post(sessions::resolve_input_handler),
+        )
+        .route(
             "/sessions/{id}/conversation/models",
             get(sessions::models_handler),
         )

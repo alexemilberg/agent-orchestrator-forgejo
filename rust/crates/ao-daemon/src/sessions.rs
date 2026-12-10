@@ -8,6 +8,8 @@
 //! - `POST /api/v1/sessions/{id}/conversation/messages`
 //! - `POST /api/v1/sessions/{id}/conversation/interrupt`
 //! - `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve`
+//! - `POST /api/v1/sessions/{id}/conversation/inputs/{requestId}/resolve`
+//!   (`ResolveConversationInputRequest`: Cursor's questions, see [`crate::cursor`])
 //! - `GET /api/v1/sessions/{id}/conversation/models`,
 //!   `PATCH /api/v1/sessions/{id}/conversation/settings` (model and
 //!   permission mode; see [`crate::settings`])
@@ -109,6 +111,16 @@ pub struct SendInput {
 pub struct ResolveInput {
     #[serde(default)]
     pub decision_id: String,
+}
+
+/// `ResolveConversationInputRequest`: `action` is `accept`, `decline` or
+/// `cancel`; `content` holds the answers for `accept`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ResolveInputRequest {
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub content: Option<Value>,
 }
 
 fn not_found() -> ApiError {
@@ -684,6 +696,31 @@ impl Sessions {
         self.ask(id, move |reply| Command::Resolve {
             request_id,
             option_id: decision,
+            reply,
+        })
+        .await
+    }
+
+    /// `POST .../conversation/inputs/{requestId}/resolve`.
+    pub async fn resolve_input(
+        &self,
+        id: &str,
+        request_id: &str,
+        input: ResolveInputRequest,
+    ) -> Result<(), ApiError> {
+        let action = input.action.trim().to_string();
+        if action.is_empty() {
+            return Err(ApiError::bad_request(
+                "CHAT_INPUT_ACTION_REQUIRED",
+                "action is required: accept, decline or cancel",
+            ));
+        }
+        let request_id = request_id.to_string();
+        let content = input.content.unwrap_or_else(|| json!({}));
+        self.ask(id, move |reply| Command::ResolveInput {
+            request_id,
+            action,
+            content,
             reply,
         })
         .await
@@ -1291,6 +1328,15 @@ pub async fn resolve_handler(
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     s.resolve(&id, &request_id, parse(&body)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn resolve_input_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath((id, request_id)): UrlPath<(String, String)>,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    s.resolve_input(&id, &request_id, parse(&body)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

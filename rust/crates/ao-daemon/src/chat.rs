@@ -28,8 +28,9 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use ao_acp::{
-    AcpError, AgentProcess, Client, ConfigOption, Incoming, LaunchSpec, PermissionOutcome,
-    PermissionResponder, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    AcpError, AgentProcess, Client, ConfigOption, ExtensionRequest, ExtensionResponder, Incoming,
+    LaunchSpec, PermissionOutcome, PermissionResponder, SessionUpdate, StopReason, ToolCall,
+    ToolCallUpdate,
 };
 use ao_store::conversation::{self, ActivityPatch, NewActivity, NewMessage};
 use ao_store::sessions::{self, SessionPatch, activity};
@@ -43,6 +44,7 @@ use crate::{diff_stats, file_diff};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::agent::Harness;
+use crate::cursor;
 use crate::envelope::ApiError;
 use crate::settings::{self, Answers, Change};
 
@@ -59,6 +61,14 @@ pub enum Command {
     Resolve {
         request_id: String,
         option_id: String,
+        reply: oneshot::Sender<Result<(), ApiError>>,
+    },
+    /// Answers a structured input request (`user_input`): `action` is
+    /// `accept` (with `content`), `decline` or `cancel`.
+    ResolveInput {
+        request_id: String,
+        action: String,
+        content: Value,
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
     /// Changes the model and/or permission mode now (the running turn may
@@ -162,11 +172,38 @@ struct Running {
     handle: JoinHandle<Result<StopReason, AcpError>>,
 }
 
+/// Something the agent waits on the user for: a permission request, or one
+/// of Cursor's own (see `cursor`).
 struct Approval {
     activity_id: String,
     turn_id: Option<String>,
+    /// The decisions offered (none for questions, which take a form).
     options: Vec<String>,
-    responder: PermissionResponder,
+    answer: Answer,
+}
+
+/// How to give the agent the user's decision.
+enum Answer {
+    Permission(PermissionResponder),
+    /// Cursor's plan approval.
+    CursorPlan(ExtensionResponder),
+    /// Cursor's questions, answered through `inputs/{requestId}/resolve`.
+    CursorQuestions {
+        responder: ExtensionResponder,
+        questions: cursor::Questions,
+    },
+}
+
+impl Answer {
+    /// Tells the agent nobody will decide (an interrupt, the chat ending).
+    fn cancel(self) {
+        match self {
+            Answer::Permission(responder) => responder.respond(PermissionOutcome::Cancelled),
+            Answer::CursorPlan(responder) | Answer::CursorQuestions { responder, .. } => {
+                responder.respond(cursor::cancelled())
+            }
+        }
+    }
 }
 
 struct Actor {
@@ -271,9 +308,15 @@ impl Actor {
                 format!("{e}\n{tail}")
             }
         };
+        // Cursor offers its question and plan tools only to a client that
+        // says it handles them.
+        let extra = match self.harness {
+            Harness::Cursor => cursor::client_capabilities(),
+            _ => Value::Null,
+        };
         let caps = process
             .client
-            .initialize("aors", crate::VERSION)
+            .initialize_with("aors", crate::VERSION, &extra)
             .await
             .map_err(|e| format!("The agent did not start: {}", explain(e)))?;
 
@@ -562,7 +605,7 @@ impl Actor {
         terminated: bool,
     ) {
         for (_, approval) in self.approvals.drain() {
-            approval.responder.respond(PermissionOutcome::Cancelled);
+            approval.answer.cancel();
         }
         let running = self.running.take().map(|r| {
             r.handle.abort();
@@ -613,6 +656,7 @@ impl Actor {
                 let _ = reply.send(Err(driver_unavailable()));
             }
             Command::Resolve { reply, .. }
+            | Command::ResolveInput { reply, .. }
             | Command::Settings { reply, .. }
             | Command::Restart { reply, .. } => {
                 let _ = reply.send(Err(driver_unavailable()));
@@ -830,6 +874,14 @@ impl Actor {
             } => {
                 let _ = reply.send(self.resolve(&request_id, &option_id).await);
             }
+            Command::ResolveInput {
+                request_id,
+                action,
+                content,
+                reply,
+            } => {
+                let _ = reply.send(self.resolve_input(&request_id, &action, &content).await);
+            }
             Command::Settings { change, reply } => {
                 let _ = reply.send(self.change_settings(change).await);
             }
@@ -846,11 +898,15 @@ impl Actor {
 
     async fn resolve(&mut self, request_id: &str, option_id: &str) -> Result<(), ApiError> {
         let Some(approval) = self.approvals.remove(request_id) else {
-            return Err(ApiError::conflict(
-                "CHAT_REQUEST_NOT_PENDING",
-                "This request is no longer waiting for a decision.",
-            ));
+            return Err(not_pending());
         };
+        if matches!(approval.answer, Answer::CursorQuestions { .. }) {
+            self.approvals.insert(request_id.to_string(), approval);
+            return Err(ApiError::bad_request(
+                "CHAT_INPUT_REQUIRED",
+                "This request asks questions: answer it through inputs/{requestId}/resolve.",
+            ));
+        }
         if !approval.options.iter().any(|o| o == option_id) {
             self.approvals.insert(request_id.to_string(), approval);
             return Err(ApiError::bad_request(
@@ -858,11 +914,77 @@ impl Actor {
                 "That choice was not offered for this request.",
             ));
         }
-        approval
-            .responder
-            .respond(PermissionOutcome::Selected(option_id.to_string()));
-        let activity_id = approval.activity_id;
-        let option = option_id.to_string();
+        match approval.answer {
+            Answer::Permission(responder) => {
+                responder.respond(PermissionOutcome::Selected(option_id.to_string()))
+            }
+            Answer::CursorPlan(responder) => responder.respond(cursor::plan_outcome(option_id)),
+            Answer::CursorQuestions { .. } => unreachable!("handled above"),
+        }
+        self.settle(approval.activity_id, "decision", json!(option_id))
+            .await;
+        Ok(())
+    }
+
+    /// `inputs/{requestId}/resolve`: answers Cursor's questions (`accept`
+    /// with `content`), skips them (`decline`) or cancels them (`cancel`).
+    async fn resolve_input(
+        &mut self,
+        request_id: &str,
+        action: &str,
+        content: &Value,
+    ) -> Result<(), ApiError> {
+        let Some(approval) = self.approvals.remove(request_id) else {
+            return Err(not_pending());
+        };
+        let Answer::CursorQuestions {
+            responder,
+            questions,
+        } = approval.answer
+        else {
+            self.approvals.insert(request_id.to_string(), approval);
+            return Err(ApiError::bad_request(
+                "CHAT_DECISION_REQUIRED",
+                "This request takes a decision: resolve it through approvals/{requestId}/resolve.",
+            ));
+        };
+        let answer = match action {
+            "accept" => questions.answered(content),
+            "decline" => Ok(cursor::skipped()),
+            "cancel" => Ok(cursor::cancelled()),
+            other => Err(format!(
+                "Unknown action {other:?}: use accept, decline or cancel."
+            )),
+        };
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(message) => {
+                self.approvals.insert(
+                    request_id.to_string(),
+                    Approval {
+                        answer: Answer::CursorQuestions {
+                            responder,
+                            questions,
+                        },
+                        ..approval
+                    },
+                );
+                return Err(ApiError::bad_request("CHAT_INPUT_INVALID", message));
+            }
+        };
+        responder.respond(answer);
+        self.settle(
+            approval.activity_id,
+            "response",
+            json!({ "action": action, "content": content }),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Records the user's answer (`detail[key] = value`) on a waiting
+    /// activity, and that the chat is active again once nothing else waits.
+    async fn settle(&mut self, activity_id: String, key: &'static str, value: Value) {
         let id = self.session_id.clone();
         let still_waiting = !self.approvals.is_empty();
         self.commit(move |c| {
@@ -870,7 +992,7 @@ impl Actor {
             let mut detail = conversation::get_activity(c, &activity_id)?
                 .map(|a| a.detail)
                 .unwrap_or(json!({}));
-            detail["decision"] = json!(option);
+            detail[key] = value;
             conversation::update_activity(
                 c,
                 &activity_id,
@@ -895,7 +1017,6 @@ impl Actor {
             Ok(())
         })
         .await;
-        Ok(())
     }
 
     /// Answers "cancelled" to pending approvals (of one turn, or all).
@@ -912,7 +1033,7 @@ impl Actor {
         let mut activities = Vec::new();
         for id in ids {
             if let Some(approval) = self.approvals.remove(&id) {
-                approval.responder.respond(PermissionOutcome::Cancelled);
+                approval.answer.cancel();
                 activities.push(approval.activity_id);
             }
         }
@@ -1040,6 +1161,7 @@ impl Actor {
         match incoming {
             Incoming::Update { update, .. } => self.update(update).await,
             Incoming::PermissionRequest(request) => self.permission(request).await,
+            Incoming::Extension(request) => self.extension(request).await,
             Incoming::Closed { .. } => {}
         }
     }
@@ -1224,51 +1346,11 @@ impl Actor {
                 }
             }
             SessionUpdate::Plan { entries } => {
-                running.message_id = None;
                 let entries: Vec<Value> = entries
                     .iter()
                     .map(|e| json!({ "content": e.content, "status": e.status, "priority": e.priority }))
                     .collect();
-                let detail = json!({ "entries": entries });
-                match running.plan_id.clone() {
-                    Some(plan) => {
-                        self.commit(move |c| {
-                            conversation::update_activity(
-                                c,
-                                &plan,
-                                &ActivityPatch {
-                                    detail: Some(detail),
-                                    ..Default::default()
-                                },
-                                Utc::now(),
-                            )
-                        })
-                        .await;
-                    }
-                    None => {
-                        let plan = new_id("act");
-                        running.plan_id = Some(plan.clone());
-                        self.commit(move |c| {
-                            conversation::insert_activity(
-                                c,
-                                NewActivity {
-                                    id: &plan,
-                                    session_id: &sid,
-                                    turn_id: Some(&turn),
-                                    activity_kind: "plan",
-                                    status: "running",
-                                    summary: "Plan",
-                                    detail: &detail,
-                                    request_id: "",
-                                    provider_item_id: "",
-                                },
-                                Utc::now(),
-                            )
-                            .map(|_| ())
-                        })
-                        .await;
-                    }
-                }
+                self.upsert_plan(json!({ "entries": entries })).await;
             }
             SessionUpdate::SessionInfo { .. }
             | SessionUpdate::ConfigOptions(_)
@@ -1304,47 +1386,83 @@ impl Actor {
         }
     }
 
-    async fn permission(&mut self, request: ao_acp::PermissionRequest) {
-        let (facts, responder) = request.into_parts();
-        if let Some(option) = self.auto_approval(&facts) {
-            responder.respond(PermissionOutcome::Selected(option));
+    /// The running turn's plan activity, created on its first report and
+    /// replaced in place after.
+    async fn upsert_plan(&mut self, detail: Value) {
+        let Some(running) = self.running.as_mut() else {
             return;
+        };
+        running.message_id = None;
+        let turn = running.turn_id.clone();
+        let sid = self.session_id.clone();
+        match running.plan_id.clone() {
+            Some(plan) => {
+                self.commit(move |c| {
+                    conversation::update_activity(
+                        c,
+                        &plan,
+                        &ActivityPatch {
+                            detail: Some(detail),
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )
+                })
+                .await;
+            }
+            None => {
+                let plan = new_id("act");
+                running.plan_id = Some(plan.clone());
+                self.commit(move |c| {
+                    conversation::insert_activity(
+                        c,
+                        NewActivity {
+                            id: &plan,
+                            session_id: &sid,
+                            turn_id: Some(&turn),
+                            activity_kind: "plan",
+                            status: "running",
+                            summary: "Plan",
+                            detail: &detail,
+                            request_id: "",
+                            provider_item_id: "",
+                        },
+                        Utc::now(),
+                    )
+                    .map(|_| ())
+                })
+                .await;
+            }
         }
+    }
+
+    /// Records a pending `kind` activity (`approval`, `user_input`) for the
+    /// user to answer, and that the chat waits for them.
+    async fn wait_for_user(
+        &mut self,
+        kind: &'static str,
+        summary: String,
+        detail: Value,
+        item: String,
+        options: Vec<String>,
+        answer: Answer,
+    ) {
         let request_id = new_id("req");
         let activity_id = new_id("act");
         let turn = self.running.as_mut().map(|r| {
             r.message_id = None;
             r.turn_id.clone()
         });
-        let options: Vec<Value> = facts
-            .options
-            .iter()
-            .map(|o| json!({ "id": o.option_id, "name": o.name, "kind": o.kind }))
-            .collect();
-        let summary = facts
-            .tool_call
-            .title
-            .clone()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| "Allow the agent to continue?".to_string());
-        let detail = json!({
-            "options": options,
-            "toolCallId": facts.tool_call.tool_call_id,
-            "toolKind": facts.tool_call.kind,
-            "rawInput": facts.tool_call.raw_input,
-            "locations": facts.tool_call.locations,
-        });
         self.approvals.insert(
             request_id.clone(),
             Approval {
                 activity_id: activity_id.clone(),
                 turn_id: turn.clone(),
-                options: facts.options.iter().map(|o| o.option_id.clone()).collect(),
-                responder,
+                options,
+                answer,
             },
         );
         let sid = self.session_id.clone();
-        let item = facts.tool_call.tool_call_id.clone();
         self.commit(move |c| {
             let now = Utc::now();
             conversation::insert_activity(
@@ -1353,7 +1471,7 @@ impl Actor {
                     id: &activity_id,
                     session_id: &sid,
                     turn_id: turn.as_deref(),
-                    activity_kind: "approval",
+                    activity_kind: kind,
                     status: "pending",
                     summary: &summary,
                     detail: &detail,
@@ -1373,6 +1491,96 @@ impl Actor {
             )?;
             Ok(())
         })
+        .await;
+    }
+
+    /// The agent's own requests: Cursor's (see `cursor`); anything else is
+    /// answered "method not found".
+    async fn extension(&mut self, request: ExtensionRequest) {
+        let ExtensionRequest {
+            method,
+            params,
+            responder,
+            ..
+        } = request;
+        match cursor::method(&method) {
+            cursor::TASK => responder.respond(json!({})),
+            cursor::CREATE_PLAN => {
+                let plan = cursor::parse_plan(&params);
+                self.upsert_plan(json!({
+                    "entries": plan.entries,
+                    "overview": plan.overview,
+                    "markdown": plan.markdown,
+                }))
+                .await;
+                let detail = json!({
+                    "options": cursor::plan_options(),
+                    "toolCallId": plan.tool_call_id,
+                    "plan": { "overview": plan.overview, "markdown": plan.markdown },
+                });
+                self.wait_for_user(
+                    "approval",
+                    plan.summary,
+                    detail,
+                    plan.tool_call_id,
+                    vec![cursor::PLAN_ACCEPT.into(), cursor::PLAN_REJECT.into()],
+                    Answer::CursorPlan(responder),
+                )
+                .await;
+            }
+            cursor::ASK_QUESTION => match cursor::parse_questions(&params) {
+                Ok(questions) => {
+                    self.wait_for_user(
+                        "user_input",
+                        questions.message.clone(),
+                        questions.detail(),
+                        questions.tool_call_id.clone(),
+                        Vec::new(),
+                        Answer::CursorQuestions {
+                            responder,
+                            questions,
+                        },
+                    )
+                    .await;
+                }
+                Err(message) => responder.fail(-32602, message),
+            },
+            _ => responder.not_handled(),
+        }
+    }
+
+    async fn permission(&mut self, request: ao_acp::PermissionRequest) {
+        let (facts, responder) = request.into_parts();
+        if let Some(option) = self.auto_approval(&facts) {
+            responder.respond(PermissionOutcome::Selected(option));
+            return;
+        }
+        let options: Vec<Value> = facts
+            .options
+            .iter()
+            .map(|o| json!({ "id": o.option_id, "name": o.name, "kind": o.kind }))
+            .collect();
+        let summary = facts
+            .tool_call
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Allow the agent to continue?".to_string());
+        let detail = json!({
+            "options": options,
+            "toolCallId": facts.tool_call.tool_call_id,
+            "toolKind": facts.tool_call.kind,
+            "rawInput": facts.tool_call.raw_input,
+            "locations": facts.tool_call.locations,
+        });
+        self.wait_for_user(
+            "approval",
+            summary,
+            detail,
+            facts.tool_call.tool_call_id.clone(),
+            facts.options.iter().map(|o| o.option_id.clone()).collect(),
+            Answer::Permission(responder),
+        )
         .await;
     }
 
@@ -1513,6 +1721,13 @@ fn update_tool(
             detail: Some(detail),
         },
         Utc::now(),
+    )
+}
+
+fn not_pending() -> ApiError {
+    ApiError::conflict(
+        "CHAT_REQUEST_NOT_PENDING",
+        "This request is no longer waiting for a decision.",
     )
 }
 

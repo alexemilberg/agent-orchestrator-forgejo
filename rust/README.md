@@ -82,6 +82,7 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
+| `POST /api/v1/sessions/{id}/conversation/inputs/{requestId}/resolve` | token | `ResolveConversationInputRequest` (`action`: `accept` with `content` (question id → option id, or a list), `decline` or `cancel`) → 204. Errors: `CHAT_INPUT_ACTION_REQUIRED`, `CHAT_INPUT_INVALID`, `CHAT_DECISION_REQUIRED` (an approval, not a question); a question sent to `approvals/…` is `CHAT_INPUT_REQUIRED` |
 |latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-AO-Event-After` |
 
 Projects follow the Go rules: the id comes from the folder name (accents
@@ -161,9 +162,28 @@ queued the change is refused with `CHAT_BUSY`. A chat whose agent is not
 running just stores the mode and starts with it. Cursor keeps no session
 before its first prompt and answers a load for one with "invalid params …
 not found"; the daemon treats that as a lost conversation and, with no turns
-to lose, starts a new one without a note. Cursor's own extension requests
-(`_cursor/ask_question`, `_cursor/create_plan`, …) are answered "method not
-found" for now.
+to lose, starts a new one without a note.
+
+Cursor's own requests (`crates/ao-daemon/src/cursor.rs`) are answered as the
+Go driver did. Cursor sends them unprefixed (`cursor/task`, not `_cursor/…`).
+`ao-acp` passes every agent request it does not answer itself to the chat,
+which answers the ones it knows and "method not found" otherwise:
+
+- `cursor/task` (a subagent started) gets an empty answer; its work arrives
+  as ordinary updates.
+- `cursor/create_plan` puts its todos in the turn's plan (with the overview
+  and Markdown) and asks with an `approval` activity, "Approve plan" /
+  "Reject plan", resolved like any other; Cursor gets `accepted`, `rejected`
+  or `cancelled`.
+- `cursor/ask_question` becomes a pending `user_input` activity in the Go
+  shape (`inputMode: "form"`, `message`, a JSON-schema `schema` with one
+  property per question, `oneOf` for one answer, `items.anyOf` for several).
+  It is answered through `inputs/{requestId}/resolve`; Cursor gets `answered`
+  with the chosen option ids, `skipped` (decline) or `cancelled`. The chat
+  shows it as a card with a toggle button per option.
+
+An interrupt or the chat ending answers whatever is still waiting
+"cancelled".
 
 What the Claude driver does, in the shapes the Node `claude-agent-acp` adapter used
 (so the daemon and the old app's extensions see the same thing):
@@ -205,7 +225,8 @@ The same binary plays OpenCode, Cursor and Grok when run as they are (`opencode
 acp`, `cursor-agent acp`, `grok agent stdio`): point
 `AORS_OPENCODE_EXECUTABLE`, `AORS_CURSOR_EXECUTABLE` or `AORS_GROK_EXECUTABLE`
 at `$PWD/target/debug/fake-acp-agent`. A prompt containing "flags" answers
-with how it was launched.
+with how it was launched; as Cursor, "cursortask", "cursorplan" and
+"cursorask" send that `cursor/…` request and reply with the answer.
 
 Or keep the real driver and script Claude Code itself:
 

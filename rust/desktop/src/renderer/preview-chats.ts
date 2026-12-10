@@ -144,6 +144,19 @@ export function createPreviewChats(emit: Emit) {
 			{ id: "always", name: "Always allow", kind: "allow_always" },
 			{ id: "reject", name: "Reject", kind: "reject_once" },
 		] }, "req-1"));
+		// A structured question, as Cursor's ask_question arrives (see lib/input-form.ts).
+		conv.activities.push(act(t3.id, "user_input", "pending", "Two quick choices", {
+			inputMode: "form",
+			message: "Two quick choices",
+			schema: {
+				type: "object",
+				required: ["style", "extras"],
+				properties: {
+					style: { title: "Test style?", type: "string", oneOf: [{ const: "unit", title: "Unit test" }, { const: "proptest", title: "Property test" }] },
+					extras: { title: "Also cover?", type: "array", items: { anyOf: [{ const: "unicode", title: "Unicode" }, { const: "whitespace", title: "Whitespace only" }] } },
+				},
+			},
+		}, "req-2"));
 		chats.set(id, { view: view(id, "agent-orchestrator", "Explain the parser", "needs_input"), conv, timers: [] });
 	};
 	seed();
@@ -280,6 +293,15 @@ export function createPreviewChats(emit: Emit) {
 				chat.conv.activities.push({ kind: "activity", id: `e${approval.id}`, sequence: ++chat.conv.latestSequence, revision: 1, activityKind: "file_change", status: allowed ? "completed" : "failed", summary: "Edit src/lib.rs", createdAt: now(), turnId: turn?.id });
 				chat.conv.messages.push({ kind: "message", id: `d${approval.id}`, sequence: ++chat.conv.latestSequence, revision: 1, role: "assistant", origin: "provider", text: allowed ? "Added `parse_empty_input_returns_default` to `src/lib.rs`." : "Okay, I left `src/lib.rs` as it is.", streaming: false, createdAt: now(), turnId: turn?.id });
 				if (turn) turn.state = "completed";
+				touch(chat, "idle");
+				return ok(204, null);
+			}
+			if (parts[3] === "inputs") {
+				const input = chat.conv.activities.find((a) => a.requestId === parts[4] && a.status === "pending");
+				if (!input) return ok(409, { error: "conflict", code: "CHAT_REQUEST_NOT_PENDING", message: "This request is no longer waiting for a decision." });
+				const body = req.body as { action?: string; content?: unknown };
+				input.status = "resolved";
+				input.detail = { ...input.detail, response: { action: body?.action, content: body?.content } };
 				touch(chat, "idle");
 				return ok(204, null);
 			}

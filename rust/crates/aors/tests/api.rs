@@ -1985,6 +1985,174 @@ async fn a_cursor_chat_without_messages_restarts_cleanly() {
     d.stop().await;
 }
 
+/// The JSON the fake Cursor got back, from its last reply ("<method>: <json>").
+fn cursor_got(conv: &Value) -> Value {
+    let text = texts(conv, "assistant").last().cloned().unwrap_or_default();
+    let (_, json) = text.split_once(": ").expect("a method and its answer");
+    serde_json::from_str(json).expect("the answer as JSON")
+}
+
+/// The first pending activity of `kind`.
+async fn pending(d: &Daemon, sid: &str, kind: &str) -> Value {
+    let conv = wait_for(d, sid, kind, |c| {
+        activities(c, kind).iter().any(|a| a["status"] == "pending")
+    })
+    .await;
+    activities(&conv, kind)
+        .into_iter()
+        .find(|a| a["status"] == "pending")
+        .cloned()
+        .unwrap()
+}
+
+/// Cursor's own requests, as the Go driver answered them: a subagent is
+/// acknowledged, a plan becomes the turn's plan and an approval, and
+/// questions wait for answers through `inputs/{requestId}/resolve`.
+#[tokio::test]
+async fn cursor_tasks_plans_and_questions() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "asks").await;
+    let sid = spawn_harness_chat(&d, &project_id, "cursor", json!({})).await;
+    let path = |rest: String| format!("/sessions/{sid}/conversation{rest}");
+    let post = |rest: String, body: Value| d.json(reqwest::Method::POST, path(rest), Some(body));
+
+    // A subagent: an empty answer, nothing to decide.
+    send(&d, &sid, "cursortask").await;
+    let conv = wait_for(&d, &sid, "the task turn", |c| all_done(c, 2)).await;
+    assert_eq!(cursor_got(&conv), json!({}));
+
+    // A plan: the turn's plan, and an approval.
+    send(&d, &sid, "cursorplan").await;
+    let approval = pending(&d, &sid, "approval").await;
+    assert_eq!(approval["summary"], "Approve Cursor plan: Add auth");
+    assert_eq!(
+        approval["detail"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["accept", "reject"]
+    );
+    let conv = conversation(&d, &sid).await;
+    let plan = activities(&conv, "plan")[0];
+    assert_eq!(plan["detail"]["entries"][0]["content"], "Schema");
+    assert_eq!(plan["detail"]["entries"][0]["status"], "completed");
+    assert_eq!(plan["detail"]["markdown"], "# Add auth");
+    let plan_request = approval["requestId"].as_str().unwrap().to_string();
+    let (status, body) = post(
+        format!("/approvals/{plan_request}/resolve"),
+        json!({ "decisionId": "accept" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let conv = wait_for(&d, &sid, "the plan turn", |c| all_done(c, 3)).await;
+    assert_eq!(
+        cursor_got(&conv),
+        json!({ "outcome": { "outcome": "accepted" } })
+    );
+
+    // Questions: a form, answered through inputs/…/resolve.
+    send(&d, &sid, "cursorask").await;
+    let question = pending(&d, &sid, "user_input").await;
+    assert_eq!(question["summary"], "A few choices");
+    assert_eq!(question["detail"]["inputMode"], "form");
+    assert_eq!(
+        question["detail"]["schema"]["required"],
+        json!(["db", "extras"])
+    );
+    assert_eq!(session(&d, &sid).await["status"], "needs_input");
+    let ask = question["requestId"].as_str().unwrap().to_string();
+    let (status, body) = post(
+        format!("/approvals/{ask}/resolve"),
+        json!({ "decisionId": "pg" }),
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_INPUT_REQUIRED"))
+    );
+    let (status, body) = post(
+        format!("/inputs/{ask}/resolve"),
+        json!({ "action": "accept", "content": { "db": "mysql", "extras": [] } }),
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_INPUT_INVALID"))
+    );
+    let (status, body) = post(format!("/inputs/{ask}/resolve"), json!({})).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("CHAT_INPUT_ACTION_REQUIRED"))
+    );
+    let (status, body) = post(
+        format!("/inputs/{plan_request}/resolve"),
+        json!({ "action": "decline" }),
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("CHAT_REQUEST_NOT_PENDING"))
+    );
+    let (status, body) = post(
+        format!("/inputs/{ask}/resolve"),
+        json!({ "action": "accept", "content": { "db": "pg", "extras": ["auth"] } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let conv = wait_for(&d, &sid, "the answered turn", |c| all_done(c, 4)).await;
+    assert_eq!(
+        cursor_got(&conv),
+        json!({ "outcome": { "outcome": "answered", "answers": [
+            { "questionId": "db", "selectedOptionIds": ["pg"] },
+            { "questionId": "extras", "selectedOptionIds": ["auth"] } ] } })
+    );
+    let answered = activities(&conv, "user_input")[0];
+    assert_eq!(answered["status"], "resolved");
+    assert_eq!(answered["detail"]["response"]["action"], "accept");
+
+    // Skipped.
+    send(&d, &sid, "cursorask").await;
+    let ask = pending(&d, &sid, "user_input").await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _) = post(
+        format!("/inputs/{ask}/resolve"),
+        json!({ "action": "decline" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let conv = wait_for(&d, &sid, "the skipped turn", |c| all_done(c, 5)).await;
+    assert_eq!(
+        cursor_got(&conv),
+        json!({ "outcome": { "outcome": "skipped" } })
+    );
+
+    // Cancelled by an interrupt.
+    send(&d, &sid, "cursorask").await;
+    pending(&d, &sid, "user_input").await;
+    let (status, _) = post("/interrupt".into(), json!({})).await;
+    assert!(status.is_success(), "{status}");
+    let conv = wait_for(&d, &sid, "the interrupted turn", |c| {
+        all_done(c, 6)
+            && activities(c, "user_input")
+                .iter()
+                .any(|a| a["status"] == "cancelled")
+    })
+    .await;
+    assert!(
+        texts(&conv, "assistant")
+            .last()
+            .is_some_and(|t| t.contains("cancelled")),
+        "{conv}"
+    );
+    d.stop().await;
+}
+
 /// Grok: no mode option, so every mode is the launch's: auto is
 /// `_meta.autoMode`, bypass `--always-approve`. A stopped chat keeps its
 /// mode and starts with it.
