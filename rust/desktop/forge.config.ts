@@ -4,16 +4,16 @@ import type { ForgeConfig } from "@electron-forge/shared-types";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import MakerAppImage from "./makers/maker-appimage";
 import MakerNSIS from "./makers/maker-nsis";
-import { APP_ID } from "./src/shared/app-id";
+import { APP_ID, INSTALLER_GUID } from "./src/shared/app-id";
 
-// `npm start` runs the app against a locally built `aors`. `npm run package`
+// `npm start` runs the app against a locally built `orcd`. `npm run package`
 // and `npm run make` first run scripts/prepare-package.mjs, which builds what
-// a packaged app carries in its resources folder: the release `aors`, which
-// also drives Claude Code (`aors claude-acp`; see resolveDaemonBinary in
+// a packaged app carries in its resources folder: the release `orcd`, which
+// also drives Claude Code (`orcd claude-acp`; see resolveDaemonBinary in
 // src/main/daemon-protocol.ts). No Node runtime is bundled. Releases are made by
 // .github/workflows/rust-release.yml, for Windows x64 and Linux x64.
 const rustDir = path.resolve(__dirname, "..");
-const daemon = path.join(rustDir, "target", "release", process.platform === "win32" ? "aors.exe" : "aors");
+const daemon = path.join(rustDir, "target", "release", process.platform === "win32" ? "orcd.exe" : "orcd");
 
 // The app is English-only, so Chromium's other 54 translations (~48 MB) go.
 const KEEP_LOCALES = new Set(["en-US.pak"]);
@@ -47,19 +47,19 @@ const config: ForgeConfig = {
 	makers: [
 		// Installs per user into %LOCALAPPDATA%\Programs\orc by default, with
 		// Start menu and desktop shortcuts and an uninstaller. App state stays
-		// in ~/.ao/rust (see src/main/daemon-protocol.ts).
+		// in ~/.orc (see src/main/daemon-protocol.ts).
 		new MakerNSIS(
 			{
 				appId: APP_ID,
 				productName: "orc",
 				executableName: "orc",
 				icon: "assets/icon.ico",
-				nsis: { artifactName: "orc-${version}-windows-x64-setup.${ext}" },
+				nsis: { artifactName: "orc-${version}-windows-x64-setup.${ext}", guid: INSTALLER_GUID },
 			},
 			["win32"],
 		),
 		// One self-contained, self-updating executable for any distribution.
-		// App state stays in ~/.ao/rust.
+		// App state stays in ~/.orc.
 		new MakerAppImage(
 			{
 				appId: APP_ID,

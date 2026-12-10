@@ -1,7 +1,7 @@
-# Rust port
+# orc
 
-A from-scratch port of the Agent Orchestrator daemon to Rust, plus a slim
-Electron app (orc) to drive it. It grows in small phases; each one ends with
+orcd, a from-scratch Rust daemon, plus orc, a slim Electron app that drives
+it. It grows in small phases; each one ends with
 something that runs. It replaces the old Go backend and Electron app, which
 are no longer developed here: they are kept for reference as the
 `legacy/agent-orchestrator` submodule (see the [top-level README](../README.md)).
@@ -9,11 +9,11 @@ Paths below that start with `backend/` or `frontend/` are in that submodule.
 
 | Path | What it is |
 | --- | --- |
-| `crates/ao-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, chat sessions (start, resume), the change stream |
-| `crates/ao-acp` | An Agent Client Protocol client: JSON-RPC over an agent process's stdio |
-| `crates/ao-claude` | Our own Claude Code driver: an ACP agent over Claude Code's headless stream-json protocol, served by `aors claude-acp` (see [Chat](#chat)) |
-| `crates/ao-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
-| `crates/aors` | The `aors` binary (`serve`, `status`, `version`, `claude-acp`); `fake-acp-agent`, a scripted ACP agent, and `fake-claude`, a scripted Claude Code, for tests and demos; the end-to-end tests (`tests/api.rs`), which run them |
+| `crates/orc-daemon` | The daemon library: state paths, run file, single-instance lock, token guard, HTTP routes, projects, chat sessions (start, resume), the change stream |
+| `crates/orc-acp` | An Agent Client Protocol client: JSON-RPC over an agent process's stdio |
+| `crates/orc-claude` | Our own Claude Code driver: an ACP agent over Claude Code's headless stream-json protocol, served by `orcd claude-acp` (see [Chat](#chat)) |
+| `crates/orc-store` | SQLite storage: versioned migrations, projects, sessions and their conversations, the `change_log` and its live broadcast |
+| `crates/orcd` | The `orcd` binary (`serve`, `status`, `version`, `claude-acp`); `fake-acp-agent`, a scripted ACP agent, and `fake-claude`, a scripted Claude Code, for tests and demos; the end-to-end tests (`tests/api.rs`), which run them |
 | `desktop/` | Slim Electron + React supervisor (shadcn primitives, design tokens taken over from the old app) |
 | `tools/release` | The port's own version: check and bump it (see [Releases](#releases)) |
 
@@ -21,7 +21,7 @@ Crates for later phases are added when they are needed.
 
 ## Phases
 
-- [x] **0. Scaffold.** `aors serve` on loopback with health probes, a
+- [x] **0. Scaffold.** `orcd serve` on loopback with health probes, a
   token-guarded `/api/v1`, a run file and single-instance locking; the desktop
   app starts and supervises the daemon and shows its status.
 - [x] **1. Projects.** `GET/POST /api/v1/projects`, `GET/DELETE
@@ -29,7 +29,7 @@ Crates for later phases are added when they are needed.
   `GET /api/v1/events`; a project sidebar with add (native folder picker) and
   remove, kept current by the change stream.
 - [x] **2. Chat with Claude Code over ACP.** Sessions run Claude Code over
-  ACP (now through our own driver, `aors claude-acp`) in the project folder;
+  ACP (now through our own driver, `orcd claude-acp`) in the project folder;
   spawn, list, end, conversation snapshot, send (queued in order),
   interrupt, approvals; the chat timeline, approval cards and composer. See
   [Chat](#chat).
@@ -82,7 +82,7 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
-|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-AO-Event-After` |
+|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -118,30 +118,30 @@ A chat is a session that runs Claude Code over ACP in its own git worktree.
 The daemon starts one agent process per chat and keeps it while the chat is
 open; turns sent while one runs are queued and run in order.
 
-**Launching Claude Code.** The daemon runs its own driver, `aors claude-acp`
-(`crates/ao-claude`), one per chat: it speaks ACP to the daemon and drives
+**Launching Claude Code.** The daemon runs its own driver, `orcd claude-acp`
+(`crates/orc-claude`), one per chat: it speaks ACP to the daemon and drives
 Claude Code directly through its headless protocol (`claude -p --input-format
 stream-json --output-format stream-json`, with the Agent SDKs' stdio control
 messages). No Node runtime and no adapter are involved. It drives your own
-Claude Code (`CLAUDE_CODE_EXECUTABLE`): `AORS_CLAUDE_EXECUTABLE`, else
+Claude Code (`CLAUDE_CODE_EXECUTABLE`): `ORC_CLAUDE_EXECUTABLE`, else
 `claude` on `PATH`, else `~/.local/bin/claude`. It uses your Claude login;
-the daemon stores none. `AORS_CLAUDE_ACP_COMMAND` runs any other program as
+the daemon stores none. `ORC_CLAUDE_ACP_COMMAND` runs any other program as
 the agent instead (the scripted one below).
 
 **Launching OpenCode.** A chat created with `"harness": "opencode"` runs
-your own `opencode acp` (`AORS_OPENCODE_EXECUTABLE`, else `opencode` on
+your own `opencode acp` (`ORC_OPENCODE_EXECUTABLE`, else `opencode` on
 `PATH`, else `~/.opencode/bin/opencode`), which speaks ACP itself. OpenCode's
 session modes are its agents, so the launch adds four primary agents to
-`OPENCODE_CONFIG_CONTENT` (merged over yours): `ao-default`,
-`ao-accept-edits`, `ao-auto` and `ao-bypass` (the only one with a rule,
+`OPENCODE_CONFIG_CONTENT` (merged over yours): `orc-default`,
+`orc-accept-edits`, `orc-auto` and `orc-bypass` (the only one with a rule,
 `permission: "allow"`). The daemon answers the others' requests as the Go
 driver did: in accept-edits it allows edits once, in auto everything OpenCode
 asks about, so your deny rules still hold. Usage limits stay Claude Code's.
 
 **Launching Cursor and Grok.** `"harness": "cursor"` runs your own
-`cursor-agent acp` (`AORS_CURSOR_EXECUTABLE`, else `cursor-agent` on `PATH`,
+`cursor-agent acp` (`ORC_CURSOR_EXECUTABLE`, else `cursor-agent` on `PATH`,
 else where its installer puts it) and `"harness": "grok"` your own `grok agent
-stdio` (`AORS_GROK_EXECUTABLE`, else `grok` on `PATH`, else
+stdio` (`ORC_GROK_EXECUTABLE`, else `grok` on `PATH`, else
 `~/.grok/bin/grok`). Both speak ACP themselves, but their permission modes are
 not ACP modes, so the daemon enforces Go's modes itself, as the Go drivers did:
 
@@ -185,7 +185,7 @@ What the Claude driver does, in the shapes the Node `claude-agent-acp` adapter u
   names, so a cycle Claude Code runs on its own (a finished background task's
   notification) neither ends nor hangs a turn; a turn that goes idle without
   a result fails instead of staying "Working"; compaction is reported as
-  `session_info_update` `_meta["ao/compaction"]` (started, completed with the
+  `session_info_update` `_meta["orc/compaction"]` (started, completed with the
   tokens it freed, failed), not reply text; `_ao/session/background_tasks`,
   `background_task_output`, `stop_background_task` and `can_hibernate`.
 
@@ -198,22 +198,22 @@ To try the UI without spending tokens, point the daemon at the scripted agent:
 
 ```bash
 cd rust && cargo build
-AORS_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix desktop
+ORC_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix desktop
 ```
 
 The same binary plays OpenCode, Cursor and Grok when run as they are (`opencode
 acp`, `cursor-agent acp`, `grok agent stdio`): point
-`AORS_OPENCODE_EXECUTABLE`, `AORS_CURSOR_EXECUTABLE` or `AORS_GROK_EXECUTABLE`
+`ORC_OPENCODE_EXECUTABLE`, `ORC_CURSOR_EXECUTABLE` or `ORC_GROK_EXECUTABLE`
 at `$PWD/target/debug/fake-acp-agent`. A prompt containing "flags" answers
 with how it was launched.
 
 Or keep the real driver and script Claude Code itself:
 
 ```bash
-AORS_CLAUDE_EXECUTABLE="$PWD/target/debug/fake-claude" npm start --prefix desktop
+ORC_CLAUDE_EXECUTABLE="$PWD/target/debug/fake-claude" npm start --prefix desktop
 ```
 
-It replays stream-json scenarios (`crates/aors/fake-claude/scenarios`) by
+It replays stream-json scenarios (`crates/orcd/fake-claude/scenarios`) by
 prompt: "permission" (a Write that asks first), "edit", "plan" (enters plan
 mode, then asks to leave it), "tasks", "background" (a background shell),
 "compact", "notice" (a cycle of its own before the answer), "noresult",
@@ -303,7 +303,7 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
 
 Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
 `bypassPermissions` and `plan`; its `dontAsk` has no Go name and is not
-offered. For OpenCode they map to the `ao-*` agents above and its own `plan`
+offered. For OpenCode they map to the `orc-*` agents above and its own `plan`
 agent (its `build` and your agents are not offered), shown under the same
 names. Cursor's and Grok's are Go's own (the table above). The slim app's
 composers show the agent (all but Codex run so far; it is listed as coming
@@ -376,8 +376,8 @@ cd rust
 cargo build
 cargo test --workspace
 
-./target/debug/aors serve            # foreground, http://127.0.0.1:3301
-./target/debug/aors status           # exit 0 running, 3 not running
+./target/debug/orcd serve            # foreground, http://127.0.0.1:3301
+./target/debug/orcd status           # exit 0 running, 3 not running
 ```
 
 The desktop app starts its own daemon from `rust/target/debug` (or
@@ -391,7 +391,7 @@ npm start
 
 Rust binaries do not live in `src/bin/` (the old app's root `.gitignore`
 ignored every `bin/` folder): they are explicit `[[bin]]` targets elsewhere
-(e.g. `crates/aors/fake-agent/main.rs`).
+(e.g. `crates/orcd/fake-agent/main.rs`).
 
 Checks mirrored in CI (`.github/workflows/rust.yml`):
 
@@ -403,7 +403,7 @@ cd rust/desktop && npm run typecheck && npm test && npm run build:renderer
 Test chat behaviour against `fake-acp-agent`: it needs no login and costs no
 tokens, and the end-to-end tests and the db-flow tool (below) use it. A check
 with the real Claude Code spends the user's tokens: keep it to one short
-prompt that uses no tools, in a throwaway `AORS_HOME` and repository.
+prompt that uses no tools, in a throwaway `ORC_HOME` and repository.
 
 To look at the renderer without Electron, run `npx vite --config
 vite.renderer.config.ts` in `rust/desktop` and open it with
@@ -441,15 +441,15 @@ the Actions tab for any ref whose version has no release.
 `orc-<version>-windows-x64-setup.exe` (`desktop/makers/maker-nsis.ts`, a slim
 copy of the old app's `frontend/makers/maker-nsis.ts`). It installs per user,
 by default into `%LOCALAPPDATA%\Programs\orc`, with shortcuts and an
-uninstaller; app state stays in `~/.ao/rust`. The packaged app carries the
-release `aors.exe` in its resources folder (`desktop/scripts/prepare-package.mjs`
+uninstaller; app state stays in `~/.orc`. The packaged app carries the
+release `orcd.exe` in its resources folder (`desktop/scripts/prepare-package.mjs`
 builds it); it is also the Claude Code driver, so no Node runtime or ACP
 adapter ships. Only Chromium's `en-US` locale ships. Claude Code itself is not bundled.
 
 **Linux x64:** an unsigned AppImage, `orc-<version>-linux-x86_64.AppImage`
 (`desktop/makers/maker-appimage.ts`), built on Ubuntu 22.04 so it runs on that
 glibc or newer. It is one self-contained executable: `chmod +x` it and run it,
-nothing to install. It carries the release `aors` the same way and needs FUSE 2
+nothing to install. It carries the release `orcd` the same way and needs FUSE 2
 (`libfuse2`, `fuse2`) to mount itself, or `--appimage-extract-and-run`.
 
 To build locally, on the target OS (Node 24: Electron Forge 7 cannot package on
@@ -479,44 +479,47 @@ which stops the daemon and installs silently (Windows) or replaces the
 AppImage file in place (Linux; no root needed); otherwise the update installs
 when the app quits. An AppImage whose file name carries a version is replaced
 by the new version's file name; rename it without one (e.g. `orc.AppImage`)
-to keep a fixed path for launchers. Its cache lives in `~/.ao/rust/updater`. Only builds with
+to keep a fixed path for launchers. Its cache lives in `~/.orc/updater`. Only builds with
 `ORC_RELEASE_REPO` baked in update (the release workflow sets it); local and
 development builds do not.
 
 ## Where state lives
 
-Everything is under `~/.ao/rust`, separate from the Go daemon's `~/.ao/data`
-and `~/.ao/running.json`, so both can run side by side (the Go daemon on 3001,
-this one on 3301).
+Everything is under `~/.orc`. Earlier builds kept it in `~/.ao/rust`, which
+has the same layout: when that exists and `~/.orc` does not, the desktop app
+runs `orcd move-home` on start-up. It renames the folder to `~/.orc`, points
+the databases' chats at their moved worktrees, runs `git worktree repair` in
+each, and renames Claude Code's transcript folders to match, so chats resume.
+It refuses while a daemon holds either home's lock, and the app then quits
+saying so. An `aors.db` left in a home is renamed to `orc.db` when the daemon
+starts.
 
 | Path | Contents |
 | --- | --- |
-| `~/.ao/rust/running.json` | `{pid, port, startedAt, version, token}`; owner-only on Unix |
-| `~/.ao/rust/aors.lock` | Single-instance lock, held by the OS while the daemon runs |
-| `~/.ao/rust/data/aors.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `aors` is refused, not downgraded |
-| `~/.ao/rust/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
-| `~/.ao/rust/logs/daemon.log` | Daemon stderr, when started by the desktop app |
-| `~/.ao/rust/electron/` | The packaged desktop app's Electron profile |
-| `~/.ao/rust/updater/` | The packaged app's updater: downloaded updates and its `app-update.yml` |
-| `~/.ao/rust/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
+| `~/.orc/running.json` | `{pid, port, startedAt, version, token}`; owner-only on Unix |
+| `~/.orc/orc.lock` | Single-instance lock, held by the OS while the daemon runs |
+| `~/.orc/data/orc.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `orcd` is refused, not downgraded |
+| `~/.orc/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
+| `~/.orc/logs/daemon.log` | Daemon stderr, when started by the desktop app |
+| `~/.orc/electron/` | The packaged desktop app's Electron profile |
+| `~/.orc/updater/` | The packaged app's updater: downloaded updates and its `app-update.yml` |
+| `~/.orc/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `AORS_HOME` | `~/.ao/rust` (desktop dev: `~/.ao/rust/dev`) | Moves all daemon state; must be absolute |
-| `AORS_PORT` | `3301` | `aors serve` port; `0` picks a free one |
-| `AORS_TOKEN` | random per start | Bearer token for `serve`, at least 32 characters; read from the environment so it never appears on a command line |
-| `AORS_BIN` | cargo build output | Desktop app: the `aors` binary to run |
-| `AORS_DEV_ELECTRON_DIR` | `~/.ao/rust/dev/electron` | Desktop app, development only: the Electron profile |
-| `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
-| `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
-| `AORS_OPENCODE_EXECUTABLE` | `opencode` on `PATH`, then `~/.opencode/bin/opencode` | The OpenCode that OpenCode chats run (`opencode acp`) |
-| `AORS_CURSOR_EXECUTABLE` | `cursor-agent` on `PATH`, then its installer's location | The Cursor Agent that Cursor chats run (`cursor-agent acp`) |
-| `AORS_GROK_EXECUTABLE` | `grok` on `PATH`, then `~/.grok/bin/grok` | The Grok Build that Grok chats run (`grok agent stdio`) |
-| `AORS_CLAUDE_TRACE` | unset | `aors claude-acp`: append every line Claude Code writes to this file (debugging, recording scenarios) |
+| `ORC_HOME` | `~/.orc` (desktop dev: `~/.orc/dev`) | Moves all daemon state; must be absolute |
+| `ORC_PORT` | `3301` | `orcd serve` port; `0` picks a free one |
+| `ORC_TOKEN` | random per start | Bearer token for `serve`, at least 32 characters; read from the environment so it never appears on a command line |
+| `ORC_BIN` | cargo build output | Desktop app: the `orcd` binary to run |
+| `ORC_DEV_ELECTRON_DIR` | `~/.orc/dev/electron` | Desktop app, development only: the Electron profile |
+| `ORC_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
+| `ORC_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
+| `ORC_OPENCODE_EXECUTABLE` | `opencode` on `PATH`, then `~/.opencode/bin/opencode` | The OpenCode that OpenCode chats run (`opencode acp`) |
+| `ORC_CURSOR_EXECUTABLE` | `cursor-agent` on `PATH`, then its installer's location | The Cursor Agent that Cursor chats run (`cursor-agent acp`) |
+| `ORC_GROK_EXECUTABLE` | `grok` on `PATH`, then `~/.grok/bin/grok` | The Grok Build that Grok chats run (`grok agent stdio`) |
+| `ORC_CLAUDE_TRACE` | unset | `orcd claude-acp`: append every line Claude Code writes to this file (debugging, recording scenarios) |
 | `RUST_LOG` | `info` | Daemon log filter |
 
-`AORS_HOME` deliberately does not reuse `AO_DATA_DIR`, so a shell set up for the
-Go daemon never points the Rust daemon at the Go database.
 
 ## Security model
 
@@ -526,7 +529,7 @@ Go daemon never points the Rust daemon at the Go database.
 - A request with an `Origin` header is refused (403), token or not: browser
   pages cannot reach the API (no CSRF, no DNS rebinding).
 - The renderer has no token and never calls the daemon. It asks the main
-  process over IPC (`window.aors`); the main process accepts only its own
+  process over IPC (`window.orc`); the main process accepts only its own
   window, checks the method and that the path is a plain `/api/v1/...` path
   (no dot segments, encoded slashes or absolute URLs), and adds the token.
 - The window is sandboxed with context isolation, blocks navigation and
@@ -534,18 +537,18 @@ Go daemon never points the Rust daemon at the Go database.
 
 ## Process lifecycle
 
-The desktop app spawns `aors serve --port 0 --exit-on-stdin-close`, hands it a
-fresh token in `AORS_TOKEN`, and waits for one JSON line on stdout:
+The desktop app spawns `orcd serve --port 0 --exit-on-stdin-close`, hands it a
+fresh token in `ORC_TOKEN`, and waits for one JSON line on stdout:
 `{"event":"ready","pid":…,"port":…,"version":"…"}`. On quit it closes the
 daemon's stdin, and the daemon drains requests and removes its run file
 (killed after 3 seconds if it does not stop). If the app dies without
 quitting, the daemon still stops: on Unix its stdin reaches end-of-file; on
 Windows, Node puts children in a job object that ends them with the app. A
-daemon ended that way leaves its run file behind: `aors status` reports it as
+daemon ended that way leaves its run file behind: `orcd status` reports it as
 stale, and the next start replaces it. The single-instance lock is released by
 the OS either way.
 
-**Agent processes.** Each chat's agent (`aors claude-acp`, and
+**Agent processes.** Each chat's agent (`orcd claude-acp`, and
 the Claude Code and tools it starts) runs as one unit:
 
 - Windows: inside a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
@@ -556,6 +559,6 @@ the Claude Code and tools it starts) runs as one unit:
   daemon is killed, the agent sees its stdin close and exits; processes the
   agent started may outlive it there (not yet handled).
 
-On Windows, Defender scans each freshly built `aors.exe` the first time it
+On Windows, Defender scans each freshly built `orcd.exe` the first time it
 runs, which can delay that one start by up to about 20 seconds. Later starts
 take milliseconds.

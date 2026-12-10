@@ -4,7 +4,7 @@
 //
 //   node rust/tools/db-flow/run.mjs [--out <file>] [--json <file>] [--skip-build] [--keep]
 //
-// Builds `aors` and `fake-acp-agent` (cargo build -p aors), records the
+// Builds `orcd` and `fake-acp-agent` (cargo build -p orcd), records the
 // scenario in a throwaway home (record.mjs), writes the page (template.html)
 // and checks that every moment renders. Default output:
 // rust/target/db-flow/database-flow.html. Needs Node 24+ (node:sqlite), git
@@ -36,8 +36,8 @@ const out = option("--out", join(rustDir, "target", "db-flow", "database-flow.ht
 const jsonOut = option("--json", undefined);
 
 if (!flag("--skip-build")) {
-	console.log("building aors and fake-acp-agent…");
-	execFileSync("cargo", ["build", "-p", "aors"], { cwd: rustDir, stdio: "inherit" });
+	console.log("building orcd and fake-acp-agent…");
+	execFileSync("cargo", ["build", "-p", "orcd"], { cwd: rustDir, stdio: "inherit" });
 }
 
 const { base, steps } = await record({

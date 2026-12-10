@@ -9,7 +9,7 @@ const PNG_HEADER = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 interface IconOptions {
 	platform: NodeJS.Platform;
-	/** Scratch space for the converted icon; under ~/.ao. */
+	/** Scratch space for the converted icon; under ~/.orc. */
 	cacheDir: string;
 	/** Electron's `app.getFileIcon`, as a data URL. */
 	fileIcon: (filePath: string) => Promise<string>;

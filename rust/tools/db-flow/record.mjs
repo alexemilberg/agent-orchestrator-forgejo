@@ -1,6 +1,6 @@
 // Records how the Rust daemon's database changes through one chat's life.
 //
-// Starts the real `aors` with `fake-acp-agent` in a throwaway home, drives the
+// Starts the real `orcd` with `fake-acp-agent` in a throwaway home, drives the
 // HTTP API through a scripted scenario, and copies every table after each
 // step. While a step runs it also copies the tables each time a new
 // change_log row commits, so the writes between two steps can be replayed.
@@ -20,7 +20,7 @@ export const STEP_IDS = [
 ];
 
 /**
- * Runs the scenario. `bin` is the cargo output folder holding `aors` and
+ * Runs the scenario. `bin` is the cargo output folder holding `orcd` and
  * `fake-acp-agent`. Returns `{ base, steps }`: the throwaway folder (removed
  * afterwards unless `keep`) and one entry per step.
  */
@@ -28,12 +28,12 @@ export async function record({ bin, keep = false, log = () => {} }) {
 	// node:sqlite prints an ExperimentalWarning on some Node versions; it is noise here.
 	const { DatabaseSync } = await import("node:sqlite");
 	const exe = process.platform === "win32" ? ".exe" : "";
-	const aors = join(bin, `aors${exe}`);
+	const orcd = join(bin, `orcd${exe}`);
 	const fake = join(bin, `fake-acp-agent${exe}`);
-	const base = mkdtempSync(join(tmpdir(), "aors-db-flow-"));
+	const base = mkdtempSync(join(tmpdir(), "orcd-db-flow-"));
 	const home = join(base, "home");
 	const repo = join(base, "my-app");
-	const dbPath = join(home, "data", "aors.db");
+	const dbPath = join(home, "data", "orc.db");
 
 	mkdirSync(repo);
 	const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.email=me@example.com", "-c", "user.name=Me", ...args], { stdio: "pipe" });
@@ -46,8 +46,8 @@ export async function record({ bin, keep = false, log = () => {} }) {
 	let port;
 	const start = () =>
 		new Promise((resolve, reject) => {
-			daemon = spawn(aors, ["serve", "--port", "0", "--exit-on-stdin-close"], {
-				env: { ...process.env, AORS_HOME: home, AORS_TOKEN: TOKEN, AORS_CLAUDE_ACP_COMMAND: fake, RUST_LOG: "warn" },
+			daemon = spawn(orcd, ["serve", "--port", "0", "--exit-on-stdin-close"], {
+				env: { ...process.env, ORC_HOME: home, ORC_TOKEN: TOKEN, ORC_CLAUDE_ACP_COMMAND: fake, RUST_LOG: "warn" },
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 			let out = "";
@@ -62,7 +62,7 @@ export async function record({ bin, keep = false, log = () => {} }) {
 			});
 			daemon.stderr.on("data", (chunk) => (err += chunk));
 			daemon.on("exit", (code) => {
-				if (!port) reject(new Error(`aors exited with ${code} before it was ready:\n${err}`));
+				if (!port) reject(new Error(`orcd exited with ${code} before it was ready:\n${err}`));
 			});
 		});
 	// Closing stdin stops it as the desktop app does on quit.

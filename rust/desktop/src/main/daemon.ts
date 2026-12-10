@@ -1,6 +1,6 @@
-// Spawns and supervises `aors serve`.
+// Spawns and supervises `orcd serve`.
 //
-// - The app mints the token and hands it over in AORS_TOKEN, so it never
+// - The app mints the token and hands it over in ORC_TOKEN, so it never
 //   needs to read the run file and the token never appears on a command line.
 // - `--port 0` lets the daemon pick a free port; it reports the real one on
 //   stdout in a single JSON "ready" line.
@@ -22,7 +22,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 export interface DaemonSupervisorOptions {
 	/** Resolves the binary; returns an error message when there is none. */
 	resolveBinary: () => { path: string } | { error: string };
-	/** AORS_HOME for the daemon. */
+	/** ORC_HOME for the daemon. */
 	home: string;
 	/** More environment for the daemon. */
 	env?: Record<string, string>;
@@ -72,7 +72,7 @@ export class DaemonSupervisor {
 		let child: ChildProcess;
 		try {
 			child = spawn(binary.path, ["serve", "--port", "0", "--exit-on-stdin-close"], {
-				env: { ...process.env, ...this.opts.env, AORS_HOME: this.opts.home, AORS_TOKEN: this.token },
+				env: { ...process.env, ...this.opts.env, ORC_HOME: this.opts.home, ORC_TOKEN: this.token },
 				stdio: ["pipe", "pipe", "pipe"],
 				windowsHide: true,
 			});

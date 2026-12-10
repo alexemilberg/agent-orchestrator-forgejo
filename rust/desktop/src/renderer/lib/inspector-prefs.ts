@@ -7,7 +7,7 @@
  * starting point for a chat that has no record of its own.
  */
 
-export const INSPECTOR_PREFS_KEY = "aors.chat-inspector";
+export const INSPECTOR_PREFS_KEY = "orc.chat-inspector";
 export const INSPECTOR_MIN_WIDTH = 240;
 export const INSPECTOR_MAX_WIDTH = 520;
 export const INSPECTOR_DEFAULT_WIDTH = 300;

@@ -1,4 +1,4 @@
-import type { AorsBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project, UpdatePhase, UpdateState } from "../shared/bridge";
+import type { OrcBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project, UpdatePhase, UpdateState } from "../shared/bridge";
 import { chatWindowQuery } from "../shared/chat-window";
 import type { OpenTarget } from "../shared/open-in";
 import type { DesktopWindowState } from "../shared/window-chrome";
@@ -10,18 +10,18 @@ import { createPreviewChats } from "./preview-chats";
  * bridge with an in-memory daemon. `?daemon=starting|ready|failed` picks the
  * daemon state and `?projects=0` starts with no projects.
  */
-export function getBridge(): AorsBridge {
-	if (window.aors) return window.aors;
+export function getBridge(): OrcBridge {
+	if (window.orc) return window.orc;
 	if (import.meta.env.DEV) return (preview ??= previewBridge());
 	throw new Error("The desktop bridge is missing.");
 }
 
-let preview: AorsBridge | undefined;
+let preview: OrcBridge | undefined;
 
-function previewBridge(): AorsBridge {
+function previewBridge(): OrcBridge {
 	const params = new URLSearchParams(window.location.search);
 	const which = params.get("daemon") ?? "ready";
-	const home = "/home/me/.ao/rust/dev";
+	const home = "/home/me/.orc/dev";
 	const state: DaemonState =
 		which === "starting"
 			? { phase: "starting" }
@@ -29,7 +29,7 @@ function previewBridge(): AorsBridge {
 				? {
 						phase: "failed",
 						message: "The daemon exited before it was ready (code 1).",
-						detail: `aors: aors is already running for ${home} (pid 4242, port 3301)`,
+						detail: `orcd: orcd is already running for ${home} (pid 4242, port 3301)`,
 					}
 				: { phase: "ready", pid: 4242, port: 51234, version: "0.1.0", home };
 
@@ -37,7 +37,7 @@ function previewBridge(): AorsBridge {
 	const seed = (id: string, repo: string, defaultBranch: string, folderMissing = false) =>
 		projects.set(id, { id, name: id, kind: "single_repo", path: `/home/me/code/${id}`, repo, defaultBranch, folderMissing, agent: "claude-code" });
 	if (params.get("projects") !== "0") {
-		seed("agent-orchestrator", "git@github.com:me/agent-orchestrator.git", "main");
+		seed("orc", "git@github.com:me/orc.git", "main");
 		seed("website", "", "auto");
 		seed("old-experiment", "", "auto", true);
 	}
@@ -178,7 +178,7 @@ function previewBridge(): AorsBridge {
 				});
 			}
 			if (req.path === "/api/v1/daemon") {
-				return reply(200, { service: "aors", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data` });
+				return reply(200, { service: "orcd", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data` });
 			}
 			if (req.path === "/api/v1/projects" && req.method === "GET") {
 				const list = [...projects.values()]

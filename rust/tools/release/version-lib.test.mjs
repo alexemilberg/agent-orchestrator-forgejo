@@ -34,19 +34,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "abc"
 
 [[package]]
-name = "aors"
+name = "orcd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
-name = "ao-daemon"
+name = "orc-daemon"
 version = "0.1.0"
 `;
 
 const packageJson = `{
-\t"name": "aors-desktop",
+\t"name": "orc-desktop",
 \t"version": "0.1.0",
 \t"devDependencies": {
 \t\t"electron": "^44.7.0"
@@ -55,12 +55,12 @@ const packageJson = `{
 `;
 
 const packageLock = `{
-\t"name": "aors-desktop",
+\t"name": "orc-desktop",
 \t"version": "0.1.0",
 \t"lockfileVersion": 3,
 \t"packages": {
 \t\t"": {
-\t\t\t"name": "aors-desktop",
+\t\t\t"name": "orc-desktop",
 \t\t\t"version": "0.1.0"
 \t\t},
 \t\t"node_modules/electron": {
@@ -90,7 +90,7 @@ test("versions and tags", () => {
 
 test("reads the workspace version, not a dependency's", () => {
 	assert.equal(readCargoVersion(cargoToml), "0.1.0");
-	assert.deepEqual(readLockVersions(cargoLock), { aors: "0.1.0", "ao-daemon": "0.1.0" });
+	assert.deepEqual(readLockVersions(cargoLock), { orcd: "0.1.0", "orc-daemon": "0.1.0" });
 });
 
 test("consistent files have no problems", () => {

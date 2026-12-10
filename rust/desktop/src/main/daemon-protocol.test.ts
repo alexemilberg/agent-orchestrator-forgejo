@@ -48,15 +48,15 @@ describe("resolveDaemonBinary", () => {
 		resourcesPath: "/opt/app/resources",
 		exists: () => false,
 	};
-	const debug = path.join(appPath, "..", "target", "debug", "aors");
-	const release = path.join(appPath, "..", "target", "release", "aors");
+	const debug = path.join(appPath, "..", "target", "debug", "orcd");
+	const release = path.join(appPath, "..", "target", "release", "orcd");
 
-	it("prefers AORS_BIN", () => {
-		expect(resolveDaemonBinary({ ...base, env: { AORS_BIN: "/x/aors" }, exists: () => true })).toEqual({ path: "/x/aors" });
+	it("prefers ORC_BIN", () => {
+		expect(resolveDaemonBinary({ ...base, env: { ORC_BIN: "/x/orcd" }, exists: () => true })).toEqual({ path: "/x/orcd" });
 	});
 
-	it("reports a missing AORS_BIN instead of falling back", () => {
-		const result = resolveDaemonBinary({ ...base, env: { AORS_BIN: "/x/aors" }, exists: (f) => f === debug });
+	it("reports a missing ORC_BIN instead of falling back", () => {
+		const result = resolveDaemonBinary({ ...base, env: { ORC_BIN: "/x/orcd" }, exists: (f) => f === debug });
 		expect(result).toHaveProperty("error");
 	});
 
@@ -66,12 +66,12 @@ describe("resolveDaemonBinary", () => {
 	});
 
 	it("adds .exe on Windows", () => {
-		const exe = path.join(appPath, "..", "target", "debug", "aors.exe");
+		const exe = path.join(appPath, "..", "target", "debug", "orcd.exe");
 		expect(resolveDaemonBinary({ ...base, platform: "win32", exists: (f) => f === exe })).toEqual({ path: exe });
 	});
 
 	it("uses the resources folder when packaged", () => {
-		const bundled = path.join("/opt/app/resources", "aors");
+		const bundled = path.join("/opt/app/resources", "orcd");
 		expect(resolveDaemonBinary({ ...base, isPackaged: true, exists: (f) => f === bundled })).toEqual({ path: bundled });
 	});
 
@@ -84,18 +84,18 @@ describe("resolveDaemonBinary", () => {
 describe("state locations", () => {
 	const home = path.join("/home", "me");
 
-	it("keeps the daemon home under ~/.ao/rust, with a separate dev home", () => {
-		expect(resolveDaemonHome({}, home, true)).toBe(path.join(home, ".ao", "rust"));
-		expect(resolveDaemonHome({}, home, false)).toBe(path.join(home, ".ao", "rust", "dev"));
-		expect(resolveDaemonHome({ AORS_HOME: "/elsewhere" }, home, true)).toBe("/elsewhere");
+	it("keeps the daemon home under ~/.orc, with a separate dev home", () => {
+		expect(resolveDaemonHome({}, home, true)).toBe(path.join(home, ".orc"));
+		expect(resolveDaemonHome({}, home, false)).toBe(path.join(home, ".orc", "dev"));
+		expect(resolveDaemonHome({ ORC_HOME: "/elsewhere" }, home, true)).toBe("/elsewhere");
 	});
 
-	it("pins Electron userData under ~/.ao/rust", () => {
-		expect(resolveUserDataDir({}, home, true)).toBe(path.join(home, ".ao", "rust", "electron"));
-		expect(resolveUserDataDir({}, home, false)).toBe(path.join(home, ".ao", "rust", "dev", "electron"));
-		expect(resolveUserDataDir({ AORS_DEV_ELECTRON_DIR: "/tmp/e" }, home, false)).toBe("/tmp/e");
+	it("pins Electron userData under ~/.orc", () => {
+		expect(resolveUserDataDir({}, home, true)).toBe(path.join(home, ".orc", "electron"));
+		expect(resolveUserDataDir({}, home, false)).toBe(path.join(home, ".orc", "dev", "electron"));
+		expect(resolveUserDataDir({ ORC_DEV_ELECTRON_DIR: "/tmp/e" }, home, false)).toBe("/tmp/e");
 		// Packaged builds are not overridable.
-		expect(resolveUserDataDir({ AORS_DEV_ELECTRON_DIR: "/tmp/e" }, home, true)).toBe(path.join(home, ".ao", "rust", "electron"));
+		expect(resolveUserDataDir({ ORC_DEV_ELECTRON_DIR: "/tmp/e" }, home, true)).toBe(path.join(home, ".orc", "electron"));
 	});
 });
 

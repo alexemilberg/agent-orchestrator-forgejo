@@ -1,10 +1,10 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type AorsBridge, type ChangeEvent, type DaemonRequest, type DaemonState, type UpdateState } from "./shared/bridge";
+import { IPC, type OrcBridge, type ChangeEvent, type DaemonRequest, type DaemonState, type UpdateState } from "./shared/bridge";
 import type { ChatWindowTarget } from "./shared/chat-window";
 import type { OpenInResult, OpenTargets } from "./shared/open-in";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
 
-const bridge: AorsBridge = {
+const bridge: OrcBridge = {
 	getDaemonState: () => ipcRenderer.invoke(IPC.getState),
 	onDaemonState: (listener) => {
 		const handler = (_event: IpcRendererEvent, state: DaemonState) => listener(state);
@@ -52,4 +52,4 @@ const bridge: AorsBridge = {
 	installUpdate: () => ipcRenderer.invoke(IPC.updateInstall) as Promise<boolean>,
 };
 
-contextBridge.exposeInMainWorld("aors", bridge);
+contextBridge.exposeInMainWorld("orc", bridge);

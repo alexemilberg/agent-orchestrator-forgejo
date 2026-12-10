@@ -56,7 +56,7 @@ function view(id: string, projectId: string, displayName: string, status = "idle
 		branch: `orchestrator/${id}`,
 		workspace: {
 			kind: "worktree",
-			path: `/home/me/.ao/rust/dev/data/worktrees/${projectId}/${id}`,
+			path: `/home/me/.orc/dev/data/worktrees/${projectId}/${id}`,
 			base: { ref: "refs/heads/main", sha: "0123abcd" },
 			state: "ready",
 		},
@@ -100,7 +100,7 @@ export function createPreviewChats(emit: Emit) {
 		const msg = (turnId: string, role: "user" | "assistant", text: string): ConversationMessage => ({ kind: "message", id: `m${conv.latestSequence + 1}`, sequence: seqOf(conv), revision: 1, role, origin: role === "user" ? "human" : "provider", text, streaming: false, createdAt: now(), turnId });
 		const act = (turnId: string, activityKind: string, status: string, summary: string, detail: ConversationActivity["detail"] = {}, requestId?: string): ConversationActivity => ({ kind: "activity", id: `a${conv.latestSequence + 1}`, sequence: seqOf(conv), revision: 1, activityKind, status, summary, createdAt: now(), turnId, detail, requestId });
 
-		const worktree = `/home/me/.ao/rust/dev/data/worktrees/agent-orchestrator/${id}`;
+		const worktree = `/home/me/.orc/dev/data/worktrees/orc/${id}`;
 		const t1 = turn("completed", { startedAt: new Date(Date.now() - 95_000).toISOString(), completedAt: new Date(Date.now() - 12_000).toISOString() });
 		conv.turns.push(t1);
 		conv.messages.push(msg(t1.id, "user", "How does the parser handle empty input?"));
@@ -144,7 +144,7 @@ export function createPreviewChats(emit: Emit) {
 			{ id: "always", name: "Always allow", kind: "allow_always" },
 			{ id: "reject", name: "Reject", kind: "reject_once" },
 		] }, "req-1"));
-		chats.set(id, { view: view(id, "agent-orchestrator", "Explain the parser", "needs_input"), conv, timers: [] });
+		chats.set(id, { view: view(id, "orc", "Explain the parser", "needs_input"), conv, timers: [] });
 	};
 	seed();
 

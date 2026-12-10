@@ -92,7 +92,7 @@
 <div class="layout">
 	<aside>
 		<h1>The database, write by write</h1>
-		<p class="sub">One chat's life in the Rust daemon, recorded from a real run (aors + the fake agent). Pick a step, or use <span class="kbd">←</span> <span class="kbd">→</span>.</p>
+		<p class="sub">One chat's life in the Rust daemon, recorded from a real run (orcd + the fake agent). Pick a step, or use <span class="kbd">←</span> <span class="kbd">→</span>.</p>
 		<nav id="chapters"></nav>
 	</aside>
 	<main>
@@ -128,13 +128,13 @@ const DATA = JSON.parse(document.getElementById("data").textContent);
 const META = {
 	"start": {
 		title: "The daemon starts",
-		desc: "<p>The desktop app starts <code>aors serve</code>. It opens <code>data/aors.db</code> and runs the six migrations, which create the tables. Nothing else is written: every table is empty.</p>",
-		code: ["server.rs · serve()", "ao-store · migrations.rs"],
+		desc: "<p>The desktop app starts <code>orcd serve</code>. It opens <code>data/orc.db</code> and runs the six migrations, which create the tables. Nothing else is written: every table is empty.</p>",
+		code: ["server.rs · serve()", "orc-store · migrations.rs"],
 	},
 	"add-project": {
 		title: "Add a project",
 		desc: "<p>You add a folder. The daemon checks it is a git repository with a commit and derives the id <code>my-app</code> from the folder name. In <b>one transaction</b> it stores the <code>projects</code> row and a <code>project_created</code> row in <code>change_log</code>; that log row is what the event stream sends to the app.</p><p><code>session_prefix</code> is empty: it is worked out from the id when needed.</p>",
-		code: ["projects.rs · add()", "ao-store · Store::write()"],
+		code: ["projects.rs · add()", "orc-store · Store::write()"],
 	},
 	"first-turn": {
 		title: "Start a chat with a first message",
@@ -174,7 +174,7 @@ const META = {
 	"restarted": {
 		title: "Start the app again",
 		desc: "<p>On start-up no agents are running, so the daemon tidies up: a chat whose agent had a conversation gets <code>hibernated_at</code> (a message will resume it); one that never got that far would be marked <i>exited</i>, and any turn still running would become <i>interrupted</i>.</p>",
-		code: ["sessions.rs · recover()", "ao-store sessions.rs · close_out_after_restart()"],
+		code: ["sessions.rs · recover()", "orc-store sessions.rs · close_out_after_restart()"],
 	},
 	"resumed": {
 		title: "Send a message: the chat resumes",

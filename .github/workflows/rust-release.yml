@@ -1,7 +1,7 @@
 name: Rust port release
 
 # Builds orc, the Rust port's desktop app (rust/desktop
-# with the aors daemon and the Claude Code ACP adapter inside), and publishes
+# with the orcd daemon and the Claude Code ACP adapter inside), and publishes
 # it as a GitHub Release. The port has its own version, kept in rust/Cargo.toml
 # and rust/desktop/package.json (rust/tools/release/version.mjs checks and sets
 # it), and its own tags: orc-v<version>, apart from the fork's v<version>
@@ -149,7 +149,7 @@ jobs:
         working-directory: rust/desktop
         run: npm ci --no-audit --no-fund
 
-      # premake builds the release aors, then Forge
+      # premake builds the release orcd, then Forge
       # packages the app and builds the installer (rust/desktop/makers).
       - name: Make
         working-directory: rust/desktop
@@ -162,7 +162,7 @@ jobs:
         shell: bash
         run: grep -q "$GITHUB_REPOSITORY" rust/desktop/.vite/build/main.js
 
-      # The size trims: no Node runtime or ACP adapter (aors drives Claude Code
+      # The size trims: no Node runtime or ACP adapter (orcd drives Claude Code
       # itself) and one Chromium locale.
       - name: Check the package
         shell: bash
@@ -170,12 +170,12 @@ jobs:
           set -euo pipefail
           app=rust/desktop/out/orc-win32-x64
           resources="$app/resources"
-          test -f "$resources/aors.exe"
+          test -f "$resources/orcd.exe"
           test ! -e "$resources/acp-runtime"
           test "$(ls "$app/locales")" = "en-US.pak"
-          reported="$("$resources/aors.exe" --version)"
+          reported="$("$resources/orcd.exe" --version)"
           echo "$reported"
-          test "$reported" = "aors $VERSION"
+          test "$reported" = "orcd $VERSION"
           du -sh "$app"
 
       # The installer, its checksum, and the updater's feed: latest.yml and the
@@ -193,7 +193,7 @@ jobs:
           cat dist/*.sha256
 
       # Install it the way a user would (silently, per user) and check the
-      # installed daemon's Claude Code driver (`aors claude-acp`, which the
+      # installed daemon's Claude Code driver (`orcd claude-acp`, which the
       # daemon runs for a chat) answers ACP. Claude Code is not needed for that.
       - name: Install
         shell: pwsh
@@ -202,7 +202,7 @@ jobs:
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "the installer exited $($p.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\orc'
-          foreach ($f in 'orc.exe', 'resources\aors.exe', 'Uninstall orc.exe') {
+          foreach ($f in 'orc.exe', 'resources\orcd.exe', 'Uninstall orc.exe') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
           }
           "INSTALLED=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
@@ -212,9 +212,9 @@ jobs:
           set -euo pipefail
           dir="$(cygpath -u "$INSTALLED")"
           request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
-          reply="$(echo "$request" | timeout 60 "$dir/resources/aors.exe" claude-acp | head -n 1 || true)"
+          reply="$(echo "$request" | timeout 60 "$dir/resources/orcd.exe" claude-acp | head -n 1 || true)"
           echo "$reply" | head -c 400; echo
-          echo "$reply" | grep -q '"name":"aors-claude"'
+          echo "$reply" | grep -q '"name":"orcd-claude"'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -264,7 +264,7 @@ jobs:
         working-directory: rust/desktop
         run: npm ci --no-audit --no-fund
 
-      # premake builds the release aors, then Forge packages the app and
+      # premake builds the release orcd, then Forge packages the app and
       # builds the AppImage (rust/desktop/makers/maker-appimage.ts).
       - name: Make
         working-directory: rust/desktop
@@ -291,13 +291,13 @@ jobs:
           test -x "$root/orc"
           test ! -e "$root/resources/acp-runtime"
           test "$(ls "$root/locales")" = "en-US.pak"
-          reported="$("$root/resources/aors" --version)"
+          reported="$("$root/resources/orcd" --version)"
           echo "$reported"
-          test "$reported" = "aors $VERSION"
+          test "$reported" = "orcd $VERSION"
           request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
-          reply="$(echo "$request" | timeout 60 "$root/resources/aors" claude-acp | head -n 1 || true)"
+          reply="$(echo "$request" | timeout 60 "$root/resources/orcd" claude-acp | head -n 1 || true)"
           echo "$reply" | head -c 400; echo
-          echo "$reply" | grep -q '"name":"aors-claude"'
+          echo "$reply" | grep -q '"name":"orcd-claude"'
           du -sh "$image"
 
       # The AppImage, its checksum, and the updater's feed (latest-linux.yml).
@@ -349,7 +349,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<EOF
-          orc $VERSION, the desktop app for the Rust port of Agent Orchestrator.
+          orc $VERSION, the orc desktop app.
 
           **Windows x64:** download and run \`orc-$VERSION-windows-x64-setup.exe\`. It installs for your user only (no admin prompt), by default into \`%LOCALAPPDATA%\\Programs\\orc\`, with Start menu and desktop shortcuts and an uninstaller. The installer is unsigned, so Windows SmartScreen asks for confirmation ("More info" → "Run anyway").
 
@@ -357,7 +357,7 @@ jobs:
 
           orc keeps itself up to date (on Windows from 0.2.0, on Linux from its first AppImage): it downloads new releases in the background and offers "Restart to update" in the sidebar.
 
-          orc drives your own Claude Code: install it and sign in first (\`claude\` on PATH or \`~/.local/bin/claude\`). Its state lives in \`~/.ao/rust\`.
+          orc drives your own Claude Code: install it and sign in first (\`claude\` on PATH or \`~/.local/bin/claude\`). Its state lives in \`~/.orc\`.
           EOF
           args=(--repo "$GITHUB_REPOSITORY" --target "$SHA" --title "orc $VERSION" --notes-file notes.md)
           [ "$PRERELEASE" = "true" ] && args+=(--prerelease) || args+=(--latest=false)

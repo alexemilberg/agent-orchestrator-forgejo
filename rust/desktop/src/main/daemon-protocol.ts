@@ -1,4 +1,4 @@
-// Pure helpers for supervising `aors`: no Electron, no child processes, so
+// Pure helpers for supervising `orcd`: no Electron, no child processes, so
 // they are unit-tested directly.
 
 import path from "node:path";
@@ -10,7 +10,7 @@ export interface ReadyLine {
 	version: string;
 }
 
-/** Parses the `{"event":"ready",...}` line `aors serve` prints on stdout. */
+/** Parses the `{"event":"ready",...}` line `orcd serve` prints on stdout. */
 export function parseReadyLine(line: string): ReadyLine | null {
 	let value: unknown;
 	try {
@@ -28,7 +28,7 @@ export function parseReadyLine(line: string): ReadyLine | null {
 }
 
 export function daemonBinaryName(platform: NodeJS.Platform): string {
-	return platform === "win32" ? "aors.exe" : "aors";
+	return platform === "win32" ? "orcd.exe" : "orcd";
 }
 
 export interface BinaryLookup {
@@ -43,15 +43,15 @@ export interface BinaryLookup {
 }
 
 /**
- * Where to find `aors`, most explicit first: `AORS_BIN`, then the packaged
+ * Where to find `orcd`, most explicit first: `ORC_BIN`, then the packaged
  * resources folder, then the workspace's cargo build output (debug before
  * release, so a fresh `cargo build` wins).
  */
 export function resolveDaemonBinary(lookup: BinaryLookup): { path: string } | { error: string } {
 	const name = daemonBinaryName(lookup.platform);
-	const explicit = lookup.env.AORS_BIN?.trim();
+	const explicit = lookup.env.ORC_BIN?.trim();
 	if (explicit) {
-		return lookup.exists(explicit) ? { path: explicit } : { error: `AORS_BIN points at ${explicit}, which does not exist` };
+		return lookup.exists(explicit) ? { path: explicit } : { error: `ORC_BIN points at ${explicit}, which does not exist` };
 	}
 	const candidates = lookup.isPackaged
 		? [path.join(lookup.resourcesPath, name)]
@@ -64,27 +64,40 @@ export function resolveDaemonBinary(lookup: BinaryLookup): { path: string } | { 
 	return {
 		error: lookup.isPackaged
 			? `The bundled daemon is missing (${candidates[0]}).`
-			: `No aors build found. Run \`cargo build\` in rust/, or set AORS_BIN. Looked in: ${candidates.join(", ")}`,
+			: `No orcd build found. Run \`cargo build\` in rust/, or set ORC_BIN. Looked in: ${candidates.join(", ")}`,
 	};
+}
+
+/** Where all of orc's state lives: `~/.orc`. */
+export function stateRoot(homedir: string): string {
+	return path.join(homedir, ".orc");
+}
+
+/**
+ * Where earlier builds kept it. When it exists and `~/.orc` does not, the app
+ * runs `orcd move-home` before anything opens a file under `~/.orc`.
+ */
+export function earlierStateRoot(homedir: string): string {
+	return path.join(homedir, ".ao", "rust");
 }
 
 /**
  * The daemon home for this app. Development runs get their own home under
  * the same root, so `npm start` never collides with a daemon started by hand
- * on the default `~/.ao/rust`. `AORS_HOME` overrides both.
+ * on the default `~/.orc`. `ORC_HOME` overrides both.
  */
 export function resolveDaemonHome(env: Record<string, string | undefined>, homedir: string, isPackaged: boolean): string {
-	const explicit = env.AORS_HOME?.trim();
+	const explicit = env.ORC_HOME?.trim();
 	if (explicit) return explicit;
-	const root = path.join(homedir, ".ao", "rust");
+	const root = stateRoot(homedir);
 	return isPackaged ? root : path.join(root, "dev");
 }
 
-/** Electron's `userData` (Chromium profile), pinned under `~/.ao` per CLAUDE.md. */
+/** Electron's `userData` (Chromium profile), pinned under `~/.orc` per CLAUDE.md. */
 export function resolveUserDataDir(env: Record<string, string | undefined>, homedir: string, isPackaged: boolean): string {
-	const root = path.join(homedir, ".ao", "rust");
+	const root = stateRoot(homedir);
 	if (isPackaged) return path.join(root, "electron");
-	return env.AORS_DEV_ELECTRON_DIR?.trim() || path.join(root, "dev", "electron");
+	return env.ORC_DEV_ELECTRON_DIR?.trim() || path.join(root, "dev", "electron");
 }
 
 const METHODS: ReadonlySet<HttpMethod> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);

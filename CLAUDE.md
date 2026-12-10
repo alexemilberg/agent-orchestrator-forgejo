@@ -4,14 +4,14 @@ Read and follow [`AGENTS.md`](AGENTS.md) for repository layout, commands,
 coding conventions, and hard rules. The product is the Rust port in `rust/`;
 `legacy/agent-orchestrator` is the old app, kept read-only for reference.
 
-## App state lives under `~/.ao` only
+## App state lives under `~/.orc` only
 
-All of orc's state, the `aors` daemon's home (`~/.ao/rust`, overridable via
-`AORS_HOME`), its run file, worktrees, and the Electron app's `userData`
+All of orc's state, the `orcd` daemon's home (`~/.orc`, overridable via
+`ORC_HOME`), its run file, worktrees, and the Electron app's `userData`
 (Chromium cache, cookies, local/session storage, crash dumps), must resolve
-under `~/.ao`. Never write state to `~/Library/Application Support`,
+under `~/.orc`. Never write state to `~/Library/Application Support`,
 `%APPDATA%` or any other OS-default app-data location. `rust/desktop/src/main.ts`
-pins Electron's `userData` under `~/.ao`; do not remove that override.
+pins Electron's `userData` under `~/.orc`; do not remove that override.
 
 ## Design system
 

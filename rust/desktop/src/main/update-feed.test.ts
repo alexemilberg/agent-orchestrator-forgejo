@@ -68,7 +68,7 @@ describe("feed locations", () => {
 	});
 
 	it("validates owner/repo", () => {
-		expect(isReleaseRepo("alexemilberg/agent-orchestrator-forgejo")).toBe(true);
+		expect(isReleaseRepo("owner/my-repo.name")).toBe(true);
 		expect(isReleaseRepo("")).toBe(false);
 		expect(isReleaseRepo("a/b/c")).toBe(false);
 		expect(isReleaseRepo("https://github.com/a/b")).toBe(false);
