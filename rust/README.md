@@ -128,7 +128,17 @@ Claude Code (`CLAUDE_CODE_EXECUTABLE`): `AORS_CLAUDE_EXECUTABLE`, else
 the daemon stores none. `AORS_CLAUDE_ACP_COMMAND` runs any other program as
 the agent instead (the scripted one below).
 
-What the driver does, in the shapes the Node `claude-agent-acp` adapter used
+**Launching OpenCode.** A chat created with `"harness": "opencode"` runs
+your own `opencode acp` (`AORS_OPENCODE_EXECUTABLE`, else `opencode` on
+`PATH`, else `~/.opencode/bin/opencode`), which speaks ACP itself. OpenCode's
+session modes are its agents, so the launch adds four primary agents to
+`OPENCODE_CONFIG_CONTENT` (merged over yours): `ao-default`,
+`ao-accept-edits`, `ao-auto` and `ao-bypass` (the only one with a rule,
+`permission: "allow"`). The daemon answers the others' requests as the Go
+driver did: in accept-edits it allows edits once, in auto everything OpenCode
+asks about, so your deny rules still hold. Usage limits stay Claude Code's.
+
+What the Claude driver does, in the shapes the Node `claude-agent-acp` adapter used
 (so the daemon and the old app's extensions see the same thing):
 
 - streamed text and thinking; tool calls with titles, kinds and locations,
@@ -163,6 +173,9 @@ To try the UI without spending tokens, point the daemon at the scripted agent:
 cd rust && cargo build
 AORS_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix desktop
 ```
+
+The same binary plays OpenCode when run as `opencode acp`:
+`AORS_OPENCODE_EXECUTABLE="$PWD/target/debug/fake-acp-agent"`.
 
 Or keep the real driver and script Claude Code itself:
 
@@ -242,8 +255,8 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
   they are checked against what the agent last offered and applied with
   `session/set_config_option` when it starts.
 - `GET /api/v1/sessions/{id}/conversation/models` and `GET
-  /api/v1/agents/claude-code/models` (for a new chat, from the most recently
-  reported catalog): `{models, selected, permissionModes}`;
+  /api/v1/agents/{claude-code,opencode}/models` (for a new chat, from that
+  agent's most recently reported catalog): `{models, selected, permissionModes}`;
   `permissionModes` (Rust-only) lists the agent's modes in Go terms.
 - `PATCH /api/v1/sessions/{id}/conversation/settings` with `model`,
   `approvalMode`, `planMode`: applied to a running agent at once, otherwise
@@ -258,8 +271,10 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
 
 Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
 `bypassPermissions` and `plan`; its `dontAsk` has no Go name and is not
-offered. The slim app's composers show the agent (only Claude Code runs so
-far; others are listed as coming later), model and permission pickers, and a
+offered. For OpenCode they map to the `ao-*` agents above and its own `plan`
+agent (its `build` and your agents are not offered), shown under the same
+names. The slim app's composers show the agent (Claude Code and OpenCode run
+so far; others are listed as coming later), model and permission pickers, and a
 ring for the context window that turns amber at 70% and red at 90%.
 
 ### Usage limits
@@ -446,6 +461,7 @@ this one on 3301).
 | `AORS_DEV_ELECTRON_DIR` | `~/.ao/rust/dev/electron` | Desktop app, development only: the Electron profile |
 | `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
 | `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
+| `AORS_OPENCODE_EXECUTABLE` | `opencode` on `PATH`, then `~/.opencode/bin/opencode` | The OpenCode that OpenCode chats run (`opencode acp`) |
 | `AORS_CLAUDE_TRACE` | unset | `aors claude-acp`: append every line Claude Code writes to this file (debugging, recording scenarios) |
 | `RUST_LOG` | `info` | Daemon log filter |
 

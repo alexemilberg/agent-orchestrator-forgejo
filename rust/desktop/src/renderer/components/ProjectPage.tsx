@@ -5,7 +5,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import type { Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { api } from "../lib/api";
 import { useDaemonEvents, useModels } from "../hooks";
-import { startSettings } from "../lib/composer-settings";
+import { HARNESSES, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { ChatContextMenu } from "./ChatContextMenu";
@@ -155,8 +155,14 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 	const [harness, setHarness] = useState("claude-code");
 	const [settings, setSettings] = useState<TurnSettings>({});
 	// What the agent offered last; refreshed after each chat starts.
-	const catalog = useModels(null, String(sessions.length), true);
+	const catalog = useModels(null, String(sessions.length), true, harness);
 	const changeSettings = (change: TurnSettings) => setSettings((s) => ({ ...s, ...change }));
+	// Another agent has its own models and modes: start again from its defaults.
+	const changeHarness = (next: string) => {
+		setHarness(next);
+		setSettings({});
+	};
+	const agentName = HARNESSES.find((h) => h.id === harness)?.name ?? harness;
 
 	const start = async () => {
 		const text = prompt.trim();
@@ -191,13 +197,13 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 						}
 					}}
 					aria-label="First message"
-					placeholder={disabled ? "The project's folder is missing." : "What should Claude Code do in this project?"}
+					placeholder={disabled ? "The project's folder is missing." : `What should ${agentName} do in this project?`}
 					className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 				/>
 				<div className="flex h-7 items-center justify-between gap-2">
 					<AgentModelPicker
 						harness={harness}
-						onHarnessChange={setHarness}
+						onHarnessChange={changeHarness}
 						catalog={catalog}
 						settings={settings}
 						onChange={changeSettings}

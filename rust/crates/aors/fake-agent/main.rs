@@ -19,6 +19,8 @@
 //! Like Claude Code it offers `mode` and `model` settings (`configOptions` on
 //! `session/new`, `session/resume` and `session/load`), changed with
 //! `session/set_config_option`; an unknown option or value is an error.
+//! Started with an `acp` argument (point `AORS_OPENCODE_EXECUTABLE` at it)
+//! it plays OpenCode instead: see [`persona`].
 //!
 //! Sessions it creates are remembered under the temp directory, keyed by the
 //! working folder, so a later process can `session/resume` or `session/load`
@@ -65,12 +67,61 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        let p = persona();
         Self {
-            model: "default".into(),
-            mode: "default".into(),
+            model: p.models[0].0.clone(),
+            mode: p.default_mode.clone(),
             used: 0,
         }
     }
+}
+
+/// Who the agent plays: Claude Code (the default), or OpenCode when started
+/// as `opencode acp` (the `acp` argument). As OpenCode, its modes are `build`,
+/// `plan` and the primary agents in `OPENCODE_CONFIG_CONTENT`, starting on
+/// that config's `default_agent`, and its models are `provider/model` ids.
+struct Persona {
+    modes: Vec<(String, String)>,
+    models: Vec<(String, String)>,
+    default_mode: String,
+}
+
+fn persona() -> &'static Persona {
+    static PERSONA: std::sync::OnceLock<Persona> = std::sync::OnceLock::new();
+    PERSONA.get_or_init(|| {
+        let owned = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(v, n)| (v.to_string(), n.to_string()))
+                .collect()
+        };
+        if !std::env::args().skip(1).any(|a| a == "acp") {
+            return Persona {
+                modes: owned(MODES),
+                models: owned(MODELS),
+                default_mode: "default".into(),
+            };
+        }
+        let config: Value = std::env::var("OPENCODE_CONFIG_CONTENT")
+            .ok()
+            .and_then(|c| serde_json::from_str(&c).ok())
+            .unwrap_or(Value::Null);
+        let mut modes = owned(&[("build", "build"), ("plan", "plan")]);
+        if let Some(agents) = config["agent"].as_object() {
+            for (name, agent) in agents {
+                if agent["mode"] == "primary" {
+                    modes.push((name.clone(), name.clone()));
+                }
+            }
+        }
+        Persona {
+            modes,
+            models: owned(&[
+                ("anthropic/claude-sonnet", "Anthropic/Claude Sonnet"),
+                ("openai/gpt-5", "OpenAI/GPT-5"),
+            ]),
+            default_mode: config["default_agent"].as_str().unwrap_or("build").into(),
+        }
+    })
 }
 
 const MODES: &[(&str, &str)] = &[
@@ -86,7 +137,7 @@ const MODELS: &[(&str, &str)] = &[
 ];
 const CONTEXT_WINDOW: u64 = 200_000;
 
-fn choices(list: &[(&str, &str)]) -> Value {
+fn choices(list: &[(String, String)]) -> Value {
     list.iter()
         .map(|(value, name)| json!({ "value": value, "name": name }))
         .collect()
@@ -94,11 +145,12 @@ fn choices(list: &[(&str, &str)]) -> Value {
 
 /// The `configOptions` for a session's settings.
 fn catalog(s: &Settings) -> Value {
+    let p = persona();
     json!([
         { "id": "mode", "name": "Mode", "description": "Session permission mode", "category": "mode",
-          "type": "select", "currentValue": s.mode, "options": choices(MODES) },
+          "type": "select", "currentValue": s.mode, "options": choices(&p.modes) },
         { "id": "model", "name": "Model", "description": "AI model to use", "category": "model",
-          "type": "select", "currentValue": s.model, "options": choices(MODELS) },
+          "type": "select", "currentValue": s.model, "options": choices(&p.models) },
     ])
 }
 
@@ -120,8 +172,8 @@ impl Agent {
         let id = params["configId"].as_str().unwrap_or("").to_string();
         self.with_settings(session, |s| {
             match id.as_str() {
-                "model" if MODELS.iter().any(|(v, _)| *v == value) => s.model = value,
-                "mode" if MODES.iter().any(|(v, _)| *v == value) => s.mode = value,
+                "model" if persona().models.iter().any(|(v, _)| *v == value) => s.model = value,
+                "mode" if persona().modes.iter().any(|(v, _)| *v == value) => s.mode = value,
                 "model" | "mode" => return Err(format!("Invalid value for {id}: {value}")),
                 _ => return Err(format!("Unknown config option: {id}")),
             }

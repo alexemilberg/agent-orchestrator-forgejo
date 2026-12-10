@@ -45,8 +45,8 @@ const RAIL_ITEM_CLASS = cn(
 );
 
 /**
- * The agent and its model. The menu opens with a rail of agents (only Claude
- * Code runs so far; the others say "Coming later"), then the models. The
+ * The agent and its model. The menu opens with a rail of agents (Claude Code
+ * and OpenCode run so far; the others say "Coming later"), then the models. The
  * rail picks the agent only for a chat not started yet (`onHarnessChange`).
  */
 export function AgentModelPicker({

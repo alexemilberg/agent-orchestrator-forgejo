@@ -1824,6 +1824,137 @@ async fn chat_settings_and_context_usage() {
     d.stop().await;
 }
 
+/// Claude Code chats on the scripted agent, and OpenCode chats on the same
+/// binary playing `opencode acp`.
+fn fake_agents() -> AgentSettings {
+    AgentSettings {
+        opencode_executable: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        ..fake_agent()
+    }
+}
+
+/// An OpenCode chat runs `opencode acp`: the harness is recorded, its
+/// approval modes are the agents the launch adds (shown under our names),
+/// the daemon answers edits in accept-edits, and its catalog is its own.
+#[tokio::test]
+async fn opencode_chats_run_opencode_acp() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "open").await;
+
+    let (status, agent) = d
+        .json(reqwest::Method::GET, "/agents/opencode/models", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{agent}");
+    assert_eq!(agent["agentId"], "opencode");
+    assert_eq!(agent["permissionModes"].as_array().unwrap().len(), 5);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({
+                "projectId": project_id, "prompt": "hello", "harness": "opencode",
+                "permissionMode": "accept-edits"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert_eq!(conv["harness"], "opencode");
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "anthropic/claude-sonnet", "approvalMode": "accept-edits" }),
+        "the chat's mode, not the agent's starting one"
+    );
+
+    let models = models_of(&d, &sid).await;
+    assert_eq!(
+        model_ids(&models),
+        ["anthropic/claude-sonnet", "openai/gpt-5"]
+    );
+    let names: Vec<&str> = models["permissionModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Manual",
+            "Accept Edits",
+            "Auto",
+            "Plan Mode",
+            "Bypass Permissions"
+        ]
+    );
+    // Each agent keeps its own catalog.
+    let (_, claude) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/models", None)
+        .await;
+    assert_eq!(claude["models"], json!([]));
+    let (_, opencode) = d
+        .json(reqwest::Method::GET, "/agents/opencode/models", None)
+        .await;
+    assert_eq!(
+        model_ids(&opencode),
+        ["anthropic/claude-sonnet", "openai/gpt-5"]
+    );
+
+    // Accept edits: the edit is allowed without asking.
+    send(&d, &sid, "permission").await;
+    let conv = wait_for(&d, &sid, "the allowed edit", |c| all_done(c, 2)).await;
+    assert!(activities(&conv, "approval").is_empty(), "{conv}");
+    assert_eq!(
+        texts(&conv, "assistant").last().map(String::as_str),
+        Some("Edited README.md.")
+    );
+
+    // Manual: the same edit waits for the user.
+    let (status, selected) = patch_settings(&d, &sid, json!({ "approvalMode": "default" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["approvalMode"], "default");
+    send(&d, &sid, "permission").await;
+    let conv = wait_for(&d, &sid, "an approval", |c| {
+        activities(c, "approval")
+            .iter()
+            .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")[0].clone();
+    let request_id = approval["requestId"].as_str().unwrap();
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/approvals/{request_id}/resolve"),
+            Some(json!({ "decisionId": "reject" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let conv = wait_for(&d, &sid, "the rejected edit", |c| all_done(c, 3)).await;
+    assert_eq!(
+        texts(&conv, "assistant").last().map(String::as_str),
+        Some("Skipped the edit.")
+    );
+
+    // Plan mode is OpenCode's own plan agent; bypass is ours.
+    let (_, selected) = patch_settings(&d, &sid, json!({ "planMode": true })).await;
+    assert_eq!(
+        selected,
+        json!({ "model": "anthropic/claude-sonnet", "approvalMode": "default", "planMode": true })
+    );
+    let (_, selected) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(selected["approvalMode"], "bypass-permissions");
+    let (status, body) = patch_settings(&d, &sid, json!({ "model": "opus" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "MODEL_NOT_OFFERED");
+    d.stop().await;
+}
+
 /// The sidebar's usage meters: Claude Code's own limits through its
 /// stream-json `get_usage`, with the fake agent playing the CLI. Readings are
 /// shared for a minute and `?refresh=true` still waits ten seconds.

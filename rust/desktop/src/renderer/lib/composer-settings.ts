@@ -1,7 +1,7 @@
 import type { ChatModel, ConversationUsage, PermissionModeChoice, TurnSettings } from "../../shared/bridge";
 import type { StartSettings } from "./api";
 
-/** Agents a chat can run. Only Claude Code runs in the Rust daemon so far. */
+/** Agents a chat can run, and which the Rust daemon supports so far. */
 export interface Harness {
 	id: string;
 	name: string;
@@ -11,7 +11,7 @@ export interface Harness {
 export const HARNESSES: Harness[] = [
 	{ id: "claude-code", name: "Claude Code", available: true },
 	{ id: "codex", name: "Codex", available: false },
-	{ id: "opencode", name: "OpenCode", available: false },
+	{ id: "opencode", name: "OpenCode", available: true },
 ];
 
 /** The permission choices to show before the agent has reported its own. */

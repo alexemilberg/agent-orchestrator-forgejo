@@ -42,6 +42,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{diff_stats, file_diff};
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::agent::Harness;
 use crate::envelope::ApiError;
 use crate::settings::{self, Change};
 
@@ -101,6 +102,12 @@ pub fn driver_unavailable() -> ApiError {
     )
 }
 
+/// The chat's agent and how to start it (or why it cannot be).
+pub struct AgentLaunch {
+    pub harness: Harness,
+    pub spec: Result<LaunchSpec, String>,
+}
+
 /// Starts the task. With `resume`, the agent reopens that earlier
 /// conversation (its provider session id) instead of starting a new one.
 /// `on_exit` runs once the agent is gone; afterwards the task answers any
@@ -108,15 +115,20 @@ pub fn driver_unavailable() -> ApiError {
 pub fn spawn(
     session_id: String,
     store: Store,
-    launch: Result<LaunchSpec, String>,
+    agent: AgentLaunch,
     resume: Option<String>,
     first_turn: Option<(String, String)>,
     commands: mpsc::UnboundedReceiver<Command>,
     on_exit: Box<dyn FnOnce() + Send>,
 ) {
+    let AgentLaunch {
+        harness,
+        spec: launch,
+    } = agent;
     let actor = Actor {
         session_id,
         store,
+        harness,
         queue: first_turn.into_iter().collect(),
         resume: resume.filter(|id| !id.is_empty()),
         client: None,
@@ -147,6 +159,7 @@ struct Approval {
 struct Actor {
     session_id: String,
     store: Store,
+    harness: Harness,
     queue: VecDeque<(String, String)>,
     /// The earlier conversation to reopen when the agent starts.
     resume: Option<String>,
@@ -1134,8 +1147,36 @@ impl Actor {
         }
     }
 
+    /// The option to pick without asking, when the chat's mode is ours to
+    /// enforce: OpenCode's accept-edits (edits) and auto (everything it asks
+    /// about). Like its `--auto`, each request is allowed once and nothing is
+    /// granted up front, so the user's deny rules, which never ask, still hold.
+    fn auto_approval(&self, facts: &ao_acp::PermissionRequestFacts) -> Option<String> {
+        if self.harness != Harness::OpenCode {
+            return None;
+        }
+        let edit = matches!(
+            facts.tool_call.kind.as_deref(),
+            Some("edit" | "delete" | "move")
+        );
+        match settings::current(&self.catalog, "mode")? {
+            "ao-auto" => {}
+            "ao-accept-edits" if edit => {}
+            _ => return None,
+        }
+        facts
+            .options
+            .iter()
+            .find(|o| o.kind == "allow_once")
+            .map(|o| o.option_id.clone())
+    }
+
     async fn permission(&mut self, request: ao_acp::PermissionRequest) {
         let (facts, responder) = request.into_parts();
+        if let Some(option) = self.auto_approval(&facts) {
+            responder.respond(PermissionOutcome::Selected(option));
+            return;
+        }
         let request_id = new_id("req");
         let activity_id = new_id("act");
         let turn = self.running.as_mut().map(|r| {

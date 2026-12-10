@@ -17,8 +17,8 @@ import {
 } from "./composer-settings";
 
 describe("harnesses", () => {
-	it("offers only Claude Code so far", () => {
-		expect(HARNESSES.filter((h) => h.available).map((h) => h.id)).toEqual(["claude-code"]);
+	it("offers Claude Code and OpenCode so far", () => {
+		expect(HARNESSES.filter((h) => h.available).map((h) => h.id)).toEqual(["claude-code", "opencode"]);
 	});
 });
 

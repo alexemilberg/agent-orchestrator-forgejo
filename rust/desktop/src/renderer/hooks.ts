@@ -5,21 +5,21 @@ import { getBridge } from "./bridge";
 
 /**
  * The models and permission modes to offer: a chat's (`sessionId`), or what
- * a new chat can start with. Loaded again whenever `key` changes, so a
+ * a new chat with `agent` can start with. Loaded again whenever `key` changes, so a
  * chat's list follows its agent starting and its settings changing.
  */
-export function useModels(sessionId: string | null, key: string, enabled: boolean): ModelsResponse | null {
+export function useModels(sessionId: string | null, key: string, enabled: boolean, agent = "claude-code"): ModelsResponse | null {
 	const [models, setModels] = useState<ModelsResponse | null>(null);
 	useEffect(() => {
 		if (!enabled) return;
 		let current = true;
-		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels("claude-code")).then((res) => {
+		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels(agent)).then((res) => {
 			if (current && res.ok) setModels(res.data);
 		});
 		return () => {
 			current = false;
 		};
-	}, [sessionId, key, enabled]);
+	}, [sessionId, key, enabled, agent]);
 	return models;
 }
 
