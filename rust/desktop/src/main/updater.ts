@@ -2,24 +2,28 @@
 //
 // - Which release: the newest orc-v<version> with a latest.yml, not GitHub's
 //   "Latest" (the fork's own desktop app holds that); see update-feed.ts.
-// - How: electron-updater's NsisUpdater with a generic feed pointing at that
-//   release's download folder. It downloads in the background, checks the
-//   installer's SHA-512 against latest.yml, and runs the NSIS installer
-//   silently: when the user picks Restart to update, or else when the app
-//   quits. Builds are unsigned, so there is no publisher check (latest.yml has
-//   no publisherName); the feed comes only over HTTPS from the release repo.
+// - How: electron-updater with a generic feed pointing at that release's
+//   download folder. It downloads in the background and checks the download's
+//   SHA-512 against the feed (latest.yml on Windows, latest-linux.yml on
+//   Linux). On Windows NsisUpdater runs the NSIS installer silently; on Linux
+//   AppImageUpdater replaces the running AppImage file ($APPIMAGE). Either
+//   happens when the user picks Restart to update, or else when the app quits.
+//   Builds are unsigned, so there is no publisher check (the feed has no
+//   publisherName); the feed comes only over HTTPS from the release repo.
 // - Where: its download cache and the app-update.yml it insists on reading
 //   live in ~/.ao/rust/updater, not the OS cache folder (CLAUDE.md).
 // - When: shortly after launch, then every few hours, or on demand. Only a
-//   packaged Windows build that knows its release repository updates.
+//   packaged build that knows its release repository updates: the Windows
+//   install, or the Linux AppImage (an unpacked Linux build has no file to
+//   replace).
 
 import { app, net } from "electron";
 import { appendFileSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { NsisUpdater } from "electron-updater";
+import { AppImageUpdater, NsisUpdater, type AppUpdater as ElectronUpdater } from "electron-updater";
 import { ElectronAppAdapter } from "electron-updater/out/ElectronAppAdapter";
 import type { UpdatePhase, UpdateState } from "../shared/bridge";
-import { feedUrl, isReleaseRepo, newestRelease, releasesUrl, type GithubRelease } from "./update-feed";
+import { feedFile, feedUrl, isReleaseRepo, newestRelease, releasesUrl, type GithubRelease } from "./update-feed";
 
 const FIRST_CHECK_MS = 15_000;
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -51,14 +55,17 @@ export interface UpdaterOptions {
 
 export class AppUpdater {
 	private state: UpdateState;
-	private readonly updater: NsisUpdater | null;
+	private readonly updater: ElectronUpdater | null;
+	/** This platform's feed file in a release. */
+	private readonly feed: string | null = feedFile(process.platform);
 	private timer: NodeJS.Timeout | null = null;
 	private checking: Promise<void> | null = null;
 	private logFile: string | null = null;
 
 	constructor(private readonly opts: UpdaterOptions) {
 		const current = app.getVersion();
-		const supported = app.isPackaged && process.platform === "win32" && isReleaseRepo(opts.repo);
+		const installable = process.platform === "win32" || (process.platform === "linux" && Boolean(process.env.APPIMAGE));
+		const supported = app.isPackaged && installable && this.feed !== null && isReleaseRepo(opts.repo);
 		this.state = supported ? { current, phase: "idle" } : { current, phase: "unsupported" };
 		if (!supported) {
 			this.updater = null;
@@ -81,7 +88,7 @@ export class AppUpdater {
 			adapter.appUpdateConfigPath,
 			`provider: generic\nurl: https://github.com/${opts.repo}/releases\nupdaterCacheDirName: ${CACHE_DIR_NAME}\n`,
 		);
-		const updater = new NsisUpdater(undefined, adapter);
+		const updater = process.platform === "linux" ? new AppImageUpdater(undefined, adapter) : new NsisUpdater(undefined, adapter);
 		updater.logger = {
 			info: (message?: unknown) => this.log("info", message),
 			warn: (message?: unknown) => this.log("warn", message),
@@ -128,7 +135,8 @@ export class AppUpdater {
 
 	private async runCheck(): Promise<void> {
 		const updater = this.updater;
-		if (!updater) return;
+		const feed = this.feed;
+		if (!updater || !feed) return;
 		this.set({ phase: "checking" });
 		try {
 			const response = await net.fetch(releasesUrl(this.opts.repo), {
@@ -136,7 +144,7 @@ export class AppUpdater {
 			});
 			if (!response.ok) throw new Error(`GitHub answered ${response.status} for the release list`);
 			const releases = (await response.json()) as GithubRelease[];
-			const next = newestRelease(Array.isArray(releases) ? releases : [], this.state.current);
+			const next = newestRelease(Array.isArray(releases) ? releases : [], this.state.current, feed);
 			this.log("info", next ? `newer release: ${next.tag}` : "no newer orc release");
 			if (!next) {
 				this.set({ phase: "idle", checkedAt: new Date().toISOString() });
@@ -156,6 +164,7 @@ export class AppUpdater {
 		this.stop();
 		await this.opts.beforeInstall();
 		// Silent: the user already chose to update, so no installer wizard.
+		// Force run: start the new version once it is in place.
 		this.updater.quitAndInstall(true, true);
 		return true;
 	}

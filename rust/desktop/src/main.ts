@@ -75,7 +75,7 @@ const updater = new AppUpdater({
 	repo: process.env.ORC_RELEASE_REPO ?? "",
 	root: path.join(os.homedir(), ".ao", "rust"),
 	onState: (state) => broadcast(IPC.updateState, state),
-	// The installer replaces aors.exe, so the daemon (and its chats) stop first.
+	// The update replaces aors, so the daemon (and its chats) stop first.
 	beforeInstall: async () => {
 		events.stop();
 		await daemon.stop();
