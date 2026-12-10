@@ -68,6 +68,11 @@ export function OptionMenuLabel({ className, ...props }: React.ComponentProps<ty
 	return <DropdownMenuPrimitive.Label className={cn(OPTION_MENU_LABEL, className)} {...props} />;
 }
 
+/** A hairline between groups of rows, inset like the rows. */
+export function OptionMenuSeparator({ className, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Separator>) {
+	return <DropdownMenuPrimitive.Separator className={cn("mx-2 my-1 h-px bg-border", className)} {...props} />;
+}
+
 /** A row; `radio` makes it a radio choice, `active` the chosen one (highlighted). */
 export function OptionMenuItem({
 	className,

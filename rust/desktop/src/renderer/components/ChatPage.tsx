@@ -35,6 +35,7 @@ import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
 import { CHAT_TAB, NO_TABS, closeTab, fileName, openDiff, scopeLabel, selectTab, type ChatTabs, type DiffTab } from "../lib/chat-tabs";
 import { displayPath } from "../lib/inspector";
 import { FileDiffView } from "./FileDiffView";
+import { OpenInButton } from "./OpenInButton";
 import {
 	clampInspectorWidth,
 	loadInspectorPrefs,
@@ -87,6 +88,9 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 
 	const rail = useSessionRail(session.id);
 	const headerToggle = useHeaderSidebarToggle();
+	// Why opening the worktree in an app failed; cleared on the next try or another chat.
+	const [openError, setOpenError] = useState<string | null>(null);
+	useEffect(() => setOpenError(null), [session.id]);
 
 	const root = session.workspacePath ?? session.workspace?.path;
 	const [tabs, setTabs] = useChatTabs(session.id);
@@ -167,6 +171,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 						</TabStrip>
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
+						<OpenInButton session={session} onError={setOpenError} />
 						{/* While the rail shows, its own header has the hide button. */}
 						{!rail.open ? (
 							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title={`Show details (${shortcutLabel("details")})`} onClick={() => rail.setOpen(true)}>
@@ -175,6 +180,11 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 						) : null}
 					</div>
 				</header>
+				{openError ? (
+					<div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-4">
+						<Banner tone="error" title={openError} onDismiss={() => setOpenError(null)} />
+					</div>
+				) : null}
 				{/* The chat stays mounted under a diff tab, so its scroll and draft survive. */}
 				<div className="relative flex min-h-0 flex-1 flex-col">
 					<div inert={activeDiff !== undefined} className="flex min-h-0 flex-1 flex-col">
@@ -394,12 +404,17 @@ function WorkingRow({ label }: { label: string }) {
 	);
 }
 
-function Banner({ tone, title, children }: { tone: "error" | "info"; title: string; children?: ReactNode }) {
+function Banner({ tone, title, onDismiss, children }: { tone: "error" | "info"; title: string; onDismiss?: () => void; children?: ReactNode }) {
 	return (
 		<div role={tone === "error" ? "alert" : "status"} className="flex flex-col gap-1.5 rounded-md bg-card px-3 py-2.5">
 			<div className="flex items-start gap-2 text-body">
 				<CircleAlert aria-hidden size={16} className={cn("mt-0.5 shrink-0", tone === "error" ? "text-destructive" : "text-muted-foreground")} />
-				<span>{title}</span>
+				<span className="min-w-0 flex-1">{title}</span>
+				{onDismiss ? (
+					<Button variant="quiet" size="icon-xs" aria-label="Dismiss" title="Dismiss" onClick={onDismiss} className="-my-0.5 -mr-1 [&_svg]:size-3.5">
+						<X />
+					</Button>
+				) : null}
 			</div>
 			{children}
 		</div>

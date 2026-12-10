@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type AorsBridge, type ChangeEvent, type DaemonRequest, type DaemonState, type UpdateState } from "./shared/bridge";
 import type { ChatWindowTarget } from "./shared/chat-window";
+import type { OpenInResult, OpenTargets } from "./shared/open-in";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
 
 const bridge: AorsBridge = {
@@ -24,6 +25,8 @@ const bridge: AorsBridge = {
 	pickFolder: () => ipcRenderer.invoke(IPC.pickFolder),
 	openPath: (folder: string) => ipcRenderer.invoke(IPC.openPath, folder),
 	copyText: (text: string) => ipcRenderer.invoke(IPC.copyText, text),
+	getOpenTargets: () => ipcRenderer.invoke(IPC.openTargets) as Promise<OpenTargets>,
+	openSessionIn: (sessionId: string, targetId?: string) => ipcRenderer.invoke(IPC.openSessionIn, { sessionId, targetId }) as Promise<OpenInResult>,
 	platform: process.platform,
 	getWindowState: () => ipcRenderer.invoke(IPC.windowGetState) as Promise<DesktopWindowState>,
 	onWindowState: (listener) => {

@@ -1,9 +1,14 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { APP_ID } from "./shared/app-id";
-import { IPC, type ChangeEvent, type DaemonState } from "./shared/bridge";
+import { IPC, type ChangeEvent, type DaemonState, type SessionView } from "./shared/bridge";
+import { validateOpenInRequest, type OpenInResult } from "./shared/open-in";
+import { launchCommand } from "./main/launch-command";
+import { readNativeAppIcon } from "./main/native-app-icon";
+import { createOpenIn } from "./main/open-in";
 import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatWindowTarget } from "./shared/chat-window";
 import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
@@ -130,6 +135,80 @@ ipcMain.handle(IPC.openPath, async (event, raw: unknown) => {
 	if (!checked.ok) return { ok: false, message: checked.reason };
 	const error = await shell.openPath(checked.path);
 	return error ? { ok: false, message: error } : { ok: true };
+});
+
+// "Open in": the chat's worktree in an editor, the file manager or a terminal.
+// The renderer names a chat; the folder comes from the daemon, never from it.
+const openIn = createOpenIn({
+	platform: process.platform,
+	env: process.env,
+	homeDir: os.homedir(),
+	// An editor that is itself an Electron app must not inherit run-as-node.
+	launch: (command, args, cwd) => launchCommand(command, args, cwd, { env: launchEnv() }),
+	openDirectory: async (dir) => {
+		const error = await shell.openPath(dir);
+		if (error) throw new Error(error);
+	},
+	readPreference: async () => {
+		try {
+			const raw = JSON.parse(await readFile(openInSettingsFile(), "utf8")) as { preferredId?: unknown };
+			return typeof raw.preferredId === "string" ? raw.preferredId : null;
+		} catch {
+			return null;
+		}
+	},
+	writePreference: async (id) => {
+		await writeFile(openInSettingsFile(), `${JSON.stringify({ preferredId: id }, null, 2)}\n`);
+	},
+	readIcon: (appPath) =>
+		readNativeAppIcon(appPath, {
+			platform: process.platform,
+			cacheDir: path.join(app.getPath("userData"), "app-icons"),
+			fileIcon: async (file) => (await app.getFileIcon(file, { size: "normal" })).toDataURL(),
+		}),
+	logError: (message, error) => console.error(`[open-in] ${message}`, error),
+});
+
+/** Under userData, which is pinned under ~/.ao. */
+function openInSettingsFile(): string {
+	return path.join(app.getPath("userData"), "open-in.json");
+}
+
+function launchEnv(): NodeJS.ProcessEnv {
+	const env = { ...process.env };
+	delete env.ELECTRON_RUN_AS_NODE;
+	return env;
+}
+
+/** The chat's worktree folder, from the daemon. */
+async function sessionWorktree(sessionId: string): Promise<string> {
+	const res = await daemon.request({ method: "GET", path: `/api/v1/sessions/${encodeURIComponent(sessionId)}` });
+	if (!res.ok) {
+		const message = (res.body as { message?: unknown } | null)?.message;
+		throw new Error(typeof message === "string" && message ? message : "The chat could not be found.");
+	}
+	const session = (res.body as { session?: SessionView } | null)?.session;
+	const dir = session?.workspacePath ?? session?.workspace?.path;
+	if (!dir || session?.workspace?.state === "removed") throw new Error("This chat has no worktree any more.");
+	if (!path.isAbsolute(dir) || !(await stat(dir).then((s) => s.isDirectory(), () => false))) throw new Error("The worktree folder is gone.");
+	return dir;
+}
+
+ipcMain.handle(IPC.openTargets, (event) => {
+	senderWindow(event);
+	return openIn.list();
+});
+
+ipcMain.handle(IPC.openSessionIn, async (event, raw: unknown): Promise<OpenInResult> => {
+	senderWindow(event);
+	const checked = validateOpenInRequest(raw);
+	if (!checked.ok) return { ok: false, message: checked.reason };
+	try {
+		const dir = await sessionWorktree(checked.sessionId);
+		return { ok: true, target: await openIn.open(checked.targetId, dir) };
+	} catch (error) {
+		return { ok: false, message: error instanceof Error ? error.message : String(error) };
+	}
 });
 
 // The native clipboard, not `navigator.clipboard`: that needs the document

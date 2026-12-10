@@ -1,5 +1,6 @@
 import type { AorsBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project, UpdatePhase, UpdateState } from "../shared/bridge";
 import { chatWindowQuery } from "../shared/chat-window";
+import type { OpenTarget } from "../shared/open-in";
 import type { DesktopWindowState } from "../shared/window-chrome";
 import { createPreviewChats } from "./preview-chats";
 
@@ -51,6 +52,15 @@ function previewBridge(): AorsBridge {
 	};
 	const reply = <T,>(status: number, body: unknown): DaemonResponse<T> => ({ status, ok: status < 400, body: body as T });
 	const chats = createPreviewChats((type, projectId, sessionId) => emit(type, projectId, sessionId));
+	// No icons, so the fallbacks show. Opening in Zed fails, to show that error.
+	const openTargets: OpenTarget[] = [
+		{ id: "vscode", name: "VS Code", kind: "editor" },
+		{ id: "cursor", name: "Cursor", kind: "editor" },
+		{ id: "zed", name: "Zed", kind: "editor" },
+		{ id: "file-manager", name: "File Explorer", kind: "file_manager" },
+		{ id: "windows-terminal", name: "Windows Terminal", kind: "terminal" },
+	];
+	let preferredOpenTarget: string | null = null;
 
 	// `?update=` picks the updater's state: idle (default), checking,
 	// downloading, ready, error or unsupported. Checking for updates from idle
@@ -102,6 +112,19 @@ function previewBridge(): AorsBridge {
 		},
 		openPath: async () => ({ ok: false, message: "Opening a folder needs the desktop app." }),
 		copyText: (text) => navigator.clipboard.writeText(text).then(() => true, () => false),
+		// `?editors=0` leaves only the file manager and a terminal.
+		getOpenTargets: async () => ({
+			targets: params.get("editors") === "0" ? openTargets.filter((t) => t.kind !== "editor") : openTargets,
+			preferredId: preferredOpenTarget,
+		}),
+		openSessionIn: async (_sessionId, targetId) => {
+			await new Promise((r) => setTimeout(r, 300));
+			const target = openTargets.find((t) => t.id === (targetId ?? preferredOpenTarget ?? "vscode"));
+			if (!target) return { ok: false, message: "That app is not installed any more." };
+			if (target.id === "zed") return { ok: false, message: "Could not open Zed: launcher exited with code 1." };
+			preferredOpenTarget = target.id;
+			return { ok: true, target };
+		},
 		platform: typeof navigator === "undefined" ? "win32" : navigator.platform,
 		getWindowState: async () => desktopWindow,
 		onWindowState: (listener) => {
