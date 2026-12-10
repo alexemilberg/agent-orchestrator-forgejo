@@ -37,6 +37,12 @@ export function TabStrip({ label, className, children }: { label: string; classN
 			onWheel={(e) => {
 				if (e.deltaX === 0 && e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY;
 			}}
+			// Once the strip overflows, a middle-click starts Chromium's autoscroll
+			// cursor on mousedown and never delivers the auxclick that closes a tab.
+			// Capture so a child that stops the bubble cannot leave the gesture live.
+			onMouseDownCapture={(e) => {
+				if (e.button === 1) e.preventDefault();
+			}}
 			className={cn("relative flex h-full min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}
 		>
 			{children}
