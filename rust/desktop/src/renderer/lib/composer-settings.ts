@@ -1,7 +1,7 @@
 import type { ChatModel, ConversationUsage, PermissionModeChoice, TurnSettings } from "../../shared/bridge";
 import type { StartSettings } from "./api";
 
-/** Agents a chat can run. Only Claude Code runs in the Rust daemon so far. */
+/** Agents a chat can run, and which the Rust daemon supports so far. */
 export interface Harness {
 	id: string;
 	name: string;
@@ -11,8 +11,16 @@ export interface Harness {
 export const HARNESSES: Harness[] = [
 	{ id: "claude-code", name: "Claude Code", available: true },
 	{ id: "codex", name: "Codex", available: false },
-	{ id: "opencode", name: "OpenCode", available: false },
+	{ id: "opencode", name: "OpenCode", available: true },
+	{ id: "cursor", name: "Cursor", available: true },
+	{ id: "grok", name: "Grok", available: true },
 ];
+
+/** An agent's display name (its id when unknown). Chats from before harnesses were recorded are Claude Code's. */
+export function harnessName(id: string | undefined): string {
+	const harness = id || "claude-code";
+	return HARNESSES.find((h) => h.id === harness)?.name ?? harness;
+}
 
 /** The permission choices to show before the agent has reported its own. */
 export const FALLBACK_PERMISSION_MODES: PermissionModeChoice[] = [

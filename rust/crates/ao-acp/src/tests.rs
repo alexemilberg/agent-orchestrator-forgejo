@@ -98,7 +98,11 @@ async fn handshake_session_and_a_streamed_turn() {
 
     let session = tokio::spawn({
         let client = client.clone();
-        async move { client.new_session(std::path::Path::new("/repo")).await }
+        async move {
+            client
+                .new_session(std::path::Path::new("/repo"), None)
+                .await
+        }
     });
     let req = agent.recv().await;
     assert_eq!(req["method"], "session/new");
@@ -374,7 +378,7 @@ async fn reopening_sessions() {
         let client = client.clone();
         async move {
             client
-                .resume_session("s1", std::path::Path::new("/repo"))
+                .resume_session("s1", std::path::Path::new("/repo"), None)
                 .await
         }
     });
@@ -391,7 +395,7 @@ async fn reopening_sessions() {
         let client = client.clone();
         async move {
             client
-                .load_session("gone", std::path::Path::new("/repo"))
+                .load_session("gone", std::path::Path::new("/repo"), None)
                 .await
         }
     });
@@ -403,6 +407,14 @@ async fn reopening_sessions() {
     let err = load.await.unwrap().unwrap_err();
     assert!(err.is_resource_not_found(), "{err:?}");
     assert!(!AcpError::Closed("x".into()).is_resource_not_found());
+    // Cursor: invalid params, saying the session is not found.
+    let cursor = |data: Value| AcpError::Rpc {
+        code: -32602,
+        message: "Invalid params".into(),
+        data: Some(data),
+    };
+    assert!(cursor(json!({ "message": "Session \"s1\" not found" })).is_resource_not_found());
+    assert!(!cursor(json!({ "message": "cwd must be absolute" })).is_resource_not_found());
 }
 
 #[tokio::test]
@@ -411,7 +423,11 @@ async fn config_options_settings_and_usage() {
 
     let session = tokio::spawn({
         let client = client.clone();
-        async move { client.new_session(std::path::Path::new("/repo")).await }
+        async move {
+            client
+                .new_session(std::path::Path::new("/repo"), None)
+                .await
+        }
     });
     let req = agent.recv().await;
     agent

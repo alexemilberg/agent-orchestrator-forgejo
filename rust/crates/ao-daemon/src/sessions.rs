@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::agent::{AgentSettings, HARNESS_CLAUDE_CODE};
+use crate::agent::{self, AgentSettings, Harness};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
@@ -115,6 +115,19 @@ fn not_found() -> ApiError {
     ApiError::not_found("SESSION_NOT_FOUND", "Unknown session")
 }
 
+/// `UNKNOWN_HARNESS`: 404 for a path segment, 400 for a request field.
+fn unknown_harness(id: &str, in_path: bool) -> ApiError {
+    let message = format!(
+        "Unknown agent {id:?}: supported agents are {}.",
+        Harness::supported()
+    );
+    if in_path {
+        ApiError::not_found("UNKNOWN_HARNESS", message)
+    } else {
+        ApiError::bad_request("UNKNOWN_HARNESS", message)
+    }
+}
+
 fn terminated() -> ApiError {
     ApiError::conflict("SESSION_TERMINATED", "This chat has ended.")
 }
@@ -170,25 +183,36 @@ impl Sessions {
             .map(|(_, sender)| sender.clone())
     }
 
+    /// How to start `session`'s agent with the permission `mode`.
+    fn agent_launch(&self, session: &SessionRecord, mode: &str) -> chat::AgentLaunch {
+        let harness = Harness::of_record(&session.harness);
+        chat::AgentLaunch {
+            harness,
+            spec: self
+                .agents
+                .launch(harness, Path::new(&session.workspace_path), mode),
+            session_meta: agent::session_meta(harness, mode),
+        }
+    }
+
     /// Starts a chat's agent task and registers it. Call with the registry
     /// locked, after checking no agent is registered for the chat.
     fn start_agent(
         &self,
         live: &mut HashMap<String, (u64, mpsc::UnboundedSender<Command>)>,
-        session_id: &str,
-        workspace: &str,
+        session: &SessionRecord,
         resume: Option<String>,
         first_turn: Option<(String, String)>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
-        live.insert(session_id.to_string(), (generation, tx));
+        live.insert(session.id.clone(), (generation, tx));
         let me = self.me.clone();
-        let id = session_id.to_string();
+        let id = session.id.clone();
         chat::spawn(
-            session_id.to_string(),
+            session.id.clone(),
             self.store.clone(),
-            self.agents.claude_launch(Path::new(workspace)),
+            self.agent_launch(session, &session.permission_mode),
             resume,
             first_turn,
             rx,
@@ -220,18 +244,15 @@ impl Sessions {
                 "projectId is required",
             ));
         }
-        if let Some(h) = input
+        let harness = match input
             .harness
             .as_deref()
             .map(str::trim)
             .filter(|h| !h.is_empty())
-            && h != HARNESS_CLAUDE_CODE
         {
-            return Err(ApiError::bad_request(
-                "UNKNOWN_HARNESS",
-                format!("Only {HARNESS_CLAUDE_CODE} is supported so far."),
-            ));
-        }
+            None => Harness::ClaudeCode,
+            Some(h) => Harness::parse(h).ok_or_else(|| unknown_harness(h, false))?,
+        };
         if let Some(mode) = input
             .mode
             .as_deref()
@@ -260,13 +281,14 @@ impl Sessions {
         let prompt = input.prompt.filter(|p| !p.trim().is_empty());
         // Checked against what the agent last offered; applied when it starts.
         let wanted = settings::resolve(
+            harness,
             &SettingsInput {
                 model: input.model,
                 approval_mode: input.permission_mode,
                 plan_mode: input.plan_mode,
             },
             "",
-            &self.agent_catalog(HARNESS_CLAUDE_CODE).await?,
+            &self.agent_catalog(harness.id()).await?,
         )?;
 
         let project = self
@@ -305,7 +327,7 @@ impl Sessions {
                     number,
                     display_name: name,
                     display_name_explicit: explicit,
-                    harness: HARNESS_CLAUDE_CODE.into(),
+                    harness: harness.id().into(),
                     workspace_path: path.display().to_string(),
                     branch: String::new(),
                     base_ref: String::new(),
@@ -415,13 +437,7 @@ impl Sessions {
 
         {
             let mut live = self.live.lock().expect("live lock");
-            self.start_agent(
-                &mut live,
-                &session.id,
-                &session.workspace_path,
-                None,
-                first_turn,
-            );
+            self.start_agent(&mut live, &session, None, first_turn);
         }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
@@ -624,8 +640,7 @@ impl Sessions {
             live.remove(id);
             self.start_agent(
                 &mut live,
-                id,
-                &session.workspace_path,
+                &session,
                 Some(session.provider_session_id.clone()),
                 Some((turn_id.clone(), input.text)),
             );
@@ -709,6 +724,7 @@ impl Sessions {
         let session = self.load(id).await?;
         let (catalog, _) = self.chat_catalog(&session).await?;
         Ok(settings::models_view(
+            Harness::of_record(&session.harness),
             &catalog,
             &session.model,
             &session.permission_mode,
@@ -718,50 +734,58 @@ impl Sessions {
     /// `GET /api/v1/agents/{agent}/models`: what a new chat can start with,
     /// from the agent's most recently reported catalog.
     pub async fn agent_models(&self, agent: &str) -> Result<Value, ApiError> {
-        if agent != HARNESS_CLAUDE_CODE {
-            return Err(ApiError::not_found(
-                "UNKNOWN_HARNESS",
-                format!("Only {HARNESS_CLAUDE_CODE} is supported so far."),
-            ));
-        }
+        let harness = Harness::parse(agent).ok_or_else(|| unknown_harness(agent, true))?;
         let catalog = self.agent_catalog(agent).await?;
-        let mut view = settings::models_view(&catalog, "", "");
+        let mut view = settings::models_view(harness, &catalog, "", "");
         view["agentId"] = json!(agent);
         Ok(view)
     }
 
     /// `PATCH .../conversation/settings`: changes the chat's model and/or
     /// permission mode. A running agent gets them now; otherwise they are
-    /// stored and given to the agent when it next starts.
+    /// stored and given to the agent when it next starts. A mode that
+    /// launches the agent differently (Cursor's and Grok's auto and bypass)
+    /// restarts a running agent, which reopens the conversation.
     pub async fn set_settings(&self, id: &str, input: SettingsInput) -> Result<Value, ApiError> {
         let session = self.load(id).await?;
         if session.is_terminated {
             return Err(terminated());
         }
+        let harness = Harness::of_record(&session.harness);
         let (catalog, own) = self.chat_catalog(&session).await?;
         let current_mode = if session.permission_mode.is_empty() && own {
-            settings::current(&catalog, "mode")
+            settings::chat_mode(harness, "", settings::current(&catalog, "mode"))
                 .unwrap_or_default()
-                .to_string()
         } else {
             session.permission_mode.clone()
         };
-        let change = settings::resolve(&input, &current_mode, &catalog)?;
+        let change = settings::resolve(harness, &input, &current_mode, &catalog)?;
         if change.is_empty() {
             return Ok(settings::selected_view(
+                harness,
                 &session.model,
                 &session.permission_mode,
             ));
         }
+        let relaunch = change
+            .mode
+            .as_deref()
+            .filter(|m| settings::launch(harness, m) != settings::launch(harness, &current_mode));
         let applied = match self.sender(id) {
             Some(sender) => {
                 let (reply, answer) = oneshot::channel();
-                let sent = sender
-                    .send(Command::Settings {
+                let command = match relaunch {
+                    Some(mode) => Command::Restart {
+                        agent: self.agent_launch(&session, mode),
                         change: change.clone(),
                         reply,
-                    })
-                    .is_ok();
+                    },
+                    None => Command::Settings {
+                        change: change.clone(),
+                        reply,
+                    },
+                };
+                let sent = sender.send(command).is_ok();
                 match sent {
                     true => match answer.await.unwrap_or_else(|_| Err(driver_unavailable())) {
                         Ok(()) => true,
@@ -796,6 +820,7 @@ impl Sessions {
             .await
             .map_err(internal)?;
         Ok(settings::selected_view(
+            harness,
             &session.model,
             &session.permission_mode,
         ))
@@ -1148,7 +1173,7 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
         "turns": turns,
         "messages": messages,
         "activities": activities,
-        "settings": settings::selected_view(&s.model, &s.permission_mode),
+        "settings": settings::selected_view(Harness::of_record(&s.harness), &s.model, &s.permission_mode),
         "usage": usage_view(s),
     })
 }

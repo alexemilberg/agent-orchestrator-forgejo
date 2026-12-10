@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import {
 	FALLBACK_PERMISSION_MODES,
 	HARNESSES,
+	harnessName,
 	approvalChange,
 	approvalChoices,
 	defaultResolvesTo,
@@ -45,8 +46,8 @@ const RAIL_ITEM_CLASS = cn(
 );
 
 /**
- * The agent and its model. The menu opens with a rail of agents (only Claude
- * Code runs so far; the others say "Coming later"), then the models. The
+ * The agent and its model. The menu opens with a rail of agents (all but
+ * Codex run so far; it says "Coming later"), then the models. The
  * rail picks the agent only for a chat not started yet (`onHarnessChange`).
  */
 export function AgentModelPicker({
@@ -66,7 +67,7 @@ export function AgentModelPicker({
 }) {
 	const models = catalog?.models ?? [];
 	const selected = settings.model ?? models.find((m) => m.default)?.id;
-	const agentName = HARNESSES.find((h) => h.id === harness)?.name ?? harness;
+	const agentName = harnessName(harness);
 	return (
 		<OptionMenu>
 			<OptionMenuTrigger showCaret={false} aria-label={`Agent and model: ${agentName}, ${modelLabel(models, settings.model)}`} title="Agent and model" disabled={disabled} className={TRIGGER_CLASS}>

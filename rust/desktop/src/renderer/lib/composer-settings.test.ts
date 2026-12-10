@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	FALLBACK_PERMISSION_MODES,
 	HARNESSES,
+	harnessName,
 	approvalChange,
 	approvalChoices,
 	contextReading,
@@ -17,8 +18,15 @@ import {
 } from "./composer-settings";
 
 describe("harnesses", () => {
-	it("offers only Claude Code so far", () => {
-		expect(HARNESSES.filter((h) => h.available).map((h) => h.id)).toEqual(["claude-code"]);
+	it("offers every agent but Codex so far", () => {
+		expect(HARNESSES.filter((h) => h.available).map((h) => h.id)).toEqual(["claude-code", "opencode", "cursor", "grok"]);
+	});
+
+	it("names a chat's agent, Claude Code for chats from before harnesses", () => {
+		expect(harnessName("opencode")).toBe("OpenCode");
+		expect(harnessName("")).toBe("Claude Code");
+		expect(harnessName(undefined)).toBe("Claude Code");
+		expect(harnessName("someday")).toBe("someday");
 	});
 });
 

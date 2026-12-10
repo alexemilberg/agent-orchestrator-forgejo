@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
 	ArrowUp,
 	Ban,
@@ -51,6 +51,7 @@ import {
 } from "../lib/inspector-prefs";
 import { ChatInspector } from "./ChatInspector";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { harnessName } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
@@ -58,6 +59,9 @@ import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
 import { TurnFiles } from "./TurnFiles";
 
 type Item = TimelineItem;
+
+/** The chat's agent by name, for the parts of the timeline that speak of it. */
+const AgentName = createContext("Claude Code");
 
 export function ChatPage({ session, daemon }: { session: SessionView; daemon: DaemonState }) {
 	const { conversation, error } = useConversation(session.id, daemon);
@@ -81,11 +85,12 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	const disabledReason = session.isTerminated ? "This chat has ended." : null;
 	const asleep = controller === "hibernated" || controller === "stopped";
 	const hasHistory = (conversation?.messages.length ?? 0) > 1;
+	const agentName = harnessName(session.harness);
 	const placeholder = asleep
 		? "Send a message to resume this chat"
 		: busy
 			? "Send another message (it waits for this turn)"
-			: "Message Claude Code";
+			: `Message ${agentName}`;
 
 	const rail = useSessionRail(session.id);
 	const headerToggle = useHeaderSidebarToggle();
@@ -206,16 +211,18 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 									</Banner>
 								) : null}
 								{error ? <Banner tone="error" title={error} /> : null}
-								{entries.map((entry) =>
-									entry.kind === "work" ? (
-										<WorkBundle key={entry.key} items={entry.items} sessionId={session.id} />
-									) : entry.kind === "files" ? (
-										<TurnFiles key={entry.key} files={entry.files} root={root} onOpen={(file) => openFile(file.path, entry.turnId)} />
-									) : (
-										<TimelineItem key={entry.key} item={entry} sessionId={session.id} />
-									),
-								)}
-								{controller === "connecting" && !session.provisionError ? <WorkingRow label={hasHistory ? "Resuming Claude Code" : "Starting Claude Code"} /> : null}
+								<AgentName.Provider value={agentName}>
+									{entries.map((entry) =>
+										entry.kind === "work" ? (
+											<WorkBundle key={entry.key} items={entry.items} sessionId={session.id} />
+										) : entry.kind === "files" ? (
+											<TurnFiles key={entry.key} files={entry.files} root={root} onOpen={(file) => openFile(file.path, entry.turnId)} />
+										) : (
+											<TimelineItem key={entry.key} item={entry} sessionId={session.id} />
+										),
+									)}
+								</AgentName.Provider>
+								{controller === "connecting" && !session.provisionError ? <WorkingRow label={`${hasHistory ? "Resuming" : "Starting"} ${agentName}`} /> : null}
 								{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
 							</div>
 						</ScrollArea>
@@ -225,6 +232,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 							busy={busy}
 							disabledReason={disabledReason}
 							placeholder={placeholder}
+							harness={session.harness}
 							conversation={conversation}
 							online={daemon.phase === "ready"}
 						/>
@@ -560,6 +568,7 @@ function PlanItem({ activity }: { activity: ConversationActivity }) {
 }
 
 function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
+	const agentName = useContext(AgentName);
 	const [deciding, setDeciding] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const options = activity.detail?.options ?? [];
@@ -597,7 +606,7 @@ function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity;
 					?
 				</span>
 				<span>
-					Claude Code asks to: <span className="font-medium">{activity.summary}</span>
+					{agentName} asks to: <span className="font-medium">{activity.summary}</span>
 				</span>
 			</div>
 			<div className="flex flex-wrap gap-2 pl-5.5">
@@ -627,6 +636,7 @@ function Composer({
 	busy,
 	disabledReason,
 	placeholder,
+	harness,
 	conversation,
 	online,
 }: {
@@ -634,6 +644,8 @@ function Composer({
 	busy: boolean;
 	disabledReason: string | null;
 	placeholder: string;
+	/** The chat's agent: its mark and name in the agent and model picker. */
+	harness: string;
 	conversation: ConversationSnapshot | null;
 	online: boolean;
 }) {
@@ -710,7 +722,7 @@ function Composer({
 					/>
 					<div className="flex h-7 items-center justify-between gap-2">
 						{disabledReason === null ? (
-							<AgentModelPicker catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+							<AgentModelPicker harness={harness || undefined} catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
 						) : (
 							<span />
 						)}
