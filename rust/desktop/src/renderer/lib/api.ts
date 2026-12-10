@@ -50,6 +50,9 @@ export const api = {
 	interrupt: (id: string) => call<unknown>("POST", `${sessionPath(id)}/conversation/interrupt`),
 	resolveApproval: (id: string, requestId: string, decisionId: string) =>
 		call<unknown>("POST", `${sessionPath(id)}/conversation/approvals/${encodeURIComponent(requestId)}/resolve`, { decisionId }),
+	/** Answers an agent's questions (`accept` with `content`), skips them (`decline`) or cancels them. */
+	resolveInput: (id: string, requestId: string, action: "accept" | "decline" | "cancel", content?: Record<string, string | string[]>) =>
+		call<unknown>("POST", `${sessionPath(id)}/conversation/inputs/${encodeURIComponent(requestId)}/resolve`, { action, content }),
 };
 
 /** The error's message plus the daemon's suggested fix, when it gave one. */

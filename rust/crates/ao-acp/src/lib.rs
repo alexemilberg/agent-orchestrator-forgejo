@@ -29,7 +29,7 @@ pub use types::*;
 pub const PROTOCOL_VERSION: u16 = 1;
 
 /// JSON-RPC "method not found".
-const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
 /// JSON-RPC "resource not found": an agent that no longer has a session.
 pub const RESOURCE_NOT_FOUND: i64 = -32002;
@@ -419,6 +419,28 @@ async fn handle_message(client: &Client, events: &mpsc::UnboundedSender<Incoming
                     client.reply(id, Ok(outcome.to_wire())).await;
                 });
                 let _ = events.send(Incoming::PermissionRequest(request));
+            } else if method.starts_with('_') {
+                // The agent's own extension: the client decides, and may take
+                // its time (a question waits for the user).
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                let (tx, rx) = oneshot::channel();
+                let request = ExtensionRequest {
+                    session_id: params["sessionId"].as_str().unwrap_or("").to_string(),
+                    method: method.to_string(),
+                    params,
+                    responder: ExtensionResponder(tx),
+                };
+                let client = client.clone();
+                tokio::spawn(async move {
+                    let answer = rx
+                        .await
+                        .unwrap_or_else(|_| Err((-32603, "The client stopped".into())));
+                    match answer {
+                        Ok(result) => client.reply(id, Ok(result)).await,
+                        Err((code, message)) => client.reply(id, Err((code, &message))).await,
+                    }
+                });
+                let _ = events.send(Incoming::Extension(request));
             } else {
                 client
                     .reply(id, Err((METHOD_NOT_FOUND, "Method not found")))

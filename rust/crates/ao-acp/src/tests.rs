@@ -271,6 +271,38 @@ async fn unknown_agent_requests_get_method_not_found() {
 }
 
 #[tokio::test]
+async fn extension_requests_are_the_clients_to_answer() {
+    let (_client, mut events, mut agent) = connect();
+    agent
+        .send(json!({ "jsonrpc": "2.0", "id": 4, "method": "_cursor/task", "params": { "sessionId": "s1", "toolCallId": "t1" } }))
+        .await;
+    let Incoming::Extension(request) = next(&mut events).await else {
+        panic!("expected an extension request")
+    };
+    assert_eq!(request.method, "_cursor/task");
+    assert_eq!(request.session_id, "s1");
+    assert_eq!(request.params["toolCallId"], "t1");
+    request.responder.respond(json!({}));
+    let answer = agent.recv().await;
+    assert_eq!(answer, json!({ "jsonrpc": "2.0", "id": 4, "result": {} }));
+
+    // One the client does not handle, and one it drops.
+    agent
+        .send(json!({ "jsonrpc": "2.0", "id": 5, "method": "_other/thing", "params": {} }))
+        .await;
+    let Incoming::Extension(request) = next(&mut events).await else {
+        panic!("expected an extension request")
+    };
+    request.responder.not_handled();
+    assert_eq!(agent.recv().await["error"]["code"], -32601);
+    agent
+        .send(json!({ "jsonrpc": "2.0", "id": 6, "method": "_other/thing", "params": {} }))
+        .await;
+    drop(next(&mut events).await);
+    assert_eq!(agent.recv().await["error"]["code"], -32603);
+}
+
+#[tokio::test]
 async fn rpc_errors_cancel_and_close() {
     let (client, mut events, mut agent) = connect();
 

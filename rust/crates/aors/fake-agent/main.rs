@@ -11,6 +11,8 @@
 //! - contains "exit": exits mid-turn, as a crashed agent would;
 //! - contains "child": starts a long-lived child process (this binary with
 //!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
+//! - as Cursor, contains "cursortask", "cursorplan" or "cursorask": sends that
+//!   `_cursor/…` request and replies with the answer it got;
 //! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
 //!   and `config_option_update` to `default`), as Claude Code does;
 //! - anything else: a thought, a file read, then streamed text echoing the
@@ -258,6 +260,59 @@ impl Agent {
         self.cancelled.store(false, Ordering::SeqCst);
         if persona().saves_on_prompt {
             remember(&session);
+        }
+        // Cursor's own requests (as Cursor): the reply says what came back.
+        if persona().saves_on_prompt {
+            let request = if prompt.contains("cursortask") {
+                Some((
+                    "_cursor/task",
+                    json!({ "toolCallId": "task-1", "description": "Look around" }),
+                ))
+            } else if prompt.contains("cursorplan") {
+                Some((
+                    "_cursor/create_plan",
+                    json!({
+                        "toolCallId": "plan-1", "name": "Add auth", "overview": "Login first",
+                        "plan": "# Add auth",
+                        "todos": [
+                            { "id": "1", "content": "Schema", "status": "completed" },
+                            { "id": "2", "content": "Routes", "status": "pending" }
+                        ]
+                    }),
+                ))
+            } else if prompt.contains("cursorask") {
+                Some((
+                    "_cursor/ask_question",
+                    json!({
+                        "toolCallId": "ask-1", "title": "A few choices",
+                        "questions": [
+                            { "id": "db", "prompt": "Which database?", "options": [
+                                { "id": "pg", "label": "Postgres" }, { "id": "sqlite", "label": "SQLite" } ] },
+                            { "id": "extras", "prompt": "Extras?", "allowMultiple": true, "options": [
+                                { "id": "auth", "label": "Auth" }, { "id": "logs", "label": "Logs" } ] }
+                        ]
+                    }),
+                ))
+            } else {
+                None
+            };
+            if let Some((method, mut params)) = request {
+                params["sessionId"] = json!(session);
+                let request_id = format!("ext-{}", self.next());
+                let (tx, rx) = oneshot::channel();
+                self.waiting.lock().await.insert(request_id.clone(), tx);
+                self.send(json!({ "jsonrpc": "2.0", "id": request_id, "method": method, "params": params }))
+                    .await;
+                let answer = rx.await.unwrap_or(Value::Null);
+                self.text(
+                    &session,
+                    "agent_message_chunk",
+                    &format!("{method}: {answer}"),
+                )
+                .await;
+                self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+                return;
+            }
         }
         if prompt.contains("flags") {
             let args: Vec<String> = std::env::args().skip(1).collect();
@@ -657,14 +712,18 @@ async fn serve() {
                     .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }))
                     .await;
             }
-            // An answer to one of our requests (a permission decision).
+            // An answer to one of our requests (a decision; an error as `{"error": …}`).
             (None, Some(id)) => {
                 let key = id
                     .as_str()
                     .map(str::to_string)
                     .unwrap_or_else(|| id.to_string());
                 if let Some(tx) = agent.waiting.lock().await.remove(&key) {
-                    let _ = tx.send(message.get("result").cloned().unwrap_or(Value::Null));
+                    let answer = match message.get("error") {
+                        Some(error) => json!({ "error": error }),
+                        None => message.get("result").cloned().unwrap_or(Value::Null),
+                    };
+                    let _ = tx.send(answer);
                 }
             }
             _ => {}

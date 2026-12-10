@@ -48,6 +48,8 @@ pub enum Incoming {
         update: SessionUpdate,
     },
     PermissionRequest(PermissionRequest),
+    /// One of the agent's own requests (an ACP extension method, `_`-prefixed).
+    Extension(ExtensionRequest),
     /// The connection ended; nothing follows.
     Closed {
         reason: String,
@@ -483,5 +485,39 @@ pub struct PermissionResponder(oneshot::Sender<PermissionOutcome>);
 impl PermissionResponder {
     pub fn respond(self, outcome: PermissionOutcome) {
         let _ = self.0.send(outcome);
+    }
+}
+
+/// An agent's own request: an ACP extension method (`_`-prefixed, such as
+/// Cursor's `_cursor/ask_question`). The client answers it through
+/// `responder`; dropping the responder answers with an error.
+#[derive(Debug)]
+pub struct ExtensionRequest {
+    pub session_id: String,
+    pub method: String,
+    pub params: Value,
+    pub responder: ExtensionResponder,
+}
+
+/// Answers one extension request.
+#[derive(Debug)]
+pub struct ExtensionResponder(pub(crate) oneshot::Sender<Result<Value, (i64, String)>>);
+
+impl ExtensionResponder {
+    /// Answers with `result`.
+    pub fn respond(self, result: Value) {
+        let _ = self.0.send(Ok(result));
+    }
+
+    /// Answers with a JSON-RPC error.
+    pub fn fail(self, code: i64, message: impl Into<String>) {
+        let _ = self.0.send(Err((code, message.into())));
+    }
+
+    /// Answers that the client does not handle this method.
+    pub fn not_handled(self) {
+        let _ = self
+            .0
+            .send(Err((crate::METHOD_NOT_FOUND, "Method not found".into())));
     }
 }
