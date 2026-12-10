@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import {
 	FALLBACK_PERMISSION_MODES,
 	HARNESSES,
+	harnessName,
 	approvalChange,
 	approvalChoices,
 	defaultResolvesTo,
@@ -66,7 +67,7 @@ export function AgentModelPicker({
 }) {
 	const models = catalog?.models ?? [];
 	const selected = settings.model ?? models.find((m) => m.default)?.id;
-	const agentName = HARNESSES.find((h) => h.id === harness)?.name ?? harness;
+	const agentName = harnessName(harness);
 	return (
 		<OptionMenu>
 			<OptionMenuTrigger showCaret={false} aria-label={`Agent and model: ${agentName}, ${modelLabel(models, settings.model)}`} title="Agent and model" disabled={disabled} className={TRIGGER_CLASS}>

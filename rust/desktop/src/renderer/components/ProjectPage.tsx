@@ -5,7 +5,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import type { Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { api } from "../lib/api";
 import { useDaemonEvents, useModels } from "../hooks";
-import { HARNESSES, startSettings } from "../lib/composer-settings";
+import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { ChatContextMenu } from "./ChatContextMenu";
@@ -162,7 +162,7 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 		setHarness(next);
 		setSettings({});
 	};
-	const agentName = HARNESSES.find((h) => h.id === harness)?.name ?? harness;
+	const agentName = harnessName(harness);
 
 	const start = async () => {
 		const text = prompt.trim();

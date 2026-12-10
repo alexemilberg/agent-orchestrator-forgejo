@@ -14,6 +14,12 @@ export const HARNESSES: Harness[] = [
 	{ id: "opencode", name: "OpenCode", available: true },
 ];
 
+/** An agent's display name (its id when unknown). Chats from before harnesses were recorded are Claude Code's. */
+export function harnessName(id: string | undefined): string {
+	const harness = id || "claude-code";
+	return HARNESSES.find((h) => h.id === harness)?.name ?? harness;
+}
+
 /** The permission choices to show before the agent has reported its own. */
 export const FALLBACK_PERMISSION_MODES: PermissionModeChoice[] = [
 	{ approvalMode: "default", planMode: false, name: "Manual", description: "Asks before edits and commands" },
