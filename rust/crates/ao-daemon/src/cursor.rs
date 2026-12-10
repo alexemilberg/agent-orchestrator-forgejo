@@ -1,12 +1,14 @@
 //! Cursor's own ACP requests, answered as the Go driver did
-//! (`legacy/.../chatdriver/cursoracp/extensions.go`):
+//! (`legacy/.../chatdriver/cursoracp/extensions.go`). Cursor's SDK sends them
+//! as named, without ACP's `_` prefix (`cursor/task`); `_cursor/…` is accepted
+//! too ([`method`]).
 //!
-//! - `_cursor/task`: a subagent started. Its work arrives as ordinary updates,
+//! - `cursor/task`: a subagent started. Its work arrives as ordinary updates,
 //!   so the request only needs an empty answer.
-//! - `_cursor/create_plan`: a plan to approve. Its todos become the turn's
+//! - `cursor/create_plan`: a plan to approve. Its todos become the turn's
 //!   plan, and an approval asks "Approve plan" / "Reject plan"; Cursor gets
 //!   `accepted`, `rejected` or `cancelled`.
-//! - `_cursor/ask_question`: questions with options (one or several each).
+//! - `cursor/ask_question`: questions with options (one or several each).
 //!   They become a `user_input` activity whose detail is the Go shape
 //!   (`inputMode: "form"`, `message`, a JSON-schema `schema`), answered
 //!   through `.../conversation/inputs/{requestId}/resolve`; Cursor gets
@@ -14,13 +16,26 @@
 
 use serde_json::{Value, json};
 
-pub const TASK: &str = "_cursor/task";
-pub const CREATE_PLAN: &str = "_cursor/create_plan";
-pub const ASK_QUESTION: &str = "_cursor/ask_question";
+pub const TASK: &str = "cursor/task";
+pub const CREATE_PLAN: &str = "cursor/create_plan";
+pub const ASK_QUESTION: &str = "cursor/ask_question";
+
+/// A request method as Cursor's, whichever way it is spelled.
+pub fn method(name: &str) -> &str {
+    name.strip_prefix('_').unwrap_or(name)
+}
 
 /// The two choices a plan approval offers.
 pub const PLAN_ACCEPT: &str = "accept";
 pub const PLAN_REJECT: &str = "reject";
+
+/// The `clientCapabilities` Cursor needs to see before it offers its
+/// AskQuestion and CreatePlan tools at all (without them it asks in plain
+/// text). As the Go driver: form elicitation and plans; URL elicitation is
+/// not handled here, so it is not offered.
+pub fn client_capabilities() -> Value {
+    json!({ "elicitation": { "form": {} }, "planCapabilities": {} })
+}
 
 fn outcome(outcome: &str) -> Value {
     json!({ "outcome": { "outcome": outcome } })
@@ -32,7 +47,7 @@ pub fn cancelled() -> Value {
     outcome("cancelled")
 }
 
-/// A `_cursor/create_plan` request.
+/// A `cursor/create_plan` request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub tool_call_id: String,
@@ -109,7 +124,7 @@ struct Question {
     options: Vec<String>,
 }
 
-/// A `_cursor/ask_question` request.
+/// A `cursor/ask_question` request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Questions {
     pub tool_call_id: String,
@@ -125,7 +140,7 @@ pub struct Questions {
 pub fn parse_questions(params: &Value) -> Result<Questions, String> {
     let raw = params["questions"].as_array().filter(|q| !q.is_empty());
     let Some(raw) = raw else {
-        return Err("_cursor/ask_question contains no questions".into());
+        return Err("cursor/ask_question contains no questions".into());
     };
     let mut list = Vec::new();
     let mut properties = serde_json::Map::new();
@@ -134,7 +149,7 @@ pub fn parse_questions(params: &Value) -> Result<Questions, String> {
         let id = question["id"].as_str().unwrap_or("").trim().to_string();
         let options = question["options"].as_array().filter(|o| !o.is_empty());
         let (false, Some(options)) = (id.is_empty(), options) else {
-            return Err("_cursor/ask_question contains an invalid question".into());
+            return Err("cursor/ask_question contains an invalid question".into());
         };
         let multiple = question["allowMultiple"].as_bool().unwrap_or(false);
         let choices: Vec<Value> = options
@@ -259,7 +274,7 @@ mod tests {
         );
         assert_eq!(
             parse_questions(&json!({ "questions": [] })).unwrap_err(),
-            "_cursor/ask_question contains no questions"
+            "cursor/ask_question contains no questions"
         );
         assert!(parse_questions(&json!({ "questions": [{ "id": "x", "options": [] }] })).is_err());
         assert_eq!(

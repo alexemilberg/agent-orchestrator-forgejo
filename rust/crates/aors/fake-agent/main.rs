@@ -12,7 +12,7 @@
 //! - contains "child": starts a long-lived child process (this binary with
 //!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
 //! - as Cursor, contains "cursortask", "cursorplan" or "cursorask": sends that
-//!   `_cursor/…` request and replies with the answer it got;
+//!   `cursor/…` request (unprefixed, as Cursor sends it) and replies with the answer it got;
 //! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
 //!   and `config_option_update` to `default`), as Claude Code does;
 //! - anything else: a thought, a file read, then streamed text echoing the
@@ -178,6 +178,9 @@ const MODELS: &[(&str, &str)] = &[
 ];
 const CONTEXT_WINDOW: u64 = 200_000;
 
+/// The `clientCapabilities` the client sent with `initialize`.
+static CLIENT_CAPABILITIES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+
 fn choices(list: &[(String, String)]) -> Value {
     list.iter()
         .map(|(value, name)| json!({ "value": value, "name": name }))
@@ -265,12 +268,12 @@ impl Agent {
         if persona().saves_on_prompt {
             let request = if prompt.contains("cursortask") {
                 Some((
-                    "_cursor/task",
+                    "cursor/task",
                     json!({ "toolCallId": "task-1", "description": "Look around" }),
                 ))
             } else if prompt.contains("cursorplan") {
                 Some((
-                    "_cursor/create_plan",
+                    "cursor/create_plan",
                     json!({
                         "toolCallId": "plan-1", "name": "Add auth", "overview": "Login first",
                         "plan": "# Add auth",
@@ -282,7 +285,7 @@ impl Agent {
                 ))
             } else if prompt.contains("cursorask") {
                 Some((
-                    "_cursor/ask_question",
+                    "cursor/ask_question",
                     json!({
                         "toolCallId": "ask-1", "title": "A few choices",
                         "questions": [
@@ -297,6 +300,24 @@ impl Agent {
                 None
             };
             if let Some((method, mut params)) = request {
+                // Like Cursor: no question or plan tool unless the client said
+                // it handles them (it asks in plain text instead).
+                let caps = CLIENT_CAPABILITIES.get().cloned().unwrap_or(Value::Null);
+                let offered = match method {
+                    "cursor/ask_question" => caps["elicitation"]["form"].is_object(),
+                    "cursor/create_plan" => caps["planCapabilities"].is_object(),
+                    _ => true,
+                };
+                if !offered {
+                    self.text(
+                        &session,
+                        "agent_message_chunk",
+                        &format!("{method}: not offered"),
+                    )
+                    .await;
+                    self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+                    return;
+                }
                 params["sessionId"] = json!(session);
                 let request_id = format!("ext-{}", self.next());
                 let (tx, rx) = oneshot::channel();
@@ -622,6 +643,7 @@ async fn serve() {
         let id = message.get("id").cloned().filter(|v| !v.is_null());
         match (message["method"].as_str(), id) {
             (Some("initialize"), Some(id)) => {
+                let _ = CLIENT_CAPABILITIES.set(message["params"]["clientCapabilities"].clone());
                 agent
                     .answer(&id, json!({
                         "protocolVersion": 1,

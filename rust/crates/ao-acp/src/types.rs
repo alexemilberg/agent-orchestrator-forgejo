@@ -48,7 +48,8 @@ pub enum Incoming {
         update: SessionUpdate,
     },
     PermissionRequest(PermissionRequest),
-    /// One of the agent's own requests (an ACP extension method, `_`-prefixed).
+    /// Any other request from the agent (its own methods, such as Cursor's
+    /// `cursor/ask_question`), for the client to answer.
     Extension(ExtensionRequest),
     /// The connection ended; nothing follows.
     Closed {
@@ -488,8 +489,9 @@ impl PermissionResponder {
     }
 }
 
-/// An agent's own request: an ACP extension method (`_`-prefixed, such as
-/// Cursor's `_cursor/ask_question`). The client answers it through
+/// A request from the agent the ACP client does not answer itself: the
+/// agent's own methods (Cursor's `cursor/ask_question`, or a `_`-prefixed ACP
+/// extension) and anything unknown. The client answers it through
 /// `responder`; dropping the responder answers with an error.
 #[derive(Debug)]
 pub struct ExtensionRequest {

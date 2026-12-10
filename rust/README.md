@@ -165,16 +165,17 @@ not found"; the daemon treats that as a lost conversation and, with no turns
 to lose, starts a new one without a note.
 
 Cursor's own requests (`crates/ao-daemon/src/cursor.rs`) are answered as the
-Go driver did. `ao-acp` passes any `_`-prefixed agent request to the chat,
+Go driver did. Cursor sends them unprefixed (`cursor/task`, not `_cursor/…`).
+`ao-acp` passes every agent request it does not answer itself to the chat,
 which answers the ones it knows and "method not found" otherwise:
 
-- `_cursor/task` (a subagent started) gets an empty answer; its work arrives
+- `cursor/task` (a subagent started) gets an empty answer; its work arrives
   as ordinary updates.
-- `_cursor/create_plan` puts its todos in the turn's plan (with the overview
+- `cursor/create_plan` puts its todos in the turn's plan (with the overview
   and Markdown) and asks with an `approval` activity, "Approve plan" /
   "Reject plan", resolved like any other; Cursor gets `accepted`, `rejected`
   or `cancelled`.
-- `_cursor/ask_question` becomes a pending `user_input` activity in the Go
+- `cursor/ask_question` becomes a pending `user_input` activity in the Go
   shape (`inputMode: "form"`, `message`, a JSON-schema `schema` with one
   property per question, `oneOf` for one answer, `items.anyOf` for several).
   It is answered through `inputs/{requestId}/resolve`; Cursor gets `answered`
@@ -225,7 +226,7 @@ acp`, `cursor-agent acp`, `grok agent stdio`): point
 `AORS_OPENCODE_EXECUTABLE`, `AORS_CURSOR_EXECUTABLE` or `AORS_GROK_EXECUTABLE`
 at `$PWD/target/debug/fake-acp-agent`. A prompt containing "flags" answers
 with how it was launched; as Cursor, "cursortask", "cursorplan" and
-"cursorask" send that `_cursor/…` request and reply with the answer.
+"cursorask" send that `cursor/…` request and reply with the answer.
 
 Or keep the real driver and script Claude Code itself:
 

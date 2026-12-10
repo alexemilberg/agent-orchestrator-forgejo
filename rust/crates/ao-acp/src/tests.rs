@@ -261,13 +261,27 @@ async fn permission_requests_wait_for_the_user() {
 
 #[tokio::test]
 async fn unknown_agent_requests_get_method_not_found() {
-    let (_client, _events, mut agent) = connect();
+    // The client is asked (Cursor's own methods come unprefixed) and declines.
+    let (_client, mut events, mut agent) = connect();
     agent
         .send(json!({ "jsonrpc": "2.0", "id": 3, "method": "fs/read_text_file", "params": { "path": "/etc/passwd" } }))
         .await;
+    let Incoming::Extension(request) = next(&mut events).await else {
+        panic!("expected the request to reach the client")
+    };
+    assert_eq!(request.method, "fs/read_text_file");
+    request.responder.not_handled();
     let answer = agent.recv().await;
     assert_eq!(answer["id"], 3);
     assert_eq!(answer["error"]["code"], -32601);
+
+    // With nobody reading the events, the library declines on its own.
+    let (_client, events, mut agent) = connect();
+    drop(events);
+    agent
+        .send(json!({ "jsonrpc": "2.0", "id": 4, "method": "cursor/task", "params": {} }))
+        .await;
+    assert_eq!(agent.recv().await["error"]["code"], -32601);
 }
 
 #[tokio::test]

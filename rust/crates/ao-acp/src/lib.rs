@@ -169,15 +169,34 @@ impl Client {
         client_name: &str,
         client_version: &str,
     ) -> Result<InitializeResult, AcpError> {
+        self.initialize_with(client_name, client_version, &Value::Null)
+            .await
+    }
+
+    /// `initialize` with more `clientCapabilities` (an object's keys are
+    /// added), for an agent that offers features only to clients that say
+    /// they handle them (Cursor's questions and plans).
+    pub async fn initialize_with(
+        &self,
+        client_name: &str,
+        client_version: &str,
+        capabilities: &Value,
+    ) -> Result<InitializeResult, AcpError> {
+        let mut client_capabilities = json!({
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+        });
+        if let Some(extra) = capabilities.as_object() {
+            for (key, value) in extra {
+                client_capabilities[key] = value.clone();
+            }
+        }
         let result = self
             .request(
                 "initialize",
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
-                    "clientCapabilities": {
-                        "fs": { "readTextFile": false, "writeTextFile": false },
-                        "terminal": false,
-                    },
+                    "clientCapabilities": client_capabilities,
                     "clientInfo": { "name": client_name, "version": client_version },
                 }),
             )
@@ -419,9 +438,11 @@ async fn handle_message(client: &Client, events: &mpsc::UnboundedSender<Incoming
                     client.reply(id, Ok(outcome.to_wire())).await;
                 });
                 let _ = events.send(Incoming::PermissionRequest(request));
-            } else if method.starts_with('_') {
-                // The agent's own extension: the client decides, and may take
-                // its time (a question waits for the user).
+            } else {
+                // Anything else is the client's to answer: the agent's own
+                // methods (Cursor's `cursor/ask_question`, sent unprefixed, or
+                // `_`-prefixed ACP extensions), which may wait for the user.
+                // A client that does not know one answers "method not found".
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
                 let (tx, rx) = oneshot::channel();
                 let request = ExtensionRequest {
@@ -440,11 +461,11 @@ async fn handle_message(client: &Client, events: &mpsc::UnboundedSender<Incoming
                         Err((code, message)) => client.reply(id, Err((code, &message))).await,
                     }
                 });
-                let _ = events.send(Incoming::Extension(request));
-            } else {
-                client
-                    .reply(id, Err((METHOD_NOT_FOUND, "Method not found")))
-                    .await;
+                if let Err(unread) = events.send(Incoming::Extension(request))
+                    && let Incoming::Extension(request) = unread.0
+                {
+                    request.responder.not_handled();
+                }
             }
         }
         (None, None) => {}

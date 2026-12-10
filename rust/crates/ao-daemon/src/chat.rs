@@ -308,9 +308,15 @@ impl Actor {
                 format!("{e}\n{tail}")
             }
         };
+        // Cursor offers its question and plan tools only to a client that
+        // says it handles them.
+        let extra = match self.harness {
+            Harness::Cursor => cursor::client_capabilities(),
+            _ => Value::Null,
+        };
         let caps = process
             .client
-            .initialize("aors", crate::VERSION)
+            .initialize_with("aors", crate::VERSION, &extra)
             .await
             .map_err(|e| format!("The agent did not start: {}", explain(e)))?;
 
@@ -1497,7 +1503,7 @@ impl Actor {
             responder,
             ..
         } = request;
-        match method.as_str() {
+        match cursor::method(&method) {
             cursor::TASK => responder.respond(json!({})),
             cursor::CREATE_PLAN => {
                 let plan = cursor::parse_plan(&params);
