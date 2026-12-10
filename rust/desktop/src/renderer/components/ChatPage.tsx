@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
 	ArrowUp,
 	Ban,
@@ -421,7 +421,18 @@ function Banner({ tone, title, onDismiss, children }: { tone: "error" | "info"; 
 	);
 }
 
-function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: string }) {
+/** What a row shows: its message, activity or turn. The daemon's snapshot keeps unchanged ones (lib/snapshot-reuse). */
+function itemSource(item: Item) {
+	return item.kind === "message" ? item.message : item.kind === "activity" ? item.activity : item.turn;
+}
+
+const sameItem = (a: Item, b: Item) => a.kind === b.kind && itemSource(a) === itemSource(b);
+
+// Rows are rebuilt on every snapshot; these skip rendering when what they show is unchanged.
+const TimelineItem = memo(TimelineRow, (a, b) => a.sessionId === b.sessionId && sameItem(a.item, b.item));
+const WorkBundle = memo(WorkBundleRow, (a, b) => a.sessionId === b.sessionId && a.items.length === b.items.length && a.items.every((item, i) => sameItem(item, b.items[i]!)));
+
+function WorkBundleRow({ items, sessionId }: { items: TimelineItem[]; sessionId: string }) {
 	return (
 		<details className="group/work text-label text-muted-foreground">
 			<summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
@@ -437,7 +448,7 @@ function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: st
 	);
 }
 
-function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
+function TimelineRow({ item, sessionId }: { item: Item; sessionId: string }) {
 	switch (item.kind) {
 		case "message":
 			return item.message.role === "user" ? (

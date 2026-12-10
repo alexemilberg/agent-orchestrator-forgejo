@@ -80,30 +80,27 @@ pub fn insert_turn(
     now: DateTime<Utc>,
 ) -> Result<TurnRecord> {
     let sequence = sessions::next_sequence(conn, session_id)?;
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO conversation_turns (id, session_id, sequence, state, prompt, requested_at)
          VALUES (?1, ?2, ?3, 'queued', ?4, ?5)",
-        params![id, session_id, sequence, prompt, format_time(now)],
-    )
+    )?
+    .execute(params![id, session_id, sequence, prompt, format_time(now)])
     .context("insert turn")?;
     get_turn(conn, id).map(|t| t.expect("just inserted"))
 }
 
 pub fn get_turn(conn: &Connection, id: &str) -> Result<Option<TurnRecord>> {
-    conn.query_row(
-        "SELECT * FROM conversation_turns WHERE id = ?1",
-        [id],
-        turn_from_row,
-    )
-    .optional()
-    .context("get turn")
+    conn.prepare_cached("SELECT * FROM conversation_turns WHERE id = ?1")?
+        .query_row([id], turn_from_row)
+        .optional()
+        .context("get turn")
 }
 
 pub fn start_turn(conn: &Connection, id: &str, now: DateTime<Utc>) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE conversation_turns SET state = 'running', started_at = ?2 WHERE id = ?1",
-        params![id, format_time(now)],
-    )
+    )?
+    .execute(params![id, format_time(now)])
     .context("start turn")?;
     Ok(())
 }
@@ -117,10 +114,9 @@ pub fn finish_turn(
     failure_code: &str,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    conn.execute(
-        "UPDATE conversation_turns SET state = ?2, completed_at = ?3, error_message = ?4, failure_code = ?5
-         WHERE id = ?1",
-        params![id, state, format_time(now), error_message, failure_code],
+    conn.prepare_cached("UPDATE conversation_turns SET state = ?2, completed_at = ?3, error_message = ?4, failure_code = ?5
+         WHERE id = ?1")?
+        .execute(params![id, state, format_time(now), error_message, failure_code],
     )
     .context("finish turn")?;
     Ok(())
@@ -146,24 +142,20 @@ pub fn insert_message(
 ) -> Result<MessageRecord> {
     let sequence = sessions::next_sequence(conn, m.session_id)?;
     let now = format_time(now);
-    conn.execute(
-        "INSERT INTO conversation_messages
+    conn.prepare_cached("INSERT INTO conversation_messages
              (id, session_id, turn_id, sequence, role, origin, text, client_message_id, streaming, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-        params![m.id, m.session_id, m.turn_id, sequence, m.role, m.origin, m.text, m.client_message_id, m.streaming, now],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)")?
+        .execute(params![m.id, m.session_id, m.turn_id, sequence, m.role, m.origin, m.text, m.client_message_id, m.streaming, now],
     )
     .context("insert message")?;
     get_message(conn, m.id).map(|r| r.expect("just inserted"))
 }
 
 pub fn get_message(conn: &Connection, id: &str) -> Result<Option<MessageRecord>> {
-    conn.query_row(
-        "SELECT * FROM conversation_messages WHERE id = ?1",
-        [id],
-        message_from_row,
-    )
-    .optional()
-    .context("get message")
+    conn.prepare_cached("SELECT * FROM conversation_messages WHERE id = ?1")?
+        .query_row([id], message_from_row)
+        .optional()
+        .context("get message")
 }
 
 /// Appends streamed text to a message.
@@ -173,10 +165,9 @@ pub fn append_message_text(
     text: &str,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    conn.execute(
-        "UPDATE conversation_messages SET text = text || ?2, revision = revision + 1, updated_at = ?3
-         WHERE id = ?1",
-        params![id, text, format_time(now)],
+    conn.prepare_cached("UPDATE conversation_messages SET text = text || ?2, revision = revision + 1, updated_at = ?3
+         WHERE id = ?1")?
+        .execute(params![id, text, format_time(now)],
     )
     .context("append message text")?;
     Ok(())
@@ -184,11 +175,11 @@ pub fn append_message_text(
 
 /// Marks a turn's streaming messages complete.
 pub fn finish_streaming(conn: &Connection, turn_id: &str, now: DateTime<Utc>) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE conversation_messages SET streaming = 0, revision = revision + 1, updated_at = ?2
          WHERE turn_id = ?1 AND streaming = 1",
-        params![turn_id, format_time(now)],
-    )
+    )?
+    .execute(params![turn_id, format_time(now)])
     .context("finish streaming")?;
     Ok(())
 }
@@ -199,9 +190,8 @@ pub fn find_by_client_message_id(
     session_id: &str,
     client_message_id: &str,
 ) -> Result<Option<MessageRecord>> {
-    conn.query_row(
-        "SELECT * FROM conversation_messages WHERE session_id = ?1 AND client_message_id = ?2 AND client_message_id != ''",
-        params![session_id, client_message_id],
+    conn.prepare_cached("SELECT * FROM conversation_messages WHERE session_id = ?1 AND client_message_id = ?2 AND client_message_id != ''")?
+        .query_row(params![session_id, client_message_id],
         message_from_row,
     )
     .optional()
@@ -229,11 +219,10 @@ pub fn insert_activity(
 ) -> Result<ActivityRecord> {
     let sequence = sessions::next_sequence(conn, a.session_id)?;
     let now = format_time(now);
-    conn.execute(
-        "INSERT INTO conversation_activities
+    conn.prepare_cached("INSERT INTO conversation_activities
              (id, session_id, turn_id, sequence, activity_kind, status, summary, detail_json, request_id, provider_item_id, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
-        params![
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)")?
+        .execute(params![
             a.id, a.session_id, a.turn_id, sequence, a.activity_kind, a.status, a.summary,
             a.detail.to_string(), a.request_id, a.provider_item_id, now
         ],
@@ -243,13 +232,10 @@ pub fn insert_activity(
 }
 
 pub fn get_activity(conn: &Connection, id: &str) -> Result<Option<ActivityRecord>> {
-    conn.query_row(
-        "SELECT * FROM conversation_activities WHERE id = ?1",
-        [id],
-        activity_from_row,
-    )
-    .optional()
-    .context("get activity")
+    conn.prepare_cached("SELECT * FROM conversation_activities WHERE id = ?1")?
+        .query_row([id], activity_from_row)
+        .optional()
+        .context("get activity")
 }
 
 /// Fields to change; `None` leaves a field as it is.
@@ -267,7 +253,7 @@ pub fn update_activity(
     patch: &ActivityPatch,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE conversation_activities SET
              activity_kind = COALESCE(?2, activity_kind),
              status        = COALESCE(?3, status),
@@ -276,15 +262,15 @@ pub fn update_activity(
              revision      = revision + 1,
              updated_at    = ?6
          WHERE id = ?1",
-        params![
-            id,
-            patch.activity_kind,
-            patch.status,
-            patch.summary,
-            patch.detail.as_ref().map(Value::to_string),
-            format_time(now)
-        ],
-    )
+    )?
+    .execute(params![
+        id,
+        patch.activity_kind,
+        patch.status,
+        patch.summary,
+        patch.detail.as_ref().map(Value::to_string),
+        format_time(now)
+    ])
     .context("update activity")?;
     Ok(())
 }
@@ -295,11 +281,10 @@ pub fn find_by_provider_item(
     session_id: &str,
     provider_item_id: &str,
 ) -> Result<Option<ActivityRecord>> {
-    conn.query_row(
-        "SELECT * FROM conversation_activities
+    conn.prepare_cached("SELECT * FROM conversation_activities
          WHERE session_id = ?1 AND provider_item_id = ?2 AND provider_item_id != '' AND activity_kind != 'approval'
-         ORDER BY sequence DESC LIMIT 1",
-        params![session_id, provider_item_id],
+         ORDER BY sequence DESC LIMIT 1")?
+        .query_row(params![session_id, provider_item_id],
         activity_from_row,
     )
     .optional()
@@ -312,9 +297,8 @@ pub fn find_by_request(
     session_id: &str,
     request_id: &str,
 ) -> Result<Option<ActivityRecord>> {
-    conn.query_row(
-        "SELECT * FROM conversation_activities WHERE session_id = ?1 AND request_id = ?2 AND request_id != ''",
-        params![session_id, request_id],
+    conn.prepare_cached("SELECT * FROM conversation_activities WHERE session_id = ?1 AND request_id = ?2 AND request_id != ''")?
+        .query_row(params![session_id, request_id],
         activity_from_row,
     )
     .optional()
@@ -330,16 +314,15 @@ pub fn close_open_activities(
     now: DateTime<Utc>,
 ) -> Result<()> {
     let now = format_time(now);
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE conversation_activities SET status = ?2, revision = revision + 1, updated_at = ?3
          WHERE turn_id = ?1 AND status = 'running'",
-        params![turn_id, status, now],
-    )
+    )?
+    .execute(params![turn_id, status, now])
     .context("close running activities")?;
-    conn.execute(
-        "UPDATE conversation_activities SET status = 'cancelled', revision = revision + 1, updated_at = ?2
-         WHERE turn_id = ?1 AND status = 'pending'",
-        params![turn_id, now],
+    conn.prepare_cached("UPDATE conversation_activities SET status = 'cancelled', revision = revision + 1, updated_at = ?2
+         WHERE turn_id = ?1 AND status = 'pending'")?
+        .execute(params![turn_id, now],
     )
     .context("cancel pending activities")?;
     Ok(())
@@ -379,7 +362,7 @@ fn query<T>(
     session_id: &str,
     map: fn(&Row<'_>) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>> {
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare_cached(sql)?;
     let rows = stmt.query_map([session_id], map)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("load conversation")

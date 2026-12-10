@@ -1,7 +1,8 @@
-import { memo } from "react";
+import { memo, useMemo, useRef } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { codeBlockInfo, highlightPlugins } from "../lib/code-highlight";
+import { splitBlocks, type BlockSplit } from "../lib/markdown-blocks";
 import { streamFade } from "../lib/stream-fade";
 import { CodeBlock } from "./CodeBlock";
 
@@ -23,6 +24,7 @@ const COMPONENTS: Components = {
 	},
 };
 
+const REMARK_PLUGINS = [remarkGfm];
 const STREAMING_PLUGINS = [...highlightPlugins, streamFade];
 
 /**
@@ -31,13 +33,31 @@ const STREAMING_PLUGINS = [...highlightPlugins, streamFade];
  * rest); raw HTML in the reply is not rendered. Code blocks get a header with
  * their language, wrap and copy; labelled ones are syntax highlighted. While
  * `streaming`, new words fade in (lib/stream-fade).
+ *
+ * Each top-level block renders on its own (lib/markdown-blocks), so a streamed
+ * update parses and highlights only the block still growing, not the whole
+ * reply. Blocks are keyed by position: a settled block keeps its elements.
  */
 export const ChatMarkdown = memo(function ChatMarkdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+	const split = useRef<BlockSplit | undefined>(undefined);
+	const blocks = useMemo(() => {
+		split.current = splitBlocks(text, split.current);
+		return split.current.blocks;
+	}, [text]);
+	const plugins = streaming ? STREAMING_PLUGINS : highlightPlugins;
 	return (
 		<div className="chat-markdown" data-streaming={streaming || undefined}>
-			<ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={streaming ? STREAMING_PLUGINS : highlightPlugins} components={COMPONENTS}>
-				{text}
-			</ReactMarkdown>
+			{blocks.map((block, i) => (
+				<MarkdownBlock key={i} text={block} plugins={plugins} />
+			))}
 		</div>
+	);
+});
+
+const MarkdownBlock = memo(function MarkdownBlock({ text, plugins }: { text: string; plugins: typeof highlightPlugins }) {
+	return (
+		<ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} components={COMPONENTS}>
+			{text}
+		</ReactMarkdown>
 	);
 });

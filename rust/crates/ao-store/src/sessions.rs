@@ -96,15 +96,14 @@ pub struct SessionPatch {
 }
 
 pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
-    conn.execute(
-        "INSERT INTO sessions (id, project_id, number, display_name, display_name_explicit, harness,
+    conn.prepare_cached("INSERT INTO sessions (id, project_id, number, display_name, display_name_explicit, harness,
              workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
              workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
              last_turn_error, latest_sequence, created_at, updated_at, last_activity_at,
              model, permission_mode, config_options, context_used, context_window)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
-        params![
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)")?
+        .execute(params![
             s.id,
             s.project_id,
             s.number,
@@ -140,23 +139,21 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
 
 /// The next per-project session number (1 for the first).
 pub fn next_number(conn: &Connection, project_id: &str) -> Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(MAX(number), 0) + 1 FROM sessions WHERE project_id = ?1",
-        [project_id],
-        |r| r.get(0),
-    )
-    .context("next session number")
+    conn.prepare_cached("SELECT COALESCE(MAX(number), 0) + 1 FROM sessions WHERE project_id = ?1")?
+        .query_row([project_id], |r| r.get(0))
+        .context("next session number")
 }
 
 pub fn get(conn: &Connection, id: &str) -> Result<Option<SessionRecord>> {
-    conn.query_row("SELECT * FROM sessions WHERE id = ?1", [id], from_row)
+    conn.prepare_cached("SELECT * FROM sessions WHERE id = ?1")?
+        .query_row([id], from_row)
         .optional()
         .context("get session")
 }
 
 /// Sessions, newest first; all of them or one project's.
 pub fn list(conn: &Connection, project_id: Option<&str>) -> Result<Vec<SessionRecord>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT * FROM sessions WHERE (?1 IS NULL OR project_id = ?1)
          ORDER BY created_at DESC, number DESC",
     )?;
@@ -174,8 +171,7 @@ pub fn update(
     now: DateTime<Utc>,
 ) -> Result<Option<SessionRecord>> {
     let now = format_time(now);
-    conn.execute(
-        "UPDATE sessions SET
+    conn.prepare_cached("UPDATE sessions SET
              display_name        = COALESCE(?2, display_name),
              activity_state      = COALESCE(?3, activity_state),
              is_terminated       = COALESCE(?4, is_terminated),
@@ -197,8 +193,8 @@ pub fn update(
              context_window      = COALESCE(?21, context_window),
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
-         WHERE id = ?1",
-        params![
+         WHERE id = ?1")?
+        .execute(params![
             id,
             patch.display_name,
             patch.activity_state,
@@ -229,21 +225,19 @@ pub fn update(
 /// The settings catalog a `harness` agent reported most recently, across
 /// chats (JSON, as stored); `None` before any chat with it has started.
 pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<String>> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT config_options FROM sessions WHERE harness = ?1 AND config_options != ''
          ORDER BY updated_at DESC LIMIT 1",
-        [harness],
-        |r| r.get(0),
-    )
+    )?
+    .query_row([harness], |r| r.get(0))
     .optional()
     .context("latest config options")
 }
 
 /// Reserves the session's next conversation sequence number.
 pub fn next_sequence(conn: &Connection, id: &str) -> Result<i64> {
-    conn.query_row(
-        "UPDATE sessions SET latest_sequence = latest_sequence + 1 WHERE id = ?1 RETURNING latest_sequence",
-        [id],
+    conn.prepare_cached("UPDATE sessions SET latest_sequence = latest_sequence + 1 WHERE id = ?1 RETURNING latest_sequence")?
+        .query_row([id],
         |r| r.get(0),
     )
     .context("next conversation sequence")
@@ -268,27 +262,25 @@ pub fn close_out_after_restart(
          WHERE is_terminated = 0 AND activity_state != 'exited' AND provider_session_id = ''
          RETURNING id",
     ] {
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare_cached(sql)?;
         let rows = stmt
             .query_map([&now], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         ids.extend(rows);
     }
-    conn.execute(
-        "UPDATE conversation_turns SET state = 'interrupted', completed_at = ?1,
+    conn.prepare_cached("UPDATE conversation_turns SET state = 'interrupted', completed_at = ?1,
              error_message = 'The daemon stopped during this turn.', failure_code = 'DAEMON_RESTARTED'
-         WHERE state IN ('queued', 'running')",
-        [&now],
+         WHERE state IN ('queued', 'running')")?
+        .execute([&now],
     )?;
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE conversation_messages SET streaming = 0, revision = revision + 1, updated_at = ?1
          WHERE streaming = 1",
-        [&now],
-    )?;
-    conn.execute(
-        "UPDATE conversation_activities SET status = 'cancelled', revision = revision + 1, updated_at = ?1
-         WHERE status IN ('pending', 'running')",
-        [&now],
+    )?
+    .execute([&now])?;
+    conn.prepare_cached("UPDATE conversation_activities SET status = 'cancelled', revision = revision + 1, updated_at = ?1
+         WHERE status IN ('pending', 'running')")?
+        .execute([&now],
     )?;
     ids.iter()
         .filter_map(|id| get(conn, id).transpose())
