@@ -138,6 +138,33 @@ session modes are its agents, so the launch adds four primary agents to
 driver did: in accept-edits it allows edits once, in auto everything OpenCode
 asks about, so your deny rules still hold. Usage limits stay Claude Code's.
 
+**Launching Cursor and Grok.** `"harness": "cursor"` runs your own
+`cursor-agent acp` (`AORS_CURSOR_EXECUTABLE`, else `cursor-agent` on `PATH`,
+else where its installer puts it) and `"harness": "grok"` your own `grok agent
+stdio` (`AORS_GROK_EXECUTABLE`, else `grok` on `PATH`, else
+`~/.grok/bin/grok`). Both speak ACP themselves, but their permission modes are
+not ACP modes, so the daemon enforces Go's modes itself, as the Go drivers did:
+
+| Mode | Cursor | Grok |
+| --- | --- | --- |
+| Manual | its `agent` mode | (default) |
+| Accept Edits | `agent`; the daemon allows edits once | not offered |
+| Auto | `--auto-review` | `_meta.autoMode` on the session |
+| Plan Mode | its `plan` mode | not offered |
+| Bypass Permissions | `--force`; the daemon allows always | `--always-approve` |
+
+Flags and session `_meta` are fixed when the agent starts, so switching to or
+from such a mode restarts a running agent: it stops, starts with the new
+launch, and reopens the conversation (`session/load` for Cursor,
+`session/resume` for Grok). A restart never cuts a turn short: while one runs or is
+queued the change is refused with `CHAT_BUSY`. A chat whose agent is not
+running just stores the mode and starts with it. Cursor keeps no session
+before its first prompt and answers a load for one with "invalid params …
+not found"; the daemon treats that as a lost conversation and, with no turns
+to lose, starts a new one without a note. Cursor's own extension requests
+(`_cursor/ask_question`, `_cursor/create_plan`, …) are answered "method not
+found" for now.
+
 What the Claude driver does, in the shapes the Node `claude-agent-acp` adapter used
 (so the daemon and the old app's extensions see the same thing):
 
@@ -174,8 +201,11 @@ cd rust && cargo build
 AORS_CLAUDE_ACP_COMMAND="$PWD/target/debug/fake-acp-agent" npm start --prefix desktop
 ```
 
-The same binary plays OpenCode when run as `opencode acp`:
-`AORS_OPENCODE_EXECUTABLE="$PWD/target/debug/fake-acp-agent"`.
+The same binary plays OpenCode, Cursor and Grok when run as they are (`opencode
+acp`, `cursor-agent acp`, `grok agent stdio`): point
+`AORS_OPENCODE_EXECUTABLE`, `AORS_CURSOR_EXECUTABLE` or `AORS_GROK_EXECUTABLE`
+at `$PWD/target/debug/fake-acp-agent`. A prompt containing "flags" answers
+with how it was launched.
 
 Or keep the real driver and script Claude Code itself:
 
@@ -255,7 +285,7 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
   they are checked against what the agent last offered and applied with
   `session/set_config_option` when it starts.
 - `GET /api/v1/sessions/{id}/conversation/models` and `GET
-  /api/v1/agents/{claude-code,opencode}/models` (for a new chat, from that
+  /api/v1/agents/{claude-code,opencode,cursor,grok}/models` (for a new chat, from that
   agent's most recently reported catalog): `{models, selected, permissionModes}`;
   `permissionModes` (Rust-only) lists the agent's modes in Go terms.
 - `PATCH /api/v1/sessions/{id}/conversation/settings` with `model`,
@@ -263,8 +293,10 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
   stored and applied when it next starts (after a restart the resumed agent
   gets the chat's settings back). Plan mode is one of Claude Code's modes,
   so naming an approval mode leaves it unless `planMode: true` is sent too.
-  Errors: `INVALID_APPROVAL_MODE`, `MODEL_NOT_OFFERED`,
-  `PERMISSION_MODE_NOT_OFFERED`, `CHAT_SETTINGS_FAILED`.
+  A Cursor or Grok mode that launches differently restarts the agent (see
+  above). Errors: `INVALID_APPROVAL_MODE`, `MODEL_NOT_OFFERED`,
+  `PERMISSION_MODE_NOT_OFFERED`, `CHAT_SETTINGS_FAILED`, `CHAT_BUSY`,
+  `CHAT_RESTART_FAILED`.
 - The conversation snapshot carries `settings` and `usage` (`contextUsed`,
   `contextWindow`; null until reported). The agent changing mode on its own
   (`current_mode_update`, leaving plan mode) is recorded.
@@ -273,8 +305,9 @@ Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
 `bypassPermissions` and `plan`; its `dontAsk` has no Go name and is not
 offered. For OpenCode they map to the `ao-*` agents above and its own `plan`
 agent (its `build` and your agents are not offered), shown under the same
-names. The slim app's composers show the agent (Claude Code and OpenCode run
-so far; others are listed as coming later), model and permission pickers, and a
+names. Cursor's and Grok's are Go's own (the table above). The slim app's
+composers show the agent (all but Codex run so far; it is listed as coming
+later), model and permission pickers, and a
 ring for the context window that turns amber at 70% and red at 90%.
 
 ### Usage limits
@@ -462,6 +495,8 @@ this one on 3301).
 | `AORS_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
 | `AORS_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
 | `AORS_OPENCODE_EXECUTABLE` | `opencode` on `PATH`, then `~/.opencode/bin/opencode` | The OpenCode that OpenCode chats run (`opencode acp`) |
+| `AORS_CURSOR_EXECUTABLE` | `cursor-agent` on `PATH`, then its installer's location | The Cursor Agent that Cursor chats run (`cursor-agent acp`) |
+| `AORS_GROK_EXECUTABLE` | `grok` on `PATH`, then `~/.grok/bin/grok` | The Grok Build that Grok chats run (`grok agent stdio`) |
 | `AORS_CLAUDE_TRACE` | unset | `aors claude-acp`: append every line Claude Code writes to this file (debugging, recording scenarios) |
 | `RUST_LOG` | `info` | Daemon log filter |
 

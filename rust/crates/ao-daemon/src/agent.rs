@@ -13,14 +13,22 @@
 //! `PATH`, else `~/.local/bin/claude`. Its login is the user's; the daemon
 //! stores none.
 //!
-//! OpenCode ([`Harness::OpenCode`]) speaks ACP itself: `opencode acp`, the
-//! user's own binary (`opencode_executable`, env `AORS_OPENCODE_EXECUTABLE`,
-//! else `opencode` on `PATH`, else `~/.opencode/bin/opencode`). Its session
-//! modes are its agents, so the launch adds one agent per approval mode to
-//! `OPENCODE_CONFIG_CONTENT` (merged over the user's own value), as the Go
-//! driver did: choosing a mode is then an ordinary `set_config_option`.
-//! Only `ao-bypass` carries a permission rule; accept-edits and auto are the
-//! daemon answering requests (see `chat`), so the user's denies still hold.
+//! The others speak ACP themselves; the daemon runs the user's own binary
+//! (its `AORS_*_EXECUTABLE`, else on `PATH`, else where its installer puts
+//! it) and never downloads or substitutes one:
+//!
+//! - OpenCode ([`Harness::OpenCode`]): `opencode acp`. Its session modes are
+//!   its agents, so the launch adds one agent per approval mode to
+//!   `OPENCODE_CONFIG_CONTENT` (merged over the user's own value), as the Go
+//!   driver did: choosing a mode is then an ordinary `set_config_option`.
+//!   Only `ao-bypass` carries a permission rule; accept-edits and auto are the
+//!   daemon answering requests (see `chat`), so the user's denies still hold.
+//! - Cursor ([`Harness::Cursor`]): `cursor-agent [--auto-review|--force] acp`.
+//! - Grok ([`Harness::Grok`]): `grok agent [--always-approve] stdio`, with
+//!   `_meta.autoMode` on the session in auto mode ([`session_meta`]).
+//!
+//! The flags follow the chat's permission mode ([`settings::launch`]), so a
+//! change between those modes restarts the agent.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -28,27 +36,42 @@ use std::path::{Path, PathBuf};
 use ao_acp::LaunchSpec;
 use serde_json::{Map, Value, json};
 
+use crate::settings::{self, Launch};
+
 /// Claude Code's harness id.
 pub const HARNESS_CLAUDE_CODE: &str = "claude-code";
 /// OpenCode's harness id.
 pub const HARNESS_OPENCODE: &str = "opencode";
+/// Cursor's harness id.
+pub const HARNESS_CURSOR: &str = "cursor";
+/// Grok Build's harness id.
+pub const HARNESS_GROK: &str = "grok";
 
 /// An agent a chat can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Harness {
     ClaudeCode,
     OpenCode,
+    Cursor,
+    Grok,
 }
 
 impl Harness {
     /// Every supported harness, in the order pickers list them.
-    pub const ALL: [Harness; 2] = [Harness::ClaudeCode, Harness::OpenCode];
+    pub const ALL: [Harness; 4] = [
+        Harness::ClaudeCode,
+        Harness::OpenCode,
+        Harness::Cursor,
+        Harness::Grok,
+    ];
 
     /// The harness id the API and the store use.
     pub fn id(self) -> &'static str {
         match self {
             Harness::ClaudeCode => HARNESS_CLAUDE_CODE,
             Harness::OpenCode => HARNESS_OPENCODE,
+            Harness::Cursor => HARNESS_CURSOR,
+            Harness::Grok => HARNESS_GROK,
         }
     }
 
@@ -89,13 +112,18 @@ pub struct AgentSettings {
     pub aors_executable: Option<PathBuf>,
     /// The user's OpenCode (env `AORS_OPENCODE_EXECUTABLE`).
     pub opencode_executable: Option<PathBuf>,
+    /// The user's Cursor Agent (env `AORS_CURSOR_EXECUTABLE`).
+    pub cursor_executable: Option<PathBuf>,
+    /// The user's Grok Build (env `AORS_GROK_EXECUTABLE`).
+    pub grok_executable: Option<PathBuf>,
     /// More environment for the agent (tests give it its own `CLAUDE_CONFIG_DIR`).
     pub env: Vec<(String, String)>,
 }
 
 impl AgentSettings {
-    /// Reads `AORS_CLAUDE_ACP_COMMAND`, `AORS_CLAUDE_EXECUTABLE` and
-    /// `AORS_OPENCODE_EXECUTABLE`.
+    /// Reads `AORS_CLAUDE_ACP_COMMAND`, `AORS_CLAUDE_EXECUTABLE`,
+    /// `AORS_OPENCODE_EXECUTABLE`, `AORS_CURSOR_EXECUTABLE` and
+    /// `AORS_GROK_EXECUTABLE`.
     pub fn from_env() -> Self {
         let path = |key: &str| {
             std::env::var_os(key)
@@ -108,18 +136,111 @@ impl AgentSettings {
             claude_config_dir: None,
             aors_executable: None,
             opencode_executable: path("AORS_OPENCODE_EXECUTABLE"),
+            cursor_executable: path("AORS_CURSOR_EXECUTABLE"),
+            grok_executable: path("AORS_GROK_EXECUTABLE"),
             env: Vec::new(),
         }
     }
 
-    /// The launch for a `harness` chat in `cwd`, or why there is none.
-    pub fn launch(&self, harness: Harness, cwd: &Path) -> Result<LaunchSpec, String> {
+    /// The launch for a `harness` chat in `cwd` with the chat's permission
+    /// `mode`, or why there is none.
+    pub fn launch(&self, harness: Harness, cwd: &Path, mode: &str) -> Result<LaunchSpec, String> {
+        let launch = settings::launch(harness, mode);
         match harness {
             Harness::ClaudeCode => self.claude_launch(cwd),
             Harness::OpenCode => self.opencode_launch(cwd),
+            Harness::Cursor => {
+                let mut args = match launch {
+                    Launch::Plain => vec![],
+                    Launch::Auto => vec!["--auto-review"],
+                    Launch::Bypass => vec!["--force"],
+                };
+                args.push("acp");
+                self.native_launch(self.cursor_executable()?, &args, cwd)
+            }
+            Harness::Grok => {
+                let mut args = vec!["agent"];
+                if launch == Launch::Bypass {
+                    args.push("--always-approve");
+                }
+                args.push("stdio");
+                self.native_launch(self.grok_executable()?, &args, cwd)
+            }
         }
     }
 
+    /// `program args` in `cwd` with the agent's extra environment.
+    fn native_launch(
+        &self,
+        program: PathBuf,
+        args: &[&str],
+        cwd: &Path,
+    ) -> Result<LaunchSpec, String> {
+        Ok(LaunchSpec {
+            program,
+            args: args.iter().map(OsString::from).collect(),
+            env: self.env.clone(),
+            cwd: cwd.to_path_buf(),
+        })
+    }
+
+    /// The user's own Cursor Agent: `cursor_executable`, else `cursor-agent`
+    /// on `PATH`, else where its installer puts it.
+    pub fn cursor_executable(&self) -> Result<PathBuf, String> {
+        let installed = std::env::home_dir().map(|home| {
+            if cfg!(windows) {
+                home.join("AppData")
+                    .join("Local")
+                    .join("cursor-agent")
+                    .join("cursor-agent.cmd")
+            } else {
+                home.join(".local").join("bin").join("cursor-agent")
+            }
+        });
+        user_binary(
+            self.cursor_executable.as_ref(),
+            "cursor-agent",
+            installed,
+            "Cursor Agent is not installed. Install it and run `cursor-agent login`, or set AORS_CURSOR_EXECUTABLE.",
+        )
+    }
+
+    /// The user's own Grok Build: `grok_executable`, else `grok` on `PATH`,
+    /// else `~/.grok/bin/grok`.
+    pub fn grok_executable(&self) -> Result<PathBuf, String> {
+        let name = if cfg!(windows) { "grok.exe" } else { "grok" };
+        user_binary(
+            self.grok_executable.as_ref(),
+            "grok",
+            std::env::home_dir().map(|home| home.join(".grok").join("bin").join(name)),
+            "Grok Build is not installed. Install it and sign in, or set AORS_GROK_EXECUTABLE.",
+        )
+    }
+}
+
+/// Extensions a `harness` agent reads on `session/new`, `session/load` and
+/// `session/resume` in the chat's `mode`: Grok's auto mode (its own command
+/// review) is `_meta.autoMode`.
+pub fn session_meta(harness: Harness, mode: &str) -> Option<Value> {
+    (harness == Harness::Grok && settings::launch(harness, mode) == Launch::Auto)
+        .then(|| json!({ "autoMode": true }))
+}
+
+/// `explicit`, else `name` on `PATH`, else `installed` if it exists.
+fn user_binary(
+    explicit: Option<&PathBuf>,
+    name: &str,
+    installed: Option<PathBuf>,
+    missing: &str,
+) -> Result<PathBuf, String> {
+    explicit
+        .cloned()
+        .or_else(|| find_on_path(name))
+        .or_else(|| installed.filter(|p| p.is_file()))
+        .ok_or_else(|| missing.to_string())
+}
+
+impl AgentSettings {
     /// The launch for a Claude Code session in `cwd`, or why there is none.
     pub fn claude_launch(&self, cwd: &Path) -> Result<LaunchSpec, String> {
         if let Some(command) = &self.acp_command {
@@ -316,7 +437,7 @@ mod tests {
         assert_eq!(Harness::parse("opencode"), Some(Harness::OpenCode));
         assert_eq!(Harness::parse("codex"), None);
         assert_eq!(Harness::of_record(""), Harness::ClaudeCode);
-        assert_eq!(Harness::supported(), "claude-code, opencode");
+        assert_eq!(Harness::supported(), "claude-code, opencode, cursor, grok");
     }
 
     #[test]
@@ -331,7 +452,7 @@ mod tests {
             ..Default::default()
         };
         let spec = settings
-            .launch(Harness::OpenCode, Path::new("/repo"))
+            .launch(Harness::OpenCode, Path::new("/repo"), "ao-default")
             .unwrap();
         assert_eq!(spec.program, PathBuf::from("/bin/opencode"));
         assert_eq!(spec.args, vec![OsString::from("acp")]);
@@ -355,5 +476,42 @@ mod tests {
         assert!(opencode_config_content(Some("[1]")).is_err());
         assert!(opencode_config_content(Some(r#"{"agent":3}"#)).is_err());
         assert!(opencode_config_content(Some("  ")).is_ok());
+    }
+
+    #[test]
+    fn cursor_and_grok_flags_follow_the_mode() {
+        let settings = AgentSettings {
+            cursor_executable: Some(PathBuf::from("/bin/cursor-agent")),
+            grok_executable: Some(PathBuf::from("/bin/grok")),
+            ..Default::default()
+        };
+        let args = |harness, mode| -> Vec<String> {
+            settings
+                .launch(harness, Path::new("/repo"), mode)
+                .unwrap()
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let cursor = Harness::Cursor;
+        assert_eq!(args(cursor, "default"), ["acp"]);
+        assert_eq!(args(cursor, "accept-edits"), ["acp"]);
+        assert_eq!(args(cursor, "plan"), ["acp"]);
+        assert_eq!(args(cursor, "auto"), ["--auto-review", "acp"]);
+        assert_eq!(args(cursor, "bypass-permissions"), ["--force", "acp"]);
+        let grok = Harness::Grok;
+        assert_eq!(args(grok, "default"), ["agent", "stdio"]);
+        assert_eq!(args(grok, "auto"), ["agent", "stdio"]);
+        assert_eq!(
+            args(grok, "bypass-permissions"),
+            ["agent", "--always-approve", "stdio"]
+        );
+        assert_eq!(
+            session_meta(grok, "auto"),
+            Some(json!({ "autoMode": true }))
+        );
+        assert_eq!(session_meta(grok, "default"), None);
+        assert_eq!(session_meta(cursor, "auto"), None);
     }
 }

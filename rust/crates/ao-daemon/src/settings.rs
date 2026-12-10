@@ -1,19 +1,33 @@
 //! A chat's model and permission mode, and the agent's settings catalog.
 //!
-//! Agents over ACP advertise their settings as `configOptions`: a `mode`
-//! select (their permission modes) and a `model` select, among others. The
-//! daemon stores the catalog per chat, the values the chat runs with, and
-//! answers in the Go API's shapes: `ConversationTurnSettingsPayload`
-//! (`approvalMode`, `planMode`, `model`) and `ConversationModelsResponse`,
-//! plus a Rust-only `permissionModes` list for the picker.
+//! Agents over ACP advertise their settings as `configOptions`: usually a
+//! `mode` select and a `model` select, among others. The daemon stores the
+//! catalog per chat, the values the chat runs with, and answers in the Go
+//! API's shapes: `ConversationTurnSettingsPayload` (`approvalMode`,
+//! `planMode`, `model`) and `ConversationModelsResponse`, plus a Rust-only
+//! `permissionModes` list for the picker.
 //!
-//! Go's approval modes map onto each agent's mode ids ([`MODES`]):
+//! Go's approval modes map onto each agent's modes ([`modes`]). Where the
+//! agent's `mode` select *is* its permission modes, the chat stores the
+//! agent's ids:
 //!
 //! - Claude Code: `default`, `acceptEdits`, `auto`, `bypassPermissions`,
 //!   and `plan` for plan mode. Its `dontAsk` has no Go name and is not offered.
 //! - OpenCode: the agents the launch adds (`ao-default`, `ao-accept-edits`,
 //!   `ao-auto`, `ao-bypass`, see `agent`) and its own `plan` agent. Its other
 //!   agents (`build`, the user's) are not offered.
+//!
+//! Where it is not, the chat stores Go's names (`default`, `accept-edits`,
+//! `auto`, `bypass-permissions`, and `plan`) and the daemon enforces them: by
+//! how it launches the agent ([`Launch`], so changing between those restarts
+//! it), by answering its permission requests ([`Answers`]), and by the agent
+//! mode a chat mode selects:
+//!
+//! - Cursor: `--auto-review` for auto, `--force` for bypass; accept-edits is
+//!   the daemon allowing edits. Its `mode` select (`agent`, `plan`, `ask`) is
+//!   `plan` in plan mode and `agent` otherwise; `ask` is not offered.
+//! - Grok: auto is `_meta.autoMode` on the session, bypass `--always-approve`.
+//!   It has no accept-edits and no plan mode.
 
 use ao_acp::{ConfigOption, parse_config_options};
 use serde::Deserialize;
@@ -22,8 +36,31 @@ use serde_json::{Value, json};
 use crate::agent::Harness;
 use crate::envelope::ApiError;
 
-/// One of an agent's permission modes in Go terms.
+/// What a mode needs from the agent's launch. Chat modes that differ in this
+/// cannot be switched on a running agent: it is restarted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    Plain,
+    Auto,
+    Bypass,
+}
+
+/// Which permission requests the daemon answers itself in a mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answers {
+    /// None: the user decides.
+    Ask,
+    /// File edits (`edit`, `delete`, `move`), allowed once.
+    Edits,
+    /// Everything, allowed once.
+    All,
+    /// Everything, allowed always where offered (else once).
+    AllAlways,
+}
+
+/// One of a chat's permission modes in Go terms.
 struct Mode {
+    /// What the chat stores.
     id: &'static str,
     approval: &'static str,
     plan: bool,
@@ -31,111 +68,130 @@ struct Mode {
     description: &'static str,
     /// Offered before the agent has reported its own list.
     fallback: bool,
+    /// The agent's `mode` value it selects, where that differs from `id`.
+    agent: Option<&'static str>,
+    launch: Launch,
+    answers: Answers,
 }
 
 const fn mode(
     id: &'static str,
     approval: &'static str,
-    plan: bool,
     name: &'static str,
     description: &'static str,
-    fallback: bool,
 ) -> Mode {
     Mode {
         id,
         approval,
-        plan,
+        plan: false,
         name,
         description,
-        fallback,
+        fallback: true,
+        agent: None,
+        launch: Launch::Plain,
+        answers: Answers::Ask,
     }
 }
 
+impl Mode {
+    const fn plan(mut self) -> Self {
+        self.plan = true;
+        self
+    }
+    const fn not_before_reported(mut self) -> Self {
+        self.fallback = false;
+        self
+    }
+    const fn agent(mut self, agent: &'static str) -> Self {
+        self.agent = Some(agent);
+        self
+    }
+    const fn launch(mut self, launch: Launch) -> Self {
+        self.launch = launch;
+        self
+    }
+    const fn answers(mut self, answers: Answers) -> Self {
+        self.answers = answers;
+        self
+    }
+}
+
+const MANUAL: &str = "Asks before edits and commands";
+const EDITS: &str = "File edits apply without asking";
+const PLANS: &str = "Plans without making changes";
+const NEVER_ASKS: &str = "Never asks before acting";
+
 const CLAUDE_MODES: &[Mode] = &[
-    mode(
-        "default",
-        "default",
-        false,
-        "Manual",
-        "Asks before edits and commands",
-        true,
-    ),
-    mode(
-        "acceptEdits",
-        "accept-edits",
-        false,
-        "Accept Edits",
-        "File edits apply without asking",
-        true,
-    ),
+    mode("default", "default", "Manual", MANUAL),
+    mode("acceptEdits", "accept-edits", "Accept Edits", EDITS),
     // Depends on the model and account: only once Claude Code offers it.
     mode(
         "auto",
         "auto",
-        false,
         "Auto",
         "Approves what a classifier judges safe",
-        false,
-    ),
-    mode(
-        "plan",
-        "default",
-        true,
-        "Plan Mode",
-        "Plans without making changes",
-        true,
-    ),
+    )
+    .not_before_reported(),
+    mode("plan", "default", "Plan Mode", PLANS).plan(),
     mode(
         "bypassPermissions",
         "bypass-permissions",
-        false,
         "Bypass Permissions",
-        "Never asks before acting",
-        true,
+        NEVER_ASKS,
     ),
 ];
 
 const OPENCODE_MODES: &[Mode] = &[
-    mode(
-        "ao-default",
-        "default",
-        false,
-        "Manual",
-        "Asks before edits and commands",
-        true,
-    ),
-    mode(
-        "ao-accept-edits",
-        "accept-edits",
-        false,
-        "Accept Edits",
-        "File edits apply without asking",
-        true,
-    ),
-    mode(
-        "ao-auto",
-        "auto",
-        false,
-        "Auto",
-        "Approves whatever is not denied",
-        true,
-    ),
-    mode(
-        "plan",
-        "default",
-        true,
-        "Plan Mode",
-        "Plans without making changes",
-        true,
-    ),
+    mode("ao-default", "default", "Manual", MANUAL),
+    mode("ao-accept-edits", "accept-edits", "Accept Edits", EDITS).answers(Answers::Edits),
+    mode("ao-auto", "auto", "Auto", "Approves whatever is not denied").answers(Answers::All),
+    mode("plan", "default", "Plan Mode", PLANS).plan(),
     mode(
         "ao-bypass",
         "bypass-permissions",
-        false,
         "Bypass Permissions",
-        "Never asks before acting",
-        true,
+        NEVER_ASKS,
     ),
+];
+
+const CURSOR_MODES: &[Mode] = &[
+    mode("default", "default", "Manual", MANUAL).agent("agent"),
+    mode("accept-edits", "accept-edits", "Accept Edits", EDITS)
+        .agent("agent")
+        .answers(Answers::Edits),
+    mode("auto", "auto", "Auto", "Cursor reviews what to approve")
+        .agent("agent")
+        .launch(Launch::Auto),
+    mode("plan", "default", "Plan Mode", PLANS)
+        .plan()
+        .agent("plan"),
+    mode(
+        "bypass-permissions",
+        "bypass-permissions",
+        "Bypass Permissions",
+        NEVER_ASKS,
+    )
+    .agent("agent")
+    .launch(Launch::Bypass)
+    .answers(Answers::AllAlways),
+];
+
+const GROK_MODES: &[Mode] = &[
+    mode("default", "default", "Manual", MANUAL),
+    mode(
+        "auto",
+        "auto",
+        "Auto",
+        "Grok reviews commands before running them",
+    )
+    .launch(Launch::Auto),
+    mode(
+        "bypass-permissions",
+        "bypass-permissions",
+        "Bypass Permissions",
+        NEVER_ASKS,
+    )
+    .launch(Launch::Bypass),
 ];
 
 /// The modes `harness` offers, in Go terms.
@@ -143,25 +199,32 @@ fn modes(harness: Harness) -> &'static [Mode] {
     match harness {
         Harness::ClaudeCode => CLAUDE_MODES,
         Harness::OpenCode => OPENCODE_MODES,
+        Harness::Cursor => CURSOR_MODES,
+        Harness::Grok => GROK_MODES,
     }
+}
+
+fn entry(harness: Harness, mode: &str) -> Option<&'static Mode> {
+    modes(harness).iter().find(|m| m.id == mode)
+}
+
+/// Whether the chat's modes are the daemon's (Go's names) rather than the
+/// agent's own `mode` values.
+fn owns_modes(harness: Harness) -> bool {
+    matches!(harness, Harness::Cursor | Harness::Grok)
 }
 
 /// Whether the picker shows our names rather than the agent's (OpenCode
 /// names its modes after the agents, `ao-default` and so on).
 fn names_modes(harness: Harness) -> bool {
-    harness == Harness::OpenCode
+    harness != Harness::ClaudeCode
 }
 
-/// The agent's `mode` value for Go's (`approvalMode`, `planMode`).
+/// The chat's `mode` for Go's (`approvalMode`, `planMode`), `None` when
+/// the agent has no such mode.
 pub fn mode_for(harness: Harness, approval: &str, plan: bool) -> Option<&'static str> {
     if plan {
         return modes(harness).iter().find(|m| m.plan).map(|m| m.id);
-    }
-    if !matches!(
-        approval,
-        "default" | "accept-edits" | "auto" | "bypass-permissions"
-    ) {
-        return None;
     }
     modes(harness)
         .iter()
@@ -169,13 +232,72 @@ pub fn mode_for(harness: Harness, approval: &str, plan: bool) -> Option<&'static
         .map(|m| m.id)
 }
 
-/// Go's (`approvalMode`, `planMode`) for one of the agent's mode ids.
+/// Go's (`approvalMode`, `planMode`) for one of the chat's modes.
 pub fn go_mode(harness: Harness, mode: &str) -> Option<(&'static str, bool)> {
-    modes(harness)
-        .iter()
-        .find(|m| m.id == mode)
-        .map(|m| (m.approval, m.plan))
+    entry(harness, mode).map(|m| (m.approval, m.plan))
 }
+
+/// How the agent is launched in `mode` (an unknown mode as manual).
+pub fn launch(harness: Harness, mode: &str) -> Launch {
+    entry(harness, mode).map_or(Launch::Plain, |m| m.launch)
+}
+
+/// Which requests the daemon answers itself in `mode`.
+pub fn answers(harness: Harness, mode: &str) -> Answers {
+    entry(harness, mode).map_or(Answers::Ask, |m| m.answers)
+}
+
+/// The agent's `mode` value the chat's `mode` selects, if any.
+pub fn agent_mode(harness: Harness, mode: &str) -> Option<&str> {
+    if owns_modes(harness) {
+        entry(harness, mode).and_then(|m| m.agent)
+    } else {
+        Some(mode)
+    }
+}
+
+/// Whether `catalog` lets the chat use `mode`: it is one of the harness's
+/// modes, and the agent offers the `mode` value it selects (anything is
+/// accepted before the agent has reported, to be checked when it starts).
+pub fn offers_mode(harness: Harness, catalog: &[ConfigOption], mode: &str) -> bool {
+    if !owns_modes(harness) {
+        return offers(catalog, "mode", mode);
+    }
+    entry(harness, mode).is_some_and(|m| m.agent.is_none_or(|a| offers(catalog, "mode", a)))
+}
+
+/// The chat's mode now that the agent's own `mode` value is `agent` (`chat`
+/// is the mode it had). `None`: nothing to record.
+///
+/// For an agent whose modes are the chat's, that value. Otherwise the chat
+/// keeps its mode while the agent is in the mode it selects; when the agent
+/// moves on its own (Cursor leaving plan mode) the chat follows to the first
+/// mode that selects the new one.
+pub fn chat_mode(harness: Harness, chat: &str, agent: Option<&str>) -> Option<String> {
+    if !owns_modes(harness) {
+        return agent.map(str::to_string);
+    }
+    let chat = if entry(harness, chat).is_some() {
+        chat
+    } else {
+        modes(harness)[0].id
+    };
+    let Some(agent) = agent else {
+        return Some(chat.to_string());
+    };
+    match entry(harness, chat).and_then(|m| m.agent) {
+        None => Some(chat.to_string()),
+        Some(a) if a == agent => Some(chat.to_string()),
+        Some(_) => Some(
+            modes(harness)
+                .iter()
+                .find(|m| m.agent == Some(agent))
+                .map_or(chat, |m| m.id)
+                .to_string(),
+        ),
+    }
+}
+
 /// The catalog as stored (empty when none was reported).
 pub fn parse_stored(json: &str) -> Vec<ConfigOption> {
     if json.is_empty() {
@@ -279,6 +401,13 @@ fn permission_modes(harness: Harness, catalog: &[ConfigOption]) -> Vec<Value> {
         v
     };
     let ours = |m: &Mode| entry(m, m.name, Some(m.description));
+    if owns_modes(harness) {
+        return modes(harness)
+            .iter()
+            .filter(|m| offers_mode(harness, catalog, m.id))
+            .map(ours)
+            .collect();
+    }
     match find(catalog, "mode") {
         Some(option) if names_modes(harness) => {
             let offered = option.choices();
@@ -378,17 +507,26 @@ pub fn resolve(
                     _ => "default",
                 },
             };
-            let mode =
-                mode_for(harness, approval, plan).ok_or_else(|| invalid_approval(approval))?;
-            if !offers(catalog, "mode", mode) {
-                return Err(ApiError::bad_request(
-                    "PERMISSION_MODE_NOT_OFFERED",
-                    format!(
-                        "This agent does not offer the permission mode {approval:?} right now."
-                    ),
-                ));
+            if !matches!(
+                approval,
+                "default" | "accept-edits" | "auto" | "bypass-permissions"
+            ) {
+                return Err(invalid_approval(approval));
             }
-            Some(mode.to_string())
+            let what = if plan {
+                "plan mode".to_string()
+            } else {
+                format!("the permission mode {approval:?}")
+            };
+            match mode_for(harness, approval, plan) {
+                Some(mode) if offers_mode(harness, catalog, mode) => Some(mode.to_string()),
+                _ => {
+                    return Err(ApiError::bad_request(
+                        "PERMISSION_MODE_NOT_OFFERED",
+                        format!("This agent does not offer {what} right now."),
+                    ));
+                }
+            }
         }
     };
     Ok(Change { model, mode })
@@ -643,5 +781,109 @@ mod tests {
                 .len(),
             5
         );
+    }
+
+    /// Cursor's `mode` select: agent modes, not permission modes.
+    fn cursor_catalog(current: &str) -> Vec<ConfigOption> {
+        parse_config_options(&json!({ "configOptions": [
+            { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": current,
+              "options": [
+                { "value": "agent", "name": "Agent" },
+                { "value": "plan", "name": "Plan" },
+                { "value": "ask", "name": "Ask" }
+              ] },
+            { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default[]",
+              "options": [{ "value": "default[]", "name": "Auto" }] }
+        ] }))
+    }
+
+    #[test]
+    fn cursor_modes_are_ours() {
+        let h = Harness::Cursor;
+        let c = cursor_catalog("agent");
+        let names: Vec<_> = models_view(h, &c, "", "auto")["permissionModes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Manual",
+                "Accept Edits",
+                "Auto",
+                "Plan Mode",
+                "Bypass Permissions"
+            ]
+        );
+        assert_eq!(
+            resolve(
+                h,
+                &input(None, Some("bypass-permissions"), None),
+                "default",
+                &c
+            )
+            .unwrap()
+            .mode
+            .as_deref(),
+            Some("bypass-permissions")
+        );
+        assert_eq!(launch(h, "bypass-permissions"), Launch::Bypass);
+        assert_eq!(launch(h, "auto"), Launch::Auto);
+        assert_eq!(launch(h, "plan"), Launch::Plain);
+        assert_eq!(answers(h, "accept-edits"), Answers::Edits);
+        assert_eq!(answers(h, "bypass-permissions"), Answers::AllAlways);
+        assert_eq!(agent_mode(h, "plan"), Some("plan"));
+        assert_eq!(agent_mode(h, "auto"), Some("agent"));
+
+        // The chat keeps its mode while Cursor is in the agent mode it
+        // selects, and follows Cursor leaving plan mode on its own.
+        assert_eq!(chat_mode(h, "auto", Some("agent")).as_deref(), Some("auto"));
+        assert_eq!(
+            chat_mode(h, "plan", Some("agent")).as_deref(),
+            Some("default")
+        );
+        assert_eq!(chat_mode(h, "auto", Some("plan")).as_deref(), Some("plan"));
+        assert_eq!(chat_mode(h, "auto", Some("ask")).as_deref(), Some("auto"));
+        assert_eq!(chat_mode(h, "", None).as_deref(), Some("default"));
+        // Claude Code's modes are its own.
+        assert_eq!(
+            chat_mode(C, "acceptEdits", Some("plan")).as_deref(),
+            Some("plan")
+        );
+        assert_eq!(chat_mode(C, "plan", None), None);
+    }
+
+    #[test]
+    fn grok_has_launch_modes_only() {
+        let h = Harness::Grok;
+        let c = parse_config_options(&json!({ "configOptions": [
+            { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "grok-4.7",
+              "options": [{ "value": "grok-4.7", "name": "Grok 4.7" }] }
+        ] }));
+        let v = models_view(h, &c, "grok-4.7", "auto");
+        assert_eq!(v["permissionModes"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            v["selected"],
+            json!({ "model": "grok-4.7", "approvalMode": "auto" })
+        );
+        for (approval, plan) in [(Some("accept-edits"), None), (None, Some(true))] {
+            assert_eq!(
+                resolve(h, &input(None, approval, plan), "default", &c)
+                    .unwrap_err()
+                    .code,
+                "PERMISSION_MODE_NOT_OFFERED"
+            );
+        }
+        assert_eq!(
+            resolve(h, &input(None, Some("sometimes"), None), "default", &c)
+                .unwrap_err()
+                .code,
+            "INVALID_APPROVAL_MODE"
+        );
+        assert_eq!(agent_mode(h, "bypass-permissions"), None);
+        assert_eq!(launch(h, "auto"), Launch::Auto);
+        assert_eq!(answers(h, "bypass-permissions"), Answers::Ask);
     }
 }

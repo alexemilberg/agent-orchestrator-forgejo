@@ -12,6 +12,8 @@ export const HARNESSES: Harness[] = [
 	{ id: "claude-code", name: "Claude Code", available: true },
 	{ id: "codex", name: "Codex", available: false },
 	{ id: "opencode", name: "OpenCode", available: true },
+	{ id: "cursor", name: "Cursor", available: true },
+	{ id: "grok", name: "Grok", available: true },
 ];
 
 /** An agent's display name (its id when unknown). Chats from before harnesses were recorded are Claude Code's. */

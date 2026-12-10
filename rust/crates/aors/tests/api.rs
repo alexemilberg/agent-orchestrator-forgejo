@@ -1827,10 +1827,219 @@ async fn chat_settings_and_context_usage() {
 /// Claude Code chats on the scripted agent, and OpenCode chats on the same
 /// binary playing `opencode acp`.
 fn fake_agents() -> AgentSettings {
+    let fake: PathBuf = env!("CARGO_BIN_EXE_fake-acp-agent").into();
     AgentSettings {
-        opencode_executable: Some(env!("CARGO_BIN_EXE_fake-acp-agent").into()),
+        opencode_executable: Some(fake.clone()),
+        cursor_executable: Some(fake.clone()),
+        grok_executable: Some(fake),
         ..fake_agent()
     }
+}
+
+/// Starts a `harness` chat with `extra` settings and waits for its first turn.
+async fn spawn_harness_chat(d: &Daemon, project: &str, harness: &str, extra: Value) -> String {
+    let mut body = json!({ "projectId": project, "prompt": "hello", "harness": harness });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let (status, body) = d.json(reqwest::Method::POST, "/sessions", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    sid
+}
+
+/// Asks the fake agent how it was launched; `n` is the turn count after.
+async fn launched_with(d: &Daemon, sid: &str, n: usize) -> String {
+    assert_eq!(send(d, sid, "flags").await, StatusCode::ACCEPTED);
+    let conv = wait_for(d, sid, "the flags turn", |c| all_done(c, n)).await;
+    texts(&conv, "assistant")
+        .last()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Cursor: our modes over its `agent`/`plan` modes. Accept-edits is the
+/// daemon allowing edits; auto and bypass are launch flags, so changing to
+/// or from them restarts the agent, which reloads the conversation. A
+/// restart waits for the running turn.
+#[tokio::test]
+async fn cursor_chats_restart_for_launch_modes() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "cursor").await;
+    let sid = spawn_harness_chat(
+        &d,
+        &project_id,
+        "cursor",
+        json!({ "permissionMode": "accept-edits" }),
+    )
+    .await;
+    let conv = conversation(&d, &sid).await;
+    assert_eq!(conv["harness"], "cursor");
+    assert_eq!(
+        conv["settings"],
+        json!({ "model": "default[]", "approvalMode": "accept-edits" })
+    );
+    let models = models_of(&d, &sid).await;
+    assert_eq!(models["permissionModes"].as_array().unwrap().len(), 5);
+
+    // Accept edits: the daemon allows the edit.
+    send(&d, &sid, "permission").await;
+    let conv = wait_for(&d, &sid, "the allowed edit", |c| all_done(c, 2)).await;
+    assert!(activities(&conv, "approval").is_empty(), "{conv}");
+    assert_eq!(launched_with(&d, &sid, 3).await, "flags: acp auto: false");
+
+    // Bypass: restarted with --force, in the same conversation.
+    let (status, selected) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["approvalMode"], "bypass-permissions");
+    assert_eq!(
+        launched_with(&d, &sid, 4).await,
+        "flags: --force acp auto: false"
+    );
+    let conv = conversation(&d, &sid).await;
+    assert!(
+        activities(&conv, "system").is_empty(),
+        "the conversation was reloaded, not lost: {conv}"
+    );
+    assert!(
+        !texts(&conv, "assistant")
+            .iter()
+            .any(|t| t.contains("REPLAYED"))
+    );
+
+    // Plan mode is Cursor's plan, launched plainly again.
+    let (_, selected) = patch_settings(&d, &sid, json!({ "planMode": true })).await;
+    assert_eq!(
+        selected,
+        json!({ "model": "default[]", "approvalMode": "default", "planMode": true })
+    );
+    assert_eq!(launched_with(&d, &sid, 5).await, "flags: acp auto: false");
+    let models = models_of(&d, &sid).await;
+    assert_eq!(models["selected"]["planMode"], true);
+
+    // No restart while a turn runs.
+    send(&d, &sid, "slow").await;
+    wait_for(&d, &sid, "the slow turn", |c| {
+        texts(c, "assistant")
+            .last()
+            .is_some_and(|t| t.contains("tick"))
+    })
+    .await;
+    let (status, body) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "CHAT_BUSY");
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/interrupt"),
+            None,
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    wait_for(&d, &sid, "the interrupted turn", |c| all_done(c, 6)).await;
+    let (status, _) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        launched_with(&d, &sid, 7).await,
+        "flags: --auto-review acp auto: false"
+    );
+    d.stop().await;
+}
+
+/// Cursor keeps no session before its first prompt, and says "invalid
+/// params … not found" when asked for one. A chat restarted before its first
+/// message starts over quietly: there was nothing to lose.
+#[tokio::test]
+async fn a_cursor_chat_without_messages_restarts_cleanly() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "empty").await;
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "harness": "cursor" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(&d, &sid, "the agent to start", |c| {
+        c["settings"]["approvalMode"] == "default"
+    })
+    .await;
+
+    let (status, body) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        launched_with(&d, &sid, 1).await,
+        "flags: --force acp auto: false"
+    );
+    let conv = conversation(&d, &sid).await;
+    assert!(activities(&conv, "system").is_empty(), "{conv}");
+    d.stop().await;
+}
+
+/// Grok: no mode option, so every mode is the launch's: auto is
+/// `_meta.autoMode`, bypass `--always-approve`. A stopped chat keeps its
+/// mode and starts with it.
+#[tokio::test]
+async fn grok_chats_launch_by_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("aors"), fake_agents()).await;
+    let project_id = project(&d, work.path(), "grok").await;
+    let sid =
+        spawn_harness_chat(&d, &project_id, "grok", json!({ "permissionMode": "auto" })).await;
+    assert_eq!(
+        conversation(&d, &sid).await["settings"],
+        json!({ "model": "grok-4.7", "approvalMode": "auto" })
+    );
+    assert_eq!(
+        launched_with(&d, &sid, 2).await,
+        "flags: agent stdio auto: true"
+    );
+
+    let models = models_of(&d, &sid).await;
+    let modes: Vec<&str> = models["permissionModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["approvalMode"].as_str().unwrap())
+        .collect();
+    assert_eq!(modes, ["default", "auto", "bypass-permissions"]);
+    for change in [
+        json!({ "planMode": true }),
+        json!({ "approvalMode": "accept-edits" }),
+    ] {
+        let (status, body) = patch_settings(&d, &sid, change).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "PERMISSION_MODE_NOT_OFFERED");
+    }
+
+    let (status, _) =
+        patch_settings(&d, &sid, json!({ "approvalMode": "bypass-permissions" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        launched_with(&d, &sid, 3).await,
+        "flags: agent --always-approve stdio auto: false"
+    );
+
+    // After a daemon restart the chat starts again with its stored mode.
+    d.stop().await;
+    let d = Daemon::start_in(home.path().join("aors"), fake_agents()).await;
+    let (status, _) = patch_settings(&d, &sid, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        launched_with(&d, &sid, 4).await,
+        "flags: agent stdio auto: true"
+    );
+    d.stop().await;
 }
 
 /// An OpenCode chat runs `opencode acp`: the harness is recorded, its

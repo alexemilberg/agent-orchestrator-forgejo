@@ -19,8 +19,9 @@
 //! Like Claude Code it offers `mode` and `model` settings (`configOptions` on
 //! `session/new`, `session/resume` and `session/load`), changed with
 //! `session/set_config_option`; an unknown option or value is an error.
-//! Started with an `acp` argument (point `AORS_OPENCODE_EXECUTABLE` at it)
-//! it plays OpenCode instead: see [`persona`].
+//! Started as `opencode acp`, `cursor-agent acp` or `grok agent stdio` (point
+//! `AORS_{OPENCODE,CURSOR,GROK}_EXECUTABLE` at it) it plays that agent: see
+//! [`persona`].
 //!
 //! Sessions it creates are remembered under the temp directory, keyed by the
 //! working folder, so a later process can `session/resume` or `session/load`
@@ -63,6 +64,8 @@ struct Settings {
     model: String,
     mode: String,
     used: u64,
+    /// `_meta.autoMode` on the session's last open (Grok's auto mode).
+    auto_mode: bool,
 }
 
 impl Default for Settings {
@@ -72,18 +75,31 @@ impl Default for Settings {
             model: p.models[0].0.clone(),
             mode: p.default_mode.clone(),
             used: 0,
+            auto_mode: false,
         }
     }
 }
 
-/// Who the agent plays: Claude Code (the default), or OpenCode when started
-/// as `opencode acp` (the `acp` argument). As OpenCode, its modes are `build`,
-/// `plan` and the primary agents in `OPENCODE_CONFIG_CONTENT`, starting on
-/// that config's `default_agent`, and its models are `provider/model` ids.
+/// Who the agent plays, from how it was started:
+///
+/// - Claude Code (the default).
+/// - OpenCode (`acp` with `OPENCODE_CONFIG_CONTENT`): its modes are `build`,
+///   `plan` and the primary agents in that config, starting on its
+///   `default_agent`, and its models are `provider/model` ids.
+/// - Cursor (`[--auto-review|--force] acp`): modes `agent`, `plan`, `ask`;
+///   it can `session/load` but not `session/resume`.
+/// - Grok (`agent [--always-approve] stdio`): no `mode` option at all.
+///
+/// A prompt containing "flags" is answered with the arguments the agent was
+/// started with and whether its session had `_meta.autoMode`.
 struct Persona {
     modes: Vec<(String, String)>,
     models: Vec<(String, String)>,
     default_mode: String,
+    can_resume: bool,
+    /// Keeps a session only once it had a prompt, and answers an unknown one
+    /// with "invalid params … not found" (Cursor).
+    saves_on_prompt: bool,
 }
 
 fn persona() -> &'static Persona {
@@ -94,17 +110,38 @@ fn persona() -> &'static Persona {
                 .map(|(v, n)| (v.to_string(), n.to_string()))
                 .collect()
         };
-        if !std::env::args().skip(1).any(|a| a == "acp") {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let has = |a: &str| args.iter().any(|x| x == a);
+        if has("stdio") {
+            return Persona {
+                modes: Vec::new(),
+                models: owned(&[("grok-4.7", "Grok 4.7"), ("grok-4.6", "Grok 4.6")]),
+                default_mode: String::new(),
+                can_resume: true,
+                saves_on_prompt: false,
+            };
+        }
+        if !has("acp") {
             return Persona {
                 modes: owned(MODES),
                 models: owned(MODELS),
                 default_mode: "default".into(),
+                can_resume: true,
+                saves_on_prompt: false,
             };
         }
-        let config: Value = std::env::var("OPENCODE_CONFIG_CONTENT")
+        let Some(config) = std::env::var("OPENCODE_CONFIG_CONTENT")
             .ok()
-            .and_then(|c| serde_json::from_str(&c).ok())
-            .unwrap_or(Value::Null);
+            .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+        else {
+            return Persona {
+                modes: owned(&[("agent", "Agent"), ("plan", "Plan"), ("ask", "Ask")]),
+                models: owned(&[("default[]", "Auto"), ("gpt-6[fast=true]", "GPT-6")]),
+                default_mode: "agent".into(),
+                can_resume: false,
+                saves_on_prompt: true,
+            };
+        };
         let mut modes = owned(&[("build", "build"), ("plan", "plan")]);
         if let Some(agents) = config["agent"].as_object() {
             for (name, agent) in agents {
@@ -120,6 +157,8 @@ fn persona() -> &'static Persona {
                 ("openai/gpt-5", "OpenAI/GPT-5"),
             ]),
             default_mode: config["default_agent"].as_str().unwrap_or("build").into(),
+            can_resume: true,
+            saves_on_prompt: false,
         }
     })
 }
@@ -146,12 +185,14 @@ fn choices(list: &[(String, String)]) -> Value {
 /// The `configOptions` for a session's settings.
 fn catalog(s: &Settings) -> Value {
     let p = persona();
-    json!([
-        { "id": "mode", "name": "Mode", "description": "Session permission mode", "category": "mode",
-          "type": "select", "currentValue": s.mode, "options": choices(&p.modes) },
-        { "id": "model", "name": "Model", "description": "AI model to use", "category": "model",
-          "type": "select", "currentValue": s.model, "options": choices(&p.models) },
-    ])
+    let mut options = Vec::new();
+    if !p.modes.is_empty() {
+        options.push(json!({ "id": "mode", "name": "Mode", "description": "Session permission mode", "category": "mode",
+          "type": "select", "currentValue": s.mode, "options": choices(&p.modes) }));
+    }
+    options.push(json!({ "id": "model", "name": "Model", "description": "AI model to use", "category": "model",
+          "type": "select", "currentValue": s.model, "options": choices(&p.models) }));
+    Value::Array(options)
 }
 
 impl Agent {
@@ -215,6 +256,21 @@ impl Agent {
 
     async fn turn(&self, id: Value, session: String, prompt: String) {
         self.cancelled.store(false, Ordering::SeqCst);
+        if persona().saves_on_prompt {
+            remember(&session);
+        }
+        if prompt.contains("flags") {
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            let auto = self.with_settings(&session, |s| s.auto_mode).await;
+            self.text(
+                &session,
+                "agent_message_chunk",
+                &format!("flags: {} auto: {auto}", args.join(" ")),
+            )
+            .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
         if prompt.contains("child") {
             let exe = std::env::current_exe().expect("own path");
             let pid = std::process::Command::new(exe)
@@ -433,7 +489,7 @@ fn known(session: &str) -> bool {
 }
 
 fn resume_disabled() -> bool {
-    bookkeeping_dir().join("no-resume").is_file()
+    !persona().can_resume || bookkeeping_dir().join("no-resume").is_file()
 }
 
 fn main() {
@@ -525,8 +581,16 @@ async fn serve() {
             }
             (Some("session/new"), Some(id)) => {
                 let session = format!("fake-session-{}-{}", std::process::id(), agent.next());
-                remember(&session);
-                let options = agent.with_settings(&session, |s| catalog(s)).await;
+                if !persona().saves_on_prompt {
+                    remember(&session);
+                }
+                let auto = message["params"]["_meta"]["autoMode"] == true;
+                let options = agent
+                    .with_settings(&session, |s| {
+                        s.auto_mode = auto;
+                        catalog(s)
+                    })
+                    .await;
                 agent
                     .answer(
                         &id,
@@ -540,8 +604,13 @@ async fn serve() {
                     .unwrap_or("")
                     .to_string();
                 if !known(&session) {
+                    let error = if persona().saves_on_prompt {
+                        json!({ "code": -32602, "message": "Invalid params", "data": { "message": format!("Session \"{session}\" not found") } })
+                    } else {
+                        json!({ "code": -32002, "message": format!("Resource not found: {session}") })
+                    };
                     agent
-                        .send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": format!("Resource not found: {session}") } }))
+                        .send(json!({ "jsonrpc": "2.0", "id": id, "error": error }))
                         .await;
                 } else {
                     if method == "session/load" {
@@ -550,7 +619,13 @@ async fn serve() {
                             .await;
                     }
                     agent.resumed.lock().await.insert(session.clone());
-                    let options = agent.with_settings(&session, |s| catalog(s)).await;
+                    let auto = message["params"]["_meta"]["autoMode"] == true;
+                    let options = agent
+                        .with_settings(&session, |s| {
+                            s.auto_mode = auto;
+                            catalog(s)
+                        })
+                        .await;
                     agent.answer(&id, json!({ "configOptions": options })).await;
                 }
             }

@@ -33,6 +33,8 @@ const METHOD_NOT_FOUND: i64 = -32601;
 
 /// JSON-RPC "resource not found": an agent that no longer has a session.
 pub const RESOURCE_NOT_FOUND: i64 = -32002;
+/// JSON-RPC's invalid params.
+pub const INVALID_PARAMS: i64 = -32602;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AcpError {
@@ -55,9 +57,26 @@ pub enum AcpError {
 }
 
 impl AcpError {
-    /// The agent does not know the session (it lost or deleted it).
+    /// The agent does not know the session (it lost or deleted it, or never
+    /// kept it). ACP's answer is "resource not found" (-32002); Cursor answers
+    /// "invalid params" (-32602) with `Session "…" not found`, as for a
+    /// session that never had a prompt, which it does not save.
     pub fn is_resource_not_found(&self) -> bool {
-        matches!(self, AcpError::Rpc { code, .. } if *code == RESOURCE_NOT_FOUND)
+        match self {
+            AcpError::Rpc { code, .. } if *code == RESOURCE_NOT_FOUND => true,
+            AcpError::Rpc {
+                code,
+                message,
+                data,
+            } if *code == INVALID_PARAMS => {
+                let detail = data
+                    .as_ref()
+                    .and_then(|d| d["message"].as_str())
+                    .unwrap_or(message);
+                detail.contains("not found")
+            }
+            _ => false,
+        }
     }
 }
 
@@ -177,14 +196,19 @@ impl Client {
 
     /// `session/resume`: reopens an earlier session without replaying it, and
     /// returns its settings catalog. Only when [`InitializeResult::resume_session`].
+    /// `meta` is sent as `_meta` (an agent's own extensions).
     pub async fn resume_session(
         &self,
         session_id: &str,
         cwd: &std::path::Path,
+        meta: Option<&Value>,
     ) -> Result<Vec<ConfigOption>, AcpError> {
         self.request(
             "session/resume",
-            json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+            with_meta(
+                json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+                meta,
+            ),
         )
         .await
         .map(|result| parse_config_options(&result))
@@ -193,26 +217,38 @@ impl Client {
     /// `session/load`: reopens an earlier session and returns its settings
     /// catalog. The agent replays its history as `session/update`s before
     /// answering; a caller that keeps its own history drops those. Only when
-    /// [`InitializeResult::load_session`].
+    /// [`InitializeResult::load_session`]. `meta` is sent as `_meta`.
     pub async fn load_session(
         &self,
         session_id: &str,
         cwd: &std::path::Path,
+        meta: Option<&Value>,
     ) -> Result<Vec<ConfigOption>, AcpError> {
         self.request(
             "session/load",
-            json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+            with_meta(
+                json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+                meta,
+            ),
         )
         .await
         .map(|result| parse_config_options(&result))
     }
 
     /// `session/new` in `cwd`: the agent's session id and settings catalog.
-    pub async fn new_session(&self, cwd: &std::path::Path) -> Result<NewSession, AcpError> {
+    /// `meta` is sent as `_meta`.
+    pub async fn new_session(
+        &self,
+        cwd: &std::path::Path,
+        meta: Option<&Value>,
+    ) -> Result<NewSession, AcpError> {
         let result = self
             .request(
                 "session/new",
-                json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+                with_meta(
+                    json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+                    meta,
+                ),
             )
             .await?;
         let session_id = result["sessionId"]
@@ -395,3 +431,11 @@ async fn handle_message(client: &Client, events: &mpsc::UnboundedSender<Incoming
 
 #[cfg(test)]
 mod tests;
+
+/// `params` with `_meta` added, when there is one.
+fn with_meta(mut params: Value, meta: Option<&Value>) -> Value {
+    if let Some(meta) = meta {
+        params["_meta"] = meta.clone();
+    }
+    params
+}

@@ -1,6 +1,10 @@
 import { cn } from "@/lib/utils";
 import claudeCode from "../assets/agents/claude-code.svg";
 import codex from "../assets/agents/codex.svg";
+import cursorDark from "../assets/agents/cursor-dark.svg";
+import cursorLight from "../assets/agents/cursor-light.svg";
+import grokDark from "../assets/agents/grok-dark.svg";
+import grokLight from "../assets/agents/grok-light.svg";
 import opencodeDark from "../assets/agents/opencode-dark.svg";
 import opencodeLight from "../assets/agents/opencode-light.svg";
 
@@ -9,6 +13,8 @@ const LOGOS: Record<string, string | { light: string; dark: string }> = {
 	"claude-code": claudeCode,
 	codex,
 	opencode: { light: opencodeLight, dark: opencodeDark },
+	cursor: { light: cursorLight, dark: cursorDark },
+	grok: { light: grokLight, dark: grokDark },
 };
 
 /** An agent's logo, decorative, at the size beside a model name unless sized. */

@@ -18,8 +18,8 @@ import {
 } from "./composer-settings";
 
 describe("harnesses", () => {
-	it("offers Claude Code and OpenCode so far", () => {
-		expect(HARNESSES.filter((h) => h.available).map((h) => h.id)).toEqual(["claude-code", "opencode"]);
+	it("offers every agent but Codex so far", () => {
+		expect(HARNESSES.filter((h) => h.available).map((h) => h.id)).toEqual(["claude-code", "opencode", "cursor", "grok"]);
 	});
 
 	it("names a chat's agent, Claude Code for chats from before harnesses", () => {

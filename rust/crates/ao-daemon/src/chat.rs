@@ -44,7 +44,7 @@ use tokio::task::{JoinError, JoinHandle};
 
 use crate::agent::Harness;
 use crate::envelope::ApiError;
-use crate::settings::{self, Change};
+use crate::settings::{self, Answers, Change};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -64,6 +64,14 @@ pub enum Command {
     /// Changes the model and/or permission mode now (the running turn may
     /// already use the new mode; the model applies from the next request).
     Settings {
+        change: Change,
+        reply: oneshot::Sender<Result<(), ApiError>>,
+    },
+    /// Restarts the agent with `agent` (another launch for a changed
+    /// permission mode) after storing `change`, and reopens the conversation.
+    /// Refused while a turn runs or waits.
+    Restart {
+        agent: AgentLaunch,
         change: Change,
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
@@ -106,6 +114,8 @@ pub fn driver_unavailable() -> ApiError {
 pub struct AgentLaunch {
     pub harness: Harness,
     pub spec: Result<LaunchSpec, String>,
+    /// Sent as `_meta` when opening or reopening the session.
+    pub session_meta: Option<Value>,
 }
 
 /// Starts the task. With `resume`, the agent reopens that earlier
@@ -124,11 +134,14 @@ pub fn spawn(
     let AgentLaunch {
         harness,
         spec: launch,
+        session_meta,
     } = agent;
     let actor = Actor {
         session_id,
         store,
         harness,
+        session_meta,
+        mode: String::new(),
         queue: first_turn.into_iter().collect(),
         resume: resume.filter(|id| !id.is_empty()),
         client: None,
@@ -160,6 +173,11 @@ struct Actor {
     session_id: String,
     store: Store,
     harness: Harness,
+    /// `_meta` for opening and reopening the session.
+    session_meta: Option<Value>,
+    /// The chat's permission mode, for agents whose modes are the daemon's
+    /// (see `settings`); others keep theirs in the catalog.
+    mode: String,
     queue: VecDeque<(String, String)>,
     /// The earlier conversation to reopen when the agent starts.
     resume: Option<String>,
@@ -262,13 +280,18 @@ impl Actor {
         // Reopen the earlier conversation when there is one. The daemon keeps
         // its own history, so `session/resume` (no replay) is preferred; with
         // `session/load` the replayed updates are dropped below.
+        let meta = self.session_meta.clone();
+        let meta = meta.as_ref();
         let mut lost = false;
         let reopened = match self.resume.take() {
             Some(earlier) if caps.resume_session || caps.load_session => {
                 let reopen = if caps.resume_session {
-                    process.client.resume_session(&earlier, &spec.cwd).await
+                    process
+                        .client
+                        .resume_session(&earlier, &spec.cwd, meta)
+                        .await
                 } else {
-                    process.client.load_session(&earlier, &spec.cwd).await
+                    process.client.load_session(&earlier, &spec.cwd, meta).await
                 };
                 // Everything the agent sent before answering is history we have.
                 while let Ok(incoming) = process.events.try_recv() {
@@ -301,10 +324,11 @@ impl Actor {
         let (provider_session, catalog) = match reopened {
             Some(reopened) => reopened,
             None => {
-                let opened =
-                    process.client.new_session(&spec.cwd).await.map_err(|e| {
-                        format!("The agent could not open a session: {}", explain(e))
-                    })?;
+                let opened = process
+                    .client
+                    .new_session(&spec.cwd, meta)
+                    .await
+                    .map_err(|e| format!("The agent could not open a session: {}", explain(e)))?;
                 (opened.session_id, opened.config_options)
             }
         };
@@ -315,9 +339,17 @@ impl Actor {
         self.apply_stored_settings().await;
         let (stored, model, mode) = self.settings_row();
         let id = self.session_id.clone();
+        let queued: Vec<String> = self.queue.iter().map(|(turn, _)| turn.clone()).collect();
         self.commit(move |c| {
             let now = Utc::now();
-            if lost {
+            // Only worth saying when there was something to forget: a chat
+            // reopened before its first turn (Cursor keeps no such session) is not.
+            let had_turns = lost
+                && conversation::load(c, &id)?
+                    .turns
+                    .iter()
+                    .any(|t| !queued.contains(&t.id));
+            if had_turns {
                 // Say so in the conversation: the agent will not remember what came before.
                 conversation::insert_activity(
                     c,
@@ -361,7 +393,7 @@ impl Actor {
         process: &mut AgentProcess,
         commands: &mut mpsc::UnboundedReceiver<Command>,
     ) {
-        let stderr = process.stderr_handle();
+        let mut stderr = process.stderr_handle();
         let mut flush = tokio::time::interval(FLUSH_INTERVAL);
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -382,6 +414,33 @@ impl Actor {
                     self.terminate().await;
                     let _ = reply.send(());
                     return;
+                }
+                Next::Command(Some(Command::Restart {
+                    agent,
+                    change,
+                    reply,
+                })) => {
+                    if self.running.is_some() || !self.queue.is_empty() {
+                        let _ = reply.send(Err(ApiError::conflict(
+                            "CHAT_BUSY",
+                            "This change restarts the agent. Wait for the running turn to finish, or stop it, and try again.",
+                        )));
+                        continue;
+                    }
+                    match self.restart(process, agent, change).await {
+                        Ok(()) => {
+                            stderr = process.stderr_handle();
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(message) => {
+                            let _ = reply.send(Err(ApiError::conflict(
+                                "CHAT_RESTART_FAILED",
+                                message.clone(),
+                            )));
+                            self.fail_start(&message).await;
+                            return;
+                        }
+                    }
                 }
                 Next::Command(Some(command)) => self.command(command).await,
                 Next::Command(None) => {
@@ -416,6 +475,39 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// Replaces an idle agent with one launched by `agent`: stores `change`
+    /// (the new agent gets it as it starts), stops the old process, and
+    /// reopens the conversation in the new one.
+    async fn restart(
+        &mut self,
+        process: &mut AgentProcess,
+        agent: AgentLaunch,
+        change: Change,
+    ) -> Result<(), String> {
+        let id = self.session_id.clone();
+        self.commit(move |c| {
+            sessions::update(
+                c,
+                &id,
+                &SessionPatch {
+                    model: change.model,
+                    permission_mode: change.mode,
+                    activity_state: Some(activity::STARTING.into()),
+                    ..Default::default()
+                },
+                Utc::now(),
+            )
+            .map(|_| ())
+        })
+        .await;
+        process.kill().await;
+        self.client = None;
+        self.resume = Some(std::mem::take(&mut self.provider_session)).filter(|s| !s.is_empty());
+        self.session_meta = agent.session_meta;
+        *process = self.start(agent.spec).await?;
+        Ok(())
     }
 
     /// The agent never became ready: fail what was queued and say why.
@@ -520,7 +612,9 @@ impl Actor {
             Command::Interrupt { reply } => {
                 let _ = reply.send(Err(driver_unavailable()));
             }
-            Command::Resolve { reply, .. } | Command::Settings { reply, .. } => {
+            Command::Resolve { reply, .. }
+            | Command::Settings { reply, .. }
+            | Command::Restart { reply, .. } => {
                 let _ = reply.send(Err(driver_unavailable()));
             }
             Command::Terminate { reply } => {
@@ -546,22 +640,34 @@ impl Actor {
 
     // ── Settings ────────────────────────────────────────────────────────────
 
+    /// The chat's permission mode as the agent last reported it (see
+    /// `settings::chat_mode`). `None`: nothing to record.
+    fn chat_mode(&self) -> Option<String> {
+        settings::chat_mode(
+            self.harness,
+            &self.mode,
+            settings::current(&self.catalog, "mode"),
+        )
+    }
+
     /// The catalog, model and mode to store, from what the agent reported.
     /// Without a catalog the stored (wanted) values stay as they are.
     fn settings_row(&self) -> (Option<String>, Option<String>, Option<String>) {
         if self.catalog.is_empty() {
             return (None, None, None);
         }
-        let current = |kind| settings::current(&self.catalog, kind).map(str::to_string);
         (
             Some(settings::to_stored(&self.catalog)),
-            current("model"),
-            current("mode"),
+            settings::current(&self.catalog, "model").map(str::to_string),
+            self.chat_mode(),
         )
     }
 
     async fn save_settings(&mut self) {
         let (stored, model, mode) = self.settings_row();
+        if let Some(mode) = &mode {
+            self.mode = mode.clone();
+        }
         let id = self.session_id.clone();
         self.commit(move |c| {
             sessions::update(
@@ -585,7 +691,7 @@ impl Actor {
     /// dropped: the chat then shows what the agent actually runs.
     async fn apply_stored_settings(&mut self) {
         let id = self.session_id.clone();
-        let wanted = match self
+        let (model, mode) = match self
             .store
             .read(move |c| Ok(sessions::get(c, &id)?.map(|s| (s.model, s.permission_mode))))
             .await
@@ -597,7 +703,11 @@ impl Actor {
                 return;
             }
         };
-        for (kind, value) in [("model", wanted.0), ("mode", wanted.1)] {
+        let agent_mode = settings::agent_mode(self.harness, &mode)
+            .unwrap_or_default()
+            .to_string();
+        self.mode = mode;
+        for (kind, value) in [("model", model), ("mode", agent_mode)] {
             if value.is_empty()
                 || settings::current(&self.catalog, kind) == Some(value.as_str())
                 || !settings::offers(&self.catalog, kind, &value)
@@ -629,6 +739,9 @@ impl Actor {
         Ok(true)
     }
 
+    /// Applies a change that needs no restart (see `Sessions::set_settings`).
+    /// A chat mode is recorded and the agent given the `mode` value it
+    /// selects, if any (Grok has none: its modes are all launch modes).
     async fn change_settings(&mut self, change: Change) -> Result<(), ApiError> {
         let failed = |e: AcpError| {
             ApiError::conflict(
@@ -637,9 +750,14 @@ impl Actor {
             )
         };
         let mut result = Ok(());
-        for (kind, value) in [("model", &change.model), ("mode", &change.mode)] {
+        for (kind, value) in [("model", change.model), ("mode", change.mode)] {
             let Some(value) = value else { continue };
-            if !settings::offers(&self.catalog, kind, value) {
+            let offered = if kind == "model" {
+                settings::offers(&self.catalog, kind, &value)
+            } else {
+                settings::offers_mode(self.harness, &self.catalog, &value)
+            };
+            if !offered {
                 result = Err(ApiError::bad_request(
                     if kind == "model" {
                         "MODEL_NOT_OFFERED"
@@ -650,7 +768,16 @@ impl Actor {
                 ));
                 break;
             }
-            match self.set_option(kind, value).await {
+            let value = if kind == "mode" {
+                self.mode = value.clone();
+                match settings::agent_mode(self.harness, &value) {
+                    Some(agent) => agent.to_string(),
+                    None => continue,
+                }
+            } else {
+                value
+            };
+            match self.set_option(kind, &value).await {
                 Ok(true) => {}
                 Ok(false) => {
                     result = Err(ApiError::bad_request(
@@ -705,6 +832,10 @@ impl Actor {
             }
             Command::Settings { change, reply } => {
                 let _ = reply.send(self.change_settings(change).await);
+            }
+            Command::Restart { reply, .. } => {
+                // Handled in `serve`, which owns the process.
+                let _ = reply.send(Err(driver_unavailable()));
             }
             Command::Terminate { reply } => {
                 // Handled in `serve`, which owns the process.
@@ -1148,27 +1279,29 @@ impl Actor {
     }
 
     /// The option to pick without asking, when the chat's mode is ours to
-    /// enforce: OpenCode's accept-edits (edits) and auto (everything it asks
-    /// about). Like its `--auto`, each request is allowed once and nothing is
-    /// granted up front, so the user's deny rules, which never ask, still hold.
+    /// enforce (`settings::Answers`): OpenCode's accept-edits and auto,
+    /// Cursor's accept-edits and bypass. Like OpenCode's `--auto`, a request
+    /// is allowed once and nothing is granted up front, so the user's deny
+    /// rules, which never ask, still hold; only bypass allows always.
     fn auto_approval(&self, facts: &ao_acp::PermissionRequestFacts) -> Option<String> {
-        if self.harness != Harness::OpenCode {
-            return None;
-        }
+        let mode = self.chat_mode().unwrap_or_else(|| self.mode.clone());
         let edit = matches!(
             facts.tool_call.kind.as_deref(),
             Some("edit" | "delete" | "move")
         );
-        match settings::current(&self.catalog, "mode")? {
-            "ao-auto" => {}
-            "ao-accept-edits" if edit => {}
-            _ => return None,
+        let option = |kind: &str| {
+            facts
+                .options
+                .iter()
+                .find(|o| o.kind == kind)
+                .map(|o| o.option_id.clone())
+        };
+        match settings::answers(self.harness, &mode) {
+            Answers::Ask => None,
+            Answers::Edits if !edit => None,
+            Answers::Edits | Answers::All => option("allow_once"),
+            Answers::AllAlways => option("allow_always").or_else(|| option("allow_once")),
         }
-        facts
-            .options
-            .iter()
-            .find(|o| o.kind == "allow_once")
-            .map(|o| o.option_id.clone())
     }
 
     async fn permission(&mut self, request: ao_acp::PermissionRequest) {
