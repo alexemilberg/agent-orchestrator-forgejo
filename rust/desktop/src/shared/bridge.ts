@@ -1,4 +1,5 @@
 import type { ChatWindowTarget } from "./chat-window";
+import type { OpenInResult, OpenTargets } from "./open-in";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 
 // The contract between the main process and the renderer.
@@ -321,6 +322,10 @@ export interface AorsBridge {
 	openPath(path: string): Promise<{ ok: boolean; message?: string }>;
 	/** Puts text on the system clipboard; false when it could not. */
 	copyText(text: string): Promise<boolean>;
+	/** The editors, file manager and terminals a worktree can open in. */
+	getOpenTargets(): Promise<OpenTargets>;
+	/** Opens a chat's worktree in `targetId`, or in the app used last. */
+	openSessionIn(sessionId: string, targetId?: string): Promise<OpenInResult>;
 	/** `process.platform`, or the browser's platform string in the preview. */
 	platform: string;
 	getWindowState(): Promise<DesktopWindowState>;
@@ -351,6 +356,8 @@ export const IPC = {
 	pickFolder: "aors:dialog:pick-folder",
 	openPath: "aors:shell:open-path",
 	copyText: "aors:clipboard:write-text",
+	openTargets: "aors:open-in:targets",
+	openSessionIn: "aors:open-in:open",
 	windowGetState: "aors:window:get-state",
 	windowState: "aors:window:state",
 	windowControl: "aors:window:control",
