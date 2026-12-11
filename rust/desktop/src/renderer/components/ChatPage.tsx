@@ -1,4 +1,16 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+	createContext,
+	useContext,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	type ClipboardEvent,
+	type DragEvent,
+	type KeyboardEvent,
+	type ReactNode,
+} from "react";
 import {
 	ArrowUp,
 	Ban,
@@ -53,6 +65,8 @@ import { ChatInspector } from "./ChatInspector";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { harnessName } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
+import { ComposerImages, MessageImages, rememberSentImages } from "./ChatImages";
+import { MAX_IMAGES, droppedImages, pastedImages, takeUpTo, toAttachment, type ImageAttachment } from "../lib/attachments";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
@@ -450,7 +464,12 @@ function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
 	switch (item.kind) {
 		case "message":
 			return item.message.role === "user" ? (
-				<div className="max-w-[85%] self-end rounded-lg bg-card px-3 py-2 text-body whitespace-pre-wrap">{item.message.text}</div>
+				<>
+					<MessageImages sessionId={sessionId} message={item.message} />
+					{item.message.text.trim() !== "" || !item.message.content?.length ? (
+						<div className="max-w-[85%] self-end rounded-lg bg-card px-3 py-2 text-body whitespace-pre-wrap">{item.message.text}</div>
+					) : null}
+				</>
 			) : (
 				<ChatMarkdown text={item.message.text} streaming={item.message.streaming} />
 			);
@@ -654,6 +673,11 @@ function Composer({
 	const [stopping, setStopping] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const area = useRef<HTMLTextAreaElement>(null);
+	// Pasted or dropped screenshots go with the next message; `adding` counts
+	// those still being read.
+	const [images, setImages] = useState<ImageAttachment[]>([]);
+	const [adding, setAdding] = useState(0);
+	const [dragging, setDragging] = useState(false);
 
 	// The settings as the daemon reports them; a pick shows at once, until the
 	// next snapshot (or a failure) replaces it.
@@ -682,14 +706,43 @@ function Composer({
 
 	const send = async () => {
 		const message = text.trim();
-		if (!message || sending || disabledReason) return;
+		if ((!message && images.length === 0) || sending || adding > 0 || disabledReason) return;
 		setSending(true);
 		setError(null);
-		const res = await api.sendMessage(sessionId, message, crypto.randomUUID());
+		const clientMessageId = crypto.randomUUID();
+		const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
+		rememberSentImages(clientMessageId, images);
+		const res = await api.sendMessage(sessionId, message, clientMessageId, attachments);
 		setSending(false);
-		if (res.ok) setText("");
-		else setError(res.error.message);
+		if (res.ok) {
+			setText("");
+			setImages([]);
+		} else setError(res.error.message);
 	};
+
+	const addImages = async (files: File[]) => {
+		if (files.length === 0) return;
+		const { take, dropped } = takeUpTo(images.length + adding, files);
+		setError(dropped ? `A message can carry at most ${MAX_IMAGES} images.` : null);
+		setAdding((n) => n + take.length);
+		for (const file of take) {
+			try {
+				const image = await toAttachment(file);
+				setImages((list) => (list.length < MAX_IMAGES ? [...list, image] : list));
+			} catch (err) {
+				setError(err instanceof Error ? err.message : "Could not read the image.");
+			} finally {
+				setAdding((n) => n - 1);
+			}
+		}
+	};
+	const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+		const files = pastedImages(e.clipboardData);
+		if (files.length === 0) return;
+		e.preventDefault();
+		void addImages(files);
+	};
+	const acceptsDrop = (e: DragEvent) => disabledReason === null && Array.from(e.dataTransfer.items).some((i) => i.kind === "file" && i.type.startsWith("image/"));
 
 	const stop = async () => {
 		setStopping(true);
@@ -708,7 +761,26 @@ function Composer({
 	return (
 		<div className="shrink-0 border-t border-border px-6 py-3">
 			<div className="mx-auto flex w-full max-w-[720px] flex-col gap-1.5">
-				<div className="flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+				<div
+					className={cn("flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring", dragging && "ring-2 ring-ring")}
+					onDragOver={(e) => {
+						if (!acceptsDrop(e)) return;
+						e.preventDefault();
+						e.dataTransfer.dropEffect = "copy";
+						setDragging(true);
+					}}
+					onDragLeave={(e) => {
+						if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+					}}
+					onDrop={(e) => {
+						setDragging(false);
+						if (!acceptsDrop(e)) return;
+						e.preventDefault();
+						void addImages(droppedImages(e.dataTransfer));
+						area.current?.focus();
+					}}
+				>
+					<ComposerImages images={images} disabled={sending} onRemove={(id) => setImages((list) => list.filter((i) => i.id !== id))} />
 					<textarea
 						ref={area}
 						rows={1}
@@ -716,6 +788,7 @@ function Composer({
 						disabled={disabledReason !== null}
 						onChange={(e) => setText(e.target.value)}
 						onKeyDown={onKeyDown}
+						onPaste={onPaste}
 						aria-label="Message"
 						placeholder={disabledReason ?? placeholder}
 						className="max-h-[200px] min-h-8 resize-none bg-transparent px-1.5 py-1.5 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
@@ -744,7 +817,7 @@ function Composer({
 								aria-label="Send"
 								title="Send (Enter)"
 								onClick={() => void send()}
-								disabled={!text.trim() || sending || disabledReason !== null}
+								disabled={(!text.trim() && images.length === 0) || sending || adding > 0 || disabledReason !== null}
 							>
 								{sending ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <ArrowUp />}
 							</Button>

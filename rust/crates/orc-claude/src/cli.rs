@@ -303,11 +303,12 @@ impl Claude {
         rx.await.unwrap_or_else(|_| Err(self.gone()))
     }
 
-    /// Sends a prompt: a `user` message with one text block, tagged with `uuid`.
-    pub async fn send_prompt(&self, text: &str, uuid: &str) -> Result<(), String> {
+    /// Sends a prompt: a `user` message with these content blocks (text and
+    /// images, in the Messages API shape), tagged with `uuid`.
+    pub async fn send_prompt(&self, content: Vec<Value>, uuid: &str) -> Result<(), String> {
         self.write(&json!({
             "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+            "message": { "role": "user", "content": content },
             "parent_tool_use_id": null,
             "session_id": "",
             "uuid": uuid,

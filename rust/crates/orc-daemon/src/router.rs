@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{FromRef, State};
+use axum::extract::{DefaultBodyLimit, FromRef, State};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
@@ -145,7 +145,12 @@ pub fn build(
         )
         .route(
             "/sessions/{id}/conversation/messages",
-            post(sessions::send_handler),
+            // A message may carry screenshots, well past axum's 2 MB default.
+            post(sessions::send_handler).layer(DefaultBodyLimit::max(sessions::MAX_SEND_BODY)),
+        )
+        .route(
+            "/sessions/{id}/conversation/messages/{message_id}/images/{index}",
+            get(sessions::message_image_handler),
         )
         .route(
             "/sessions/{id}/conversation/interrupt",

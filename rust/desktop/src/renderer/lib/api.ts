@@ -1,4 +1,15 @@
-import type { AgentAccount, ApiErrorBody, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
+import type {
+	AgentAccount,
+	ApiErrorBody,
+	ConversationSnapshot,
+	FileDiffResponse,
+	ImageContent,
+	ModelsResponse,
+	Project,
+	ProjectSummary,
+	SessionView,
+	TurnSettings,
+} from "../../shared/bridge";
 import { getBridge } from "../bridge";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -45,8 +56,11 @@ export const api = {
 	/** One file's edits; `turnId` limits them to that turn. */
 	getFileDiff: (id: string, path: string, turnId?: string) =>
 		call<FileDiffResponse>("GET", `${sessionPath(id)}/conversation/file-diff?path=${encodeURIComponent(path)}${turnId ? `&turnId=${encodeURIComponent(turnId)}` : ""}`),
-	sendMessage: (id: string, text: string, clientMessageId: string) =>
-		call<{ duplicate: boolean; turnId: string; state: string }>("POST", `${sessionPath(id)}/conversation/messages`, { text, clientMessageId }),
+	sendMessage: (id: string, text: string, clientMessageId: string, attachments: ImageContent[] = []) =>
+		call<{ duplicate: boolean; turnId: string; state: string }>("POST", `${sessionPath(id)}/conversation/messages`, { text, clientMessageId, attachments }),
+	/** One image a message carries (`index` from 0). */
+	getMessageImage: (id: string, messageId: string, index: number) =>
+		call<ImageContent>("GET", `${sessionPath(id)}/conversation/messages/${encodeURIComponent(messageId)}/images/${index}`),
 	interrupt: (id: string) => call<unknown>("POST", `${sessionPath(id)}/conversation/interrupt`),
 	resolveApproval: (id: string, requestId: string, decisionId: string) =>
 		call<unknown>("POST", `${sessionPath(id)}/conversation/approvals/${encodeURIComponent(requestId)}/resolve`, { decisionId }),
