@@ -22,6 +22,7 @@ import { appendFileSync, mkdirSync, rmSync, statSync, writeFileSync } from "node
 import path from "node:path";
 import { AppImageUpdater, NsisUpdater, type AppUpdater as ElectronUpdater } from "electron-updater";
 import { ElectronAppAdapter } from "electron-updater/out/ElectronAppAdapter";
+import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor";
 import type { UpdatePhase, UpdateState } from "../shared/bridge";
 import { feedFile, feedUrl, isReleaseRepo, newestRelease, releasesUrl, type GithubRelease } from "./update-feed";
 
@@ -89,6 +90,13 @@ export class AppUpdater {
 			`provider: generic\nurl: https://github.com/${opts.repo}/releases\nupdaterCacheDirName: ${CACHE_DIR_NAME}\n`,
 		);
 		const updater = process.platform === "linux" ? new AppImageUpdater(undefined, adapter) : new NsisUpdater(undefined, adapter);
+		// Given its own app adapter, electron-updater assumes a test and leaves
+		// its HTTP client null, so every feed request would throw "Cannot read
+		// properties of null (reading 'request')". Give it the client it would
+		// have made itself. The field is internal (not in the typings).
+		(updater as unknown as { httpExecutor: ElectronHttpExecutor }).httpExecutor = new ElectronHttpExecutor((authInfo, callback) =>
+			updater.emit("login", authInfo, callback),
+		);
 		updater.logger = {
 			info: (message?: unknown) => this.log("info", message),
 			warn: (message?: unknown) => this.log("warn", message),
