@@ -5,9 +5,10 @@
  * Extracted from the existing dark-first Cursor-like UI in
  * src/renderer/styles.css — not a restyle.
  *
- * Theme switching:
+ * Theme switching (renderer/lib/theme.ts, picked in the sidebar's Appearance menu):
  *   - Default (:root)              → dark
- *   - :root[data-theme="light"]    → light (renderer Zustand toggle)
+ *   - :root[data-theme="light"]    → light
+ *   - :root[data-style-theme="x"]  → a named theme (see the end of this file)
  *   - :root.dark / .dark           → alias for landing/docs (Fumadocs)
  *
  * Imported by src/renderer/styles.css. See DESIGN_TOKENS.md.
@@ -728,7 +729,7 @@
 		"FiraCode Nerd Font Mono", "FiraCode Nerd Font", "MesloLGS NF", Menlo, monospace;
 }
 
-/* Light theme — set via data-theme (apply-initial-theme + Zustand toggle). */
+/* Light theme — set via data-theme (renderer/lib/theme.ts). */
 
 :root[data-theme="light"] {
 	color-scheme: light;

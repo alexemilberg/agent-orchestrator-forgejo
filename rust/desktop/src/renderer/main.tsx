@@ -1,3 +1,4 @@
+import "./apply-initial-theme";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { windowRoute } from "../shared/chat-window";
