@@ -30,7 +30,7 @@ use std::time::Duration;
 use chrono::Utc;
 use orc_acp::{
     AcpError, AgentProcess, Client, ConfigOption, Incoming, LaunchSpec, PermissionOutcome,
-    PermissionResponder, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    PermissionResponder, Prompt, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
 };
 use orc_store::conversation::{self, ActivityPatch, NewActivity, NewMessage};
 use orc_store::sessions::{self, SessionPatch, activity};
@@ -51,7 +51,7 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 pub enum Command {
     Enqueue {
         turn_id: String,
-        prompt: String,
+        prompt: Prompt,
     },
     Interrupt {
         reply: oneshot::Sender<Result<(), ApiError>>,
@@ -127,7 +127,7 @@ pub fn spawn(
     store: Store,
     agent: AgentLaunch,
     resume: Option<String>,
-    first_turn: Option<(String, String)>,
+    first_turn: Option<(String, Prompt)>,
     commands: mpsc::UnboundedReceiver<Command>,
     on_exit: Box<dyn FnOnce() + Send>,
 ) {
@@ -178,7 +178,7 @@ struct Actor {
     /// The chat's permission mode, for agents whose modes are the daemon's
     /// (see `settings`); others keep theirs in the catalog.
     mode: String,
-    queue: VecDeque<(String, String)>,
+    queue: VecDeque<(String, Prompt)>,
     /// The earlier conversation to reopen when the agent starts.
     resume: Option<String>,
     client: Option<Client>,

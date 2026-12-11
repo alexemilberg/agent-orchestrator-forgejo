@@ -261,6 +261,46 @@ pub fn parse_config_options(container: &Value) -> Vec<ConfigOption> {
         .collect()
 }
 
+/// What the user sends for one turn: text and any images.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<PromptImage>,
+}
+
+/// An image in a prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptImage {
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub mime_type: String,
+    /// The image, base64-encoded.
+    pub data: String,
+}
+
+impl Prompt {
+    /// A prompt of text alone.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// The prompt's ACP content blocks: the images, then the text (left out
+    /// when empty and there are images).
+    pub fn to_wire(&self) -> Value {
+        let mut blocks: Vec<Value> = self
+            .images
+            .iter()
+            .map(|i| json!({ "type": "image", "mimeType": i.mime_type, "data": i.data }))
+            .collect();
+        if !self.text.is_empty() || blocks.is_empty() {
+            blocks.push(json!({ "type": "text", "text": self.text }));
+        }
+        Value::Array(blocks)
+    }
+}
+
 /// What `session/new` answered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewSession {

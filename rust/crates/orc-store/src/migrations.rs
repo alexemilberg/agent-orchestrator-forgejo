@@ -151,6 +151,19 @@ const MIGRATIONS: &[&str] = &[
             '"ao-bypass"', '"orc-bypass"')
     WHERE harness = 'opencode';
     "#,
+    // 8: the images a user's message carries (pasted screenshots), in order.
+    // `data` is the image, base64-encoded, as the agent is sent it.
+    r#"
+    CREATE TABLE conversation_attachments (
+        message_id  TEXT NOT NULL REFERENCES conversation_messages (id),
+        position    INTEGER NOT NULL,
+        session_id  TEXT NOT NULL REFERENCES sessions (id),
+        mime_type   TEXT NOT NULL,
+        data        TEXT NOT NULL,
+        PRIMARY KEY (message_id, position)
+    );
+    CREATE INDEX conversation_attachments_by_session ON conversation_attachments (session_id);
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -196,6 +209,11 @@ mod tests {
             "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
                  model, permission_mode, config_options, context_used, context_window
              FROM sessions",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "SELECT message_id, position, session_id, mime_type, data FROM conversation_attachments",
             [],
         )
         .unwrap();

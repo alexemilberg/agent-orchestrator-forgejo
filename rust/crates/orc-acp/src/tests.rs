@@ -115,7 +115,7 @@ async fn handshake_session_and_a_streamed_turn() {
 
     let turn = tokio::spawn({
         let client = client.clone();
-        async move { client.prompt("s1", "hello").await }
+        async move { client.prompt("s1", &Prompt::text("hello")).await }
     });
     let req = agent.recv().await;
     assert_eq!(req["method"], "session/prompt");
@@ -276,7 +276,7 @@ async fn rpc_errors_cancel_and_close() {
 
     let failing = tokio::spawn({
         let client = client.clone();
-        async move { client.prompt("s1", "x").await }
+        async move { client.prompt("s1", &Prompt::text("x")).await }
     });
     let req = agent.recv().await;
     agent
@@ -302,13 +302,13 @@ async fn rpc_errors_cancel_and_close() {
     // Closing fails what is still waiting and ends the event stream.
     let waiting = tokio::spawn({
         let client = client.clone();
-        async move { client.prompt("s1", "y").await }
+        async move { client.prompt("s1", &Prompt::text("y")).await }
     });
     let _ = agent.recv().await;
     drop(agent);
     assert!(matches!(waiting.await.unwrap(), Err(AcpError::Closed(_))));
     assert!(matches!(next(&mut events).await, Incoming::Closed { .. }));
-    assert!(client.prompt("s1", "z").await.is_err());
+    assert!(client.prompt("s1", &Prompt::text("z")).await.is_err());
 }
 
 #[test]
@@ -545,5 +545,33 @@ async fn config_options_settings_and_usage() {
             used: 52000,
             size: 200000
         }
+    );
+}
+
+#[test]
+fn a_prompt_puts_its_images_before_its_text() {
+    let image = PromptImage {
+        mime_type: "image/png".into(),
+        data: "iVBORw0=".into(),
+    };
+    let with = |text: &str| Prompt {
+        text: text.into(),
+        images: vec![image.clone()],
+    };
+    assert_eq!(
+        with("look").to_wire(),
+        json!([
+            { "type": "image", "mimeType": "image/png", "data": "iVBORw0=" },
+            { "type": "text", "text": "look" },
+        ])
+    );
+    assert_eq!(
+        with("").to_wire(),
+        json!([{ "type": "image", "mimeType": "image/png", "data": "iVBORw0=" }]),
+        "no empty text block beside an image"
+    );
+    assert_eq!(
+        Prompt::text("").to_wire(),
+        json!([{ "type": "text", "text": "" }])
     );
 }

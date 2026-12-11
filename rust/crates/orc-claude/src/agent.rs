@@ -942,7 +942,7 @@ impl Session {
         }))
     }
 
-    async fn prompt(self: &Arc<Self>, text: String) -> Answer {
+    async fn prompt(self: &Arc<Self>, content: Vec<Value>) -> Answer {
         let _one_at_a_time = self.prompting.lock().await;
         let claude = self.ensure_running().await?;
         let seq = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
@@ -960,7 +960,7 @@ impl Session {
                 running: false,
             });
         }
-        if let Err(err) = claude.send_prompt(&text, &uuid).await {
+        if let Err(err) = claude.send_prompt(content, &uuid).await {
             let mut state = self.state();
             if state.turn.as_ref().is_some_and(|t| t.seq == seq) {
                 state.turn = None;
@@ -1188,6 +1188,30 @@ fn prompt_text(blocks: &Value) -> String {
         .join("\n")
 }
 
+/// A prompt as Claude Code's user message content: its images (ACP `image`
+/// blocks with inline data), then its text as one block, when it has any.
+fn prompt_content(blocks: &Value) -> Vec<Value> {
+    let mut content: Vec<Value> = blocks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "image")
+        .filter_map(|b| {
+            let data = b["data"].as_str().filter(|d| !d.is_empty())?;
+            let media_type = b["mimeType"].as_str().unwrap_or("image/png");
+            Some(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": media_type, "data": data },
+            }))
+        })
+        .collect();
+    let text = prompt_text(blocks);
+    if !text.is_empty() || content.is_empty() {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    content
+}
+
 // ── The agent ───────────────────────────────────────────────────────────────
 
 struct Agent {
@@ -1259,7 +1283,7 @@ impl Agent {
                 "protocolVersion": PROTOCOL_VERSION,
                 "agentCapabilities": {
                     "loadSession": true,
-                    "promptCapabilities": { "image": false, "embeddedContext": true },
+                    "promptCapabilities": { "image": true, "embeddedContext": true },
                     "mcpCapabilities": { "http": false, "sse": false },
                     "sessionCapabilities": { "resume": {} },
                 },
@@ -1306,7 +1330,7 @@ impl Agent {
             }
             "session/prompt" => {
                 let session = self.session(&params)?;
-                session.prompt(prompt_text(&params["prompt"])).await
+                session.prompt(prompt_content(&params["prompt"])).await
             }
             "_ao/session/background_tasks" => {
                 let session = self.live_session(&params)?;
@@ -1541,5 +1565,31 @@ mod tests {
             { "type": "image", "data": "..." },
         ]);
         assert_eq!(prompt_text(&blocks), "Look at\n[@file:///a.rs]");
+    }
+
+    #[test]
+    fn prompts_carry_their_images_first() {
+        let blocks = json!([
+            { "type": "text", "text": "What is this?" },
+            { "type": "image", "mimeType": "image/jpeg", "data": "/9j/" },
+            { "type": "image", "uri": "file:///no-data.png" },
+        ]);
+        assert_eq!(
+            prompt_content(&blocks),
+            vec![
+                json!({ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": "/9j/" } }),
+                json!({ "type": "text", "text": "What is this?" }),
+            ]
+        );
+        let alone = json!([{ "type": "image", "mimeType": "image/png", "data": "iVBORw0=" }]);
+        assert_eq!(
+            prompt_content(&alone).len(),
+            1,
+            "no empty text beside an image"
+        );
+        assert_eq!(
+            prompt_content(&json!([])),
+            vec![json!({ "type": "text", "text": "" })]
+        );
     }
 }

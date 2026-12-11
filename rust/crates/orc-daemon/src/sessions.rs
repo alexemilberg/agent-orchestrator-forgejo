@@ -5,7 +5,8 @@
 //! - `GET /api/v1/sessions/{id}/conversation`
 //! - `GET /api/v1/sessions/{id}/conversation/file-diff?path=&turnId=` (see
 //!   [`crate::file_diff`])
-//! - `POST /api/v1/sessions/{id}/conversation/messages`
+//! - `POST /api/v1/sessions/{id}/conversation/messages` (text and images)
+//! - `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}`
 //! - `POST /api/v1/sessions/{id}/conversation/interrupt`
 //! - `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve`
 //! - `GET /api/v1/sessions/{id}/conversation/models`,
@@ -29,6 +30,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use chrono::Utc;
+use orc_acp::{Prompt, PromptImage};
 use orc_store::conversation::{self, NewMessage};
 use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
 use orc_store::{NewEvent, Store};
@@ -102,6 +104,78 @@ pub struct SendInput {
     pub text: String,
     #[serde(default)]
     pub client_message_id: Option<String>,
+    /// Images sent with the text (`ConversationImageContentRequest`).
+    #[serde(default)]
+    pub attachments: Vec<ImageInput>,
+}
+
+/// One image: its MIME type and base64 data.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageInput {
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub data: String,
+}
+
+/// The images a message may carry: how many, and how big each may be as
+/// base64 (the size Claude's API counts against its 5 MiB limit).
+pub const MAX_ATTACHMENTS: usize = 10;
+pub const MAX_ATTACHMENT_BASE64: usize = 5 * 1024 * 1024;
+/// The image types agents take.
+const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// The largest send request: every image at its limit, plus the text.
+pub const MAX_SEND_BODY: usize = MAX_ATTACHMENTS * MAX_ATTACHMENT_BASE64 + 1024 * 1024;
+
+/// Refuses images an agent would not take (the Go daemon's error codes).
+fn check_attachments(images: &[ImageInput]) -> Result<(), ApiError> {
+    if images.len() > MAX_ATTACHMENTS {
+        return Err(ApiError::bad_request(
+            "TOO_MANY_ATTACHMENTS",
+            format!("A message can carry at most {MAX_ATTACHMENTS} images."),
+        ));
+    }
+    for image in images {
+        if !IMAGE_TYPES.contains(&image.mime_type.as_str()) {
+            return Err(ApiError::bad_request(
+                "UNSUPPORTED_ATTACHMENT_TYPE",
+                "Images must be PNG, JPEG, GIF or WebP.",
+            ));
+        }
+        if image.data.is_empty() {
+            return Err(ApiError::bad_request(
+                "INVALID_ATTACHMENT_DATA",
+                "An image is empty.",
+            ));
+        }
+        if !is_base64(&image.data) {
+            return Err(ApiError::bad_request(
+                "INVALID_ATTACHMENT_DATA",
+                "An image's data is not valid base64.",
+            ));
+        }
+        if image.data.len() > MAX_ATTACHMENT_BASE64 {
+            return Err(ApiError::bad_request(
+                "ATTACHMENT_TOO_LARGE",
+                "An image is larger than 5 MiB.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Standard base64 with padding, as agents expect it.
+fn is_base64(data: &str) -> bool {
+    let bytes = data.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return false;
+    }
+    let body = data.trim_end_matches('=');
+    bytes.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -202,7 +276,7 @@ impl Sessions {
         live: &mut HashMap<String, (u64, mpsc::UnboundedSender<Command>)>,
         session: &SessionRecord,
         resume: Option<String>,
-        first_turn: Option<(String, String)>,
+        first_turn: Option<(String, Prompt)>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
@@ -427,7 +501,7 @@ impl Sessions {
                     Utc::now(),
                 )?;
                 if let Some((turn, prompt)) = &turn_for_write {
-                    add_user_turn(c, &id_for_write, turn, prompt, "")?;
+                    add_user_turn(c, &id_for_write, turn, prompt, "", &[])?;
                 }
                 let session = sessions::get(c, &id_for_write)?.expect("just inserted");
                 Ok((session, updated_event(c, &id_for_write)?))
@@ -437,7 +511,12 @@ impl Sessions {
 
         {
             let mut live = self.live.lock().expect("live lock");
-            self.start_agent(&mut live, &session, None, first_turn);
+            self.start_agent(
+                &mut live,
+                &session,
+                None,
+                first_turn.map(|(t, p)| (t, Prompt::text(p))),
+            );
         }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
@@ -551,13 +630,34 @@ impl Sessions {
         Ok(out)
     }
 
+    /// `GET .../conversation/messages/{messageId}/images/{index}` (Rust-only):
+    /// one image a message carries, as `{mimeType, data}` (base64).
+    pub async fn message_image(
+        &self,
+        id: &str,
+        message: &str,
+        index: i64,
+    ) -> Result<Value, ApiError> {
+        let (id, message) = (id.to_string(), message.to_string());
+        let image = self
+            .store
+            .read(move |c| conversation::get_attachment(c, &id, &message, index))
+            .await
+            .map_err(internal)?;
+        let (mime_type, data) = image.ok_or_else(|| {
+            ApiError::not_found("ATTACHMENT_NOT_FOUND", "This message has no such image.")
+        })?;
+        Ok(json!({ "mimeType": mime_type, "data": data }))
+    }
+
     pub async fn send(&self, id: &str, input: SendInput) -> Result<Value, ApiError> {
-        if input.text.trim().is_empty() {
+        if input.text.trim().is_empty() && input.attachments.is_empty() {
             return Err(ApiError::bad_request(
                 "CHAT_MESSAGE_EMPTY",
                 "The message is empty.",
             ));
         }
+        check_attachments(&input.attachments)?;
         let session = self.load(id).await?;
         if session.is_terminated {
             return Err(terminated());
@@ -599,15 +699,22 @@ impl Sessions {
             self.prepare_workspace(&session).await?;
         }
         let turn_id = new_id("turn");
-        let (sid, turn, text, cid) = (
-            id.to_string(),
-            turn_id.clone(),
-            input.text.clone(),
-            client_id,
-        );
-        self.store
+        let prompt = Prompt {
+            text: input.text,
+            images: input
+                .attachments
+                .into_iter()
+                .map(|i| PromptImage {
+                    mime_type: i.mime_type,
+                    data: i.data,
+                })
+                .collect(),
+        };
+        let (sid, turn, cid) = (id.to_string(), turn_id.clone(), client_id);
+        let (prompt, _) = self
+            .store
             .write(move |c| {
-                add_user_turn(c, &sid, &turn, &text, &cid)?;
+                add_user_turn(c, &sid, &turn, &prompt.text, &cid, &prompt.images)?;
                 if restart {
                     sessions::update(
                         c,
@@ -619,7 +726,7 @@ impl Sessions {
                         Utc::now(),
                     )?;
                 }
-                Ok(((), updated_event(c, &sid)?))
+                Ok((prompt, updated_event(c, &sid)?))
             })
             .await
             .map_err(internal)?;
@@ -627,22 +734,22 @@ impl Sessions {
         // Hand the turn to the running agent, or start one with it. Checked
         // again under the lock: another message may have started it meanwhile.
         let mut live = self.live.lock().expect("live lock");
-        let running = live.get(id).map(|(_, sender)| sender.clone());
-        let delivered = running.is_some_and(|sender| {
-            sender
-                .send(Command::Enqueue {
-                    turn_id: turn_id.clone(),
-                    prompt: input.text.clone(),
-                })
-                .is_ok()
-        });
-        if !delivered {
+        let command = Command::Enqueue {
+            turn_id: turn_id.clone(),
+            prompt,
+        };
+        // A send to an agent that is gone hands the command back.
+        let undelivered = match live.get(id) {
+            Some((_, sender)) => sender.send(command).err().map(|e| e.0),
+            None => Some(command),
+        };
+        if let Some(Command::Enqueue { turn_id, prompt }) = undelivered {
             live.remove(id);
             self.start_agent(
                 &mut live,
                 &session,
                 Some(session.provider_session_id.clone()),
-                Some((turn_id.clone(), input.text)),
+                Some((turn_id, prompt)),
             );
         }
         Ok(json!({ "duplicate": false, "turnId": turn_id, "state": "queued" }))
@@ -962,20 +1069,26 @@ fn workspace_view(s: &SessionRecord) -> Option<Value> {
     Some(view)
 }
 
-/// A queued turn and the user's message that asked for it.
+/// A queued turn and the user's message that asked for it, with its images.
 fn add_user_turn(
     c: &rusqlite::Connection,
     session: &str,
     turn: &str,
     text: &str,
     client_message_id: &str,
+    images: &[PromptImage],
 ) -> anyhow::Result<()> {
     let now = Utc::now();
+    let message = new_id("msg");
     conversation::insert_turn(c, session, turn, text, now)?;
+    let images: Vec<(&str, &str)> = images
+        .iter()
+        .map(|i| (i.mime_type.as_str(), i.data.as_str()))
+        .collect();
     conversation::insert_message(
         c,
         NewMessage {
-            id: &new_id("msg"),
+            id: &message,
             session_id: session,
             turn_id: Some(turn),
             role: "user",
@@ -986,6 +1099,7 @@ fn add_user_turn(
         },
         now,
     )?;
+    conversation::insert_attachments(c, session, &message, &images)?;
     Ok(())
 }
 
@@ -1134,6 +1248,14 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
             });
             if let Some(t) = &m.turn_id { v["turnId"] = json!(t); }
             if let Some(c) = some(&m.client_message_id) { v["clientMessageId"] = json!(c); }
+            // Its images, in order; one's data is at `.../messages/{id}/images/{index}`.
+            let images: Vec<Value> = conv
+                .attachments
+                .iter()
+                .filter(|a| a.message_id == m.id)
+                .map(|a| json!({ "type": "image", "mimeType": a.mime_type }))
+                .collect();
+            if !images.is_empty() { v["content"] = json!(images); }
             v
         })
         .collect();
@@ -1275,6 +1397,13 @@ pub async fn send_handler(
         StatusCode::ACCEPTED,
         Json(s.send(&id, parse(&body)?).await?),
     ))
+}
+
+pub async fn message_image_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath((id, message, index)): UrlPath<(String, String, i64)>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.message_image(&id, &message, index).await?))
 }
 
 pub async fn interrupt_handler(

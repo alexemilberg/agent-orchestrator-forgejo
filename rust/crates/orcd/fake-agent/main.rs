@@ -634,10 +634,19 @@ async fn serve() {
                     .as_str()
                     .unwrap_or("")
                     .to_string();
-                let prompt = message["params"]["prompt"][0]["text"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string();
+                // The text, then one `[image/png]` per image, so a test sees them arrive.
+                let blocks = message["params"]["prompt"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let mut prompt = blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for image in blocks.iter().filter(|b| b["type"] == "image") {
+                    prompt.push_str(&format!(" [{}]", image["mimeType"].as_str().unwrap_or("?")));
+                }
                 let agent = agent.clone();
                 tokio::spawn(async move { agent.turn(id, session, prompt).await });
             }
