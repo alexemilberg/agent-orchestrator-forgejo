@@ -14,7 +14,7 @@ describe("theme settings", () => {
 	});
 
 	it("ignores values it does not know", () => {
-		expect(readThemeSettings(store({ [THEME_MODE_KEY]: "sepia", [THEME_STYLE_KEY]: "dracula" }))).toEqual({ mode: "system", style: "orchestrate" });
+		expect(readThemeSettings(store({ [THEME_MODE_KEY]: "sepia", [THEME_STYLE_KEY]: "not-a-theme" }))).toEqual({ mode: "system", style: "orchestrate" });
 	});
 
 	it("resolves the system mode", () => {
