@@ -279,6 +279,26 @@ export const THEMES = [
 		},
 	},
 	{
+		id: "cursor",
+		label: "Cursor",
+		// Cursor Dark / Cursor Light, from the editor's bundled theme-cursor
+		// extension. Cursor draws hover and secondary text as foreground alpha;
+		// element and muted are those alphas (8% and 60%) flattened onto the
+		// canvas. Light muted is darkened a step (#777 -> #767676) to clear AA.
+		dark: {
+			bg: "#191919", sidebar: "#141414", panel: "#1f1f1f", element: "#2a2a2a",
+			text: "#f5f5f5", muted: "#9d9d9d", accent: "#8fbfff", primary: "#1372da",
+			red: "#ff7f7a", orange: "#ff8750", yellow: "#f9b25a", green: "#73d697",
+			blue: "#8fbfff", purple: "#ad90ff", cyan: "#80d1c1",
+		},
+		light: {
+			bg: "#ffffff", sidebar: "#fcfcfc", panel: "#fcfcfc", element: "#ededed",
+			text: "#1c1c1c", muted: "#767676", accent: "#085ab2", primary: "#1680f3",
+			red: "#ad1f2a", orange: "#c14c00", yellow: "#905300", green: "#00723e",
+			blue: "#085ab2", purple: "#7547d0", cyan: "#007062",
+		},
+	},
+	{
 		id: "monokai",
 		label: "Monokai",
 		// Monokai Pro / Monokai Pro Light.
