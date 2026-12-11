@@ -424,7 +424,24 @@ workspace version in `Cargo.toml` (and its crates in `Cargo.lock`) and
 Releases are GitHub Releases tagged `orc-v<version>`, never `v<version>`, and
 are never marked "Latest", so they stay out of the fork's in-app updater.
 
-To release, bump the version in a PR and merge it:
+Releases come from the commit messages, which follow
+[Conventional Commits](https://www.conventionalcommits.org/).
+`.github/workflows/release-please.yml` runs
+[release-please](https://github.com/googleapis/release-please) on every push to
+main (configured in `release-please-config.json`; the last released version is
+in `.release-please-manifest.json`). It keeps one pull request,
+`chore(rust): release orc <version>`, open with the next version and its
+`CHANGELOG.md` entry, from the commits under `rust/` since the last release:
+
+- `fix:` (and `perf:`) bumps the patch version: 0.4.1 → 0.4.2.
+- `feat:` bumps the minor version: 0.4.1 → 0.5.0. Before 1.0 a breaking change
+  (`feat!:`, or a `BREAKING CHANGE:` footer) does too.
+- `refactor:`, `docs:`, `test:`, `ci:`, `chore:` and the like release nothing
+  on their own and stay out of the changelog.
+
+Merging that pull request is the release. To pick a version yourself, add a
+`Release-As: 1.0.0` footer to a commit, or bump it by hand in a PR and merge
+it:
 
 ```bash
 node rust/tools/release/version.mjs              # print the version
@@ -435,7 +452,15 @@ node rust/tools/release/version.mjs check        # what CI runs
 Once the `Rust port` workflow passes on main, `.github/workflows/rust-release.yml`
 builds the version if `orc-v<version>` does not exist yet and publishes it; a
 push that changes no version releases nothing. It can also be run by hand from
-the Actions tab for any ref whose version has no release.
+the Actions tab for any ref whose version has no release. The release notes are
+the version's `CHANGELOG.md` section (or GitHub's generated notes when it has
+none), and the workflow then labels the release pull request
+`autorelease: tagged`, without which release-please opens no next one.
+
+GitHub's own token may not open pull requests in this repository, and pull
+requests it opens run no workflows, so release-please uses a
+`RELEASE_PLEASE_TOKEN` secret when there is one: a fine-grained token for this
+repository with read and write access to contents and pull requests.
 
 **Windows x64:** an unsigned NSIS installer,
 `orc-<version>-windows-x64-setup.exe` (`desktop/makers/maker-nsis.ts`, a slim
