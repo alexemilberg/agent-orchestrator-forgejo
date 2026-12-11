@@ -13,6 +13,7 @@ import { UpdateControl } from "./UpdateControl";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage } from "../hooks";
+import { sidebarChats } from "../lib/ended-chats";
 
 export function Sidebar({
 	daemon,
@@ -34,7 +35,7 @@ export function Sidebar({
 	selectedId: string | null;
 	/** The project of the page on screen (its own page or one of its chats); it opens when it changes. */
 	activeProjectId: string | null;
-	/** Every project's chats, newest first. */
+	/** Every project's chats, newest first. Ended ones are hidden but for the one on screen. */
 	sessions: SessionView[];
 	selectedSessionId: string | null;
 	adding: boolean;
@@ -64,6 +65,11 @@ export function Sidebar({
 		for (const s of sessions) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
 		return byProject;
 	}, [sessions]);
+	const shownByProject = useMemo(() => {
+		const shown = new Map<string, SessionView[]>();
+		for (const [id, chats] of sessionsByProject) shown.set(id, sidebarChats(chats, selectedSessionId));
+		return shown;
+	}, [sessionsByProject, selectedSessionId]);
 	return (
 		<aside style={{ width }} className="relative flex max-w-[45%] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
 			<SidebarResizeHandle width={width} onResize={(next) => setWidth(next, false)} onResizeEnd={saveWidth} />
@@ -96,7 +102,8 @@ export function Sidebar({
 							{projects.map((project) => {
 								const selected = project.id === selectedId;
 								const open = expanded.has(project.id);
-								const chats = sessionsByProject.get(project.id) ?? [];
+								const chats = shownByProject.get(project.id) ?? [];
+								const hasEnded = (sessionsByProject.get(project.id)?.length ?? 0) > chats.length;
 								const Icon = project.folderMissing ? FolderX : Folder;
 								return (
 									<li key={project.id}>
@@ -190,7 +197,7 @@ export function Sidebar({
 													})}
 												</ul>
 											) : (
-												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">No chats yet</p>
+												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">{hasEnded ? "No open chats" : "No chats yet"}</p>
 											)
 										) : null}
 									</li>
