@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { api } from "../lib/api";
+import { splitEnded } from "../lib/ended-chats";
 import { useDaemonEvents, useModels } from "../hooks";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
@@ -163,6 +165,7 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 		setSettings({});
 	};
 	const agentName = harnessName(harness);
+	const { open, ended } = useMemo(() => splitEnded(sessions), [sessions]);
 
 	const start = async () => {
 		const text = prompt.trim();
@@ -224,27 +227,59 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 					{error}
 				</p>
 			) : null}
-			{sessions.length === 0 ? (
-				<p className="m-0 text-label text-muted-foreground">No chats yet.</p>
+			{open.length > 0 ? (
+				<ChatList sessions={open} onOpen={onOpen} />
 			) : (
-				<ul className="m-0 flex list-none flex-col p-0">
-					{sessions.map((s) => (
-						<ChatContextMenu key={s.id} session={s}>
-							<li>
-								<button
-									type="button"
-									onClick={() => onOpen(s.id)}
-									className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-control outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
-								>
-									<SessionGlyph session={s} />
-									<span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
-									<span className="shrink-0 text-caption text-muted-foreground">{s.displayStatus}</span>
-								</button>
-							</li>
-						</ChatContextMenu>
-					))}
-				</ul>
+				<p className="m-0 text-label text-muted-foreground">{ended.length > 0 ? "No open chats." : "No chats yet."}</p>
 			)}
+			{ended.length > 0 ? <EndedChats sessions={ended} onOpen={onOpen} /> : null}
 		</section>
+	);
+}
+
+function ChatList({ sessions, onOpen, id }: { sessions: SessionView[]; onOpen: (id: string) => void; id?: string }) {
+	return (
+		<ul id={id} className="m-0 flex list-none flex-col p-0">
+			{sessions.map((s) => (
+				<ChatContextMenu key={s.id} session={s}>
+					<li>
+						<button
+							type="button"
+							onClick={() => onOpen(s.id)}
+							className="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-control outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							<SessionGlyph session={s} />
+							<span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
+							<span className="shrink-0 text-caption text-muted-foreground">{s.displayStatus}</span>
+						</button>
+					</li>
+				</ChatContextMenu>
+			))}
+		</ul>
+	);
+}
+
+/** Ended chats, which the sidebar hides; folded away until asked for. */
+function EndedChats({ sessions, onOpen }: { sessions: SessionView[]; onOpen: (id: string) => void }) {
+	const [shown, setShown] = useState(false);
+	const listId = useId();
+	return (
+		<div className="flex flex-col gap-1">
+			<button
+				type="button"
+				aria-expanded={shown}
+				aria-controls={listId}
+				onClick={() => setShown((s) => !s)}
+				className="flex h-7 w-fit items-center gap-1.5 rounded-md px-2 text-label text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+			>
+				<ChevronRight
+					aria-hidden
+					size={14}
+					className={cn("transition-[rotate] duration-150 ease-out motion-reduce:transition-none", shown && "rotate-90")}
+				/>
+				Ended ({sessions.length})
+			</button>
+			{shown ? <ChatList id={listId} sessions={sessions} onOpen={onOpen} /> : null}
+		</div>
 	);
 }
