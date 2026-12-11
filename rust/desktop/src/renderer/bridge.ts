@@ -98,6 +98,7 @@ function previewBridge(): OrcBridge {
 			setUpdate({ phase: "ready", version: "0.3.0" });
 		},
 		installUpdate: async () => false,
+		setWindowTheme: async () => {},
 		getDaemonState: async () => state,
 		onDaemonState: () => () => {},
 		restartDaemon: async () => {},

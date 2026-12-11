@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type OrcBridge, type ChangeEvent, type DaemonRequest, type DaemonState, type UpdateState } from "./shared/bridge";
 import type { ChatWindowTarget } from "./shared/chat-window";
 import type { OpenInResult, OpenTargets } from "./shared/open-in";
+import type { WindowTheme } from "./shared/window-theme";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
 
 const bridge: OrcBridge = {
@@ -50,6 +51,7 @@ const bridge: OrcBridge = {
 	},
 	checkForUpdates: () => ipcRenderer.invoke(IPC.updateCheck) as Promise<void>,
 	installUpdate: () => ipcRenderer.invoke(IPC.updateInstall) as Promise<boolean>,
+	setWindowTheme: (theme: WindowTheme) => ipcRenderer.invoke(IPC.themeSet, theme) as Promise<void>,
 };
 
 contextBridge.exposeInMainWorld("orc", bridge);

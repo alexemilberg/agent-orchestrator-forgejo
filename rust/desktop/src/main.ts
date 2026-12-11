@@ -1,6 +1,6 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +11,7 @@ import { launchCommand } from "./main/launch-command";
 import { readNativeAppIcon } from "./main/native-app-icon";
 import { createOpenIn } from "./main/open-in";
 import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatWindowTarget } from "./shared/chat-window";
+import { DEFAULT_WINDOW_THEME, validateWindowTheme, type WindowTheme } from "./shared/window-theme";
 import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
@@ -204,6 +205,40 @@ const openIn = createOpenIn({
 });
 
 /** Under userData, which is pinned under ~/.orc. */
+function themeFile(): string {
+	return path.join(app.getPath("userData"), "theme.json");
+}
+
+/**
+ * The renderer's theme, kept here too: localStorage is out of reach before a
+ * window loads, and a new window must open on the right background.
+ */
+let windowTheme: WindowTheme = readWindowTheme();
+
+function readWindowTheme(): WindowTheme {
+	try {
+		return validateWindowTheme(JSON.parse(readFileSync(themeFile(), "utf8"))) ?? DEFAULT_WINDOW_THEME;
+	} catch {
+		return DEFAULT_WINDOW_THEME;
+	}
+}
+
+nativeTheme.themeSource = windowTheme.mode;
+
+ipcMain.handle(IPC.themeSet, async (event, raw: unknown) => {
+	senderWindow(event);
+	const theme = validateWindowTheme(raw);
+	if (!theme) return;
+	nativeTheme.themeSource = theme.mode;
+	for (const win of appWindows) {
+		if (!win.isDestroyed()) win.setBackgroundColor(theme.background);
+	}
+	if (theme.mode === windowTheme.mode && theme.background === windowTheme.background) return;
+	windowTheme = theme;
+	await writeFile(themeFile(), `${JSON.stringify(theme, null, 2)}\n`).catch((error: unknown) => console.error("[theme] could not save", error));
+});
+
+/** Under userData, which is pinned under ~/.orc. */
 function openInSettingsFile(): string {
 	return path.join(app.getPath("userData"), "open-in.json");
 }
@@ -326,7 +361,7 @@ function createAppWindow(options: { bounds: { x?: number; y?: number; width: num
 		minWidth: WINDOW_MIN.width,
 		minHeight: WINDOW_MIN.height,
 		title: "orc",
-		backgroundColor: "#1c1c1b",
+		backgroundColor: windowTheme.background,
 		show: false,
 		// The renderer paints the border and header. macOS keeps its traffic
 		// lights in that header; Windows and Linux drop the system title bar

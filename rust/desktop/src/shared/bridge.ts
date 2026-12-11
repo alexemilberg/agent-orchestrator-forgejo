@@ -1,6 +1,7 @@
 import type { ChatWindowTarget } from "./chat-window";
 import type { OpenInResult, OpenTargets } from "./open-in";
 import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
+import type { WindowTheme } from "./window-theme";
 
 // The contract between the main process and the renderer.
 //
@@ -345,6 +346,8 @@ export interface OrcBridge {
 	checkForUpdates(): Promise<void>;
 	/** Quits, installs the downloaded update and starts the new version. False when none is ready. */
 	installUpdate(): Promise<boolean>;
+	/** Matches the native window (background, system color scheme) to the app's theme. */
+	setWindowTheme(theme: WindowTheme): Promise<void>;
 }
 
 export const IPC = {
@@ -368,4 +371,5 @@ export const IPC = {
 	updateState: "orc:update:state",
 	updateCheck: "orc:update:check",
 	updateInstall: "orc:update:install",
+	themeSet: "orc:theme:set",
 } as const;

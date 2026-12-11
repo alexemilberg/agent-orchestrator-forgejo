@@ -10,6 +10,7 @@ import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { UpdateControl } from "./UpdateControl";
+import { AppearanceMenu } from "./AppearanceMenu";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage } from "../hooks";
 
@@ -208,6 +209,7 @@ export function Sidebar({
 					{statusLabel(daemon)}
 				</span>
 				<UpdateControl />
+				<AppearanceMenu />
 			</div>
 			{ending ? (
 				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
