@@ -173,10 +173,29 @@ mod tests {
         );
     }
 
+    /// A canonical path git will accept. `canonicalize` resolves symlinks
+    /// (on macOS `/var` is `/private/var`, so git's recorded path would not
+    /// match the one we handed it). On Windows it also adds the `\\?\`
+    /// prefix, which `git worktree add` rejects (`//?/C:/...`: Invalid
+    /// argument).
+    fn git_path(path: &Path) -> PathBuf {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let Some(text) = path.to_str() else {
+            return path;
+        };
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{rest}"))
+        } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+            PathBuf::from(rest)
+        } else {
+            path
+        }
+    }
+
     #[test]
     fn moves_the_tree_and_fixes_what_pointed_into_it() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
+        let base = git_path(dir.path());
         let from = base.join("old");
         let to = base.join("new");
         let repo = base.join("repo");
@@ -245,7 +264,12 @@ mod tests {
             .output()
             .unwrap();
         let list = String::from_utf8_lossy(&list.stdout);
-        assert!(list.contains(new_worktree.to_str().unwrap()), "{list}");
+        // Git for Windows prints the worktree with `/`, even when we passed `\`.
+        let as_git = |p: &str| p.replace('\\', "/");
+        assert!(
+            as_git(&list).contains(&as_git(new_worktree.to_str().unwrap())),
+            "{list}"
+        );
         assert!(projects.join(transcript_folder(&new_worktree)).is_dir());
 
         // Once moved, there is nothing left to do.
