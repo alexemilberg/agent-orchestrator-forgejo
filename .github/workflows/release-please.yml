@@ -1,22 +1,25 @@
 name: Release PR
 
-# Keeps a release pull request open for orc, the Rust port, from the
-# Conventional Commits that land on main under rust/ (release-please-config.json):
-# fix: bumps the patch version, feat: the minor one (and, before 1.0, so does a
-# breaking change). The pull request bumps the version in every file that
-# carries it (rust/tools/release/version.mjs checks them) and adds the changes
-# to rust/CHANGELOG.md. Merging it is the release: rust-release.yml builds and
-# publishes the new orc-v<version> once the "Rust port" workflow passes on main,
-# then marks the pull request released.
+# Releases orc, the Rust port, from the Conventional Commits that land on main
+# under rust/ (release-please-config.json), with nobody in the loop: fix: bumps
+# the patch version, feat: the minor one (and, before 1.0, so does a breaking
+# change); refactor:, docs:, ci:, chore: and the like release nothing.
 #
-# GitHub's own token may not open pull requests in this repository, and pull
-# requests it opens run no workflows. Set a RELEASE_PLEASE_TOKEN secret (a
-# fine-grained token with contents and pull requests read/write) for both.
+# release-please opens a release pull request that bumps the version in every
+# file that carries it (rust/tools/release/version.mjs checks them) and adds the
+# changes to rust/CHANGELOG.md, and this workflow merges it straight away.
+# rust-release.yml then builds and publishes the new orc-v<version> once the
+# "Rust port" workflow passes on main, and marks the pull request released.
+# Label a release pull request "autorelease: hold" to keep it open instead.
+#
+# It needs a RELEASE_PLEASE_TOKEN secret (a fine-grained token with contents and
+# pull requests read/write): GitHub's own token may not open pull requests in
+# this repository, and a merge made with it would not start the release.
 
 on:
   push:
     branches: [main]
-  # After a release, open the next release pull request straight away.
+  # After a release, pick up what landed on main while it was building.
   workflow_run:
     workflows: [Rust port release]
     types: [completed]
@@ -35,27 +38,90 @@ jobs:
   release-pr:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
     steps:
+      # release-please opens no release pull request while a merged one is
+      # still labelled pending. rust-release.yml labels it once it publishes;
+      # this catches one whose version was released some other way (a version
+      # bumped by hand, or a release run by hand).
+      - name: Mark already released pull requests
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$GITHUB_REPOSITORY" --state merged --label "autorelease: pending" \
+            --json number,title --jq '.[] | "\(.number) \(.title)"' |
+          while read -r pr title; do
+            version="$(sed -nE 's/^chore\(rust\): release orc ([0-9][^ ]*)$/\1/p' <<< "$title")"
+            [ -n "$version" ] || continue
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/orc-v$version" > /dev/null 2>&1; then
+              gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$pr/labels" -f "labels[]=autorelease: tagged" > /dev/null
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr/labels/autorelease:%20pending" > /dev/null
+              echo "#$pr: orc-v$version is already out, marked released."
+            fi
+          done
+
       - id: release
         uses: googleapis/release-please-action@v4
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          token: ${{ env.GH_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: main
 
+      # The open release pull request, new or left from an earlier run (one on
+      # hold, or one a merge failed for).
+      - id: pr
+        name: Find the release pull request
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --label "autorelease: pending" \
+            --json number,headRefName,labels \
+            --jq '[.[] | select(.headRefName | startswith("release-please--"))] | first // empty |
+              "number=\(.number)\nbranch=\(.headRefName)\nhold=\(any(.labels[]; .name == "autorelease: hold"))"' \
+            >> "$GITHUB_OUTPUT"
+
       # The pull request must leave every version file in step, or the release
       # after it would fail.
-      - if: steps.release.outputs.pr
+      - if: steps.pr.outputs.number
         uses: actions/checkout@v4
         with:
-          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          ref: ${{ steps.pr.outputs.branch }}
 
-      - if: steps.release.outputs.pr
+      - if: steps.pr.outputs.number
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - if: steps.release.outputs.pr
+      - if: steps.pr.outputs.number
         name: Check the release pull request's version
         run: node rust/tools/release/version.mjs check
+
+      # Merged with RELEASE_PLEASE_TOKEN, so the push to main runs the
+      # "Rust port" workflow and, once it passes, the release.
+      - if: steps.pr.outputs.number
+        name: Merge the release pull request
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          HOLD: ${{ steps.pr.outputs.hold }}
+          HAS_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::warning::No RELEASE_PLEASE_TOKEN secret: merge #$PR by hand to release."
+            exit 0
+          fi
+          if [ "$HOLD" = "true" ]; then
+            echo "#$PR is on hold: not merging."
+            exit 0
+          fi
+          # GitHub works out whether a fresh pull request can merge in the
+          # background, so the first tries may be refused.
+          for attempt in 1 2 3 4 5 6; do
+            if gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash; then
+              echo "Merged #$PR."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Could not merge #$PR."
+          exit 1
