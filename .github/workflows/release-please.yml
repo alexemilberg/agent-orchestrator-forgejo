@@ -1,0 +1,61 @@
+name: Release PR
+
+# Keeps a release pull request open for orc, the Rust port, from the
+# Conventional Commits that land on main under rust/ (release-please-config.json):
+# fix: bumps the patch version, feat: the minor one (and, before 1.0, so does a
+# breaking change). The pull request bumps the version in every file that
+# carries it (rust/tools/release/version.mjs checks them) and adds the changes
+# to rust/CHANGELOG.md. Merging it is the release: rust-release.yml builds and
+# publishes the new orc-v<version> once the "Rust port" workflow passes on main,
+# then marks the pull request released.
+#
+# GitHub's own token may not open pull requests in this repository, and pull
+# requests it opens run no workflows. Set a RELEASE_PLEASE_TOKEN secret (a
+# fine-grained token with contents and pull requests read/write) for both.
+
+on:
+  push:
+    branches: [main]
+  # After a release, open the next release pull request straight away.
+  workflow_run:
+    workflows: [Rust port release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: main
+
+      # The pull request must leave every version file in step, or the release
+      # after it would fail.
+      - if: steps.release.outputs.pr
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+
+      - if: steps.release.outputs.pr
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - if: steps.release.outputs.pr
+        name: Check the release pull request's version
+        run: node rust/tools/release/version.mjs check

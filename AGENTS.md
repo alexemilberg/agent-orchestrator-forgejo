@@ -55,4 +55,7 @@ Ubuntu); `.github/workflows/rust-release.yml` builds and releases orc.
 - **Claude Code is driven by `orcd claude-acp`** (`rust/crates/orc-claude`), our
   own ACP agent over Claude Code's stream-json protocol; no Node adapter ships.
   Test it with `fake-claude`, whose scenarios are recorded-shape stream-json.
-- One PR per feature; conventional commit messages.
+- One PR per feature; conventional commit messages. They decide orc's next
+  version (`feat` minor, `fix`/`perf` patch, see
+  [Releases](rust/README.md#releases)), so pick the type a user would see, and
+  do not bump the version by hand in a feature PR.
