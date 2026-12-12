@@ -84,7 +84,7 @@ describe("resizeBounds", () => {
 	});
 
 	it("moves the west edge and keeps the east edge when clamped", () => {
-		const shrunk = resizeBounds({ ...box, width: 800 }, "w", 200, 0, WINDOW_MIN);
+		const shrunk = resizeBounds({ ...box, width: 800 }, "w", 600, 0, WINDOW_MIN);
 		expect(shrunk.width).toBe(WINDOW_MIN.width);
 		expect(shrunk.x + shrunk.width).toBe(box.x + box.width);
 	});

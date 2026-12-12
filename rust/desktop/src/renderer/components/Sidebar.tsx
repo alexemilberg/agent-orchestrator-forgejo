@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
+import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
@@ -12,6 +12,8 @@ import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { UpdateControl } from "./UpdateControl";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { openSettings } from "./SettingsDialog";
+import { settingsShortcutLabel } from "../lib/shortcuts";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage } from "../hooks";
 import { sidebarChats } from "../lib/ended-chats";
@@ -65,6 +67,7 @@ export function Sidebar({
 	const [width, setWidth, saveWidth] = useSidebarWidth();
 	/** The chat whose End chat confirmation is open. */
 	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
+
 	useEffect(() => {
 		if (activeProjectId) expand(activeProjectId);
 	}, [activeProjectId, expand]);
@@ -238,7 +241,18 @@ export function Sidebar({
 				</span>
 				<UpdateControl />
 				<AppearanceMenu />
+				<Button
+					variant="quiet"
+					size="icon-sm"
+					aria-label={`Settings (${settingsShortcutLabel()})`}
+					title={`Settings (${settingsShortcutLabel()})`}
+					onClick={openSettings}
+					className="size-6 shrink-0 rounded-(--radius-control)"
+				>
+					<Settings aria-hidden className="size-3.5" />
+				</Button>
 			</div>
+
 			{ending ? (
 				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
 			) : null}

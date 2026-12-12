@@ -15,9 +15,9 @@ function session(workspace: SessionView["workspace"], workspacePath?: string): S
 
 describe("open in", () => {
 	it("defaults to the remembered app, else the first editor, else the file manager", () => {
-		expect(preferredTarget({ targets: [code, zed, files], preferredId: "zed" })).toBe(zed);
-		expect(preferredTarget({ targets: [code, zed, files], preferredId: "cursor" })).toBe(code);
-		expect(preferredTarget({ targets: [files, wt], preferredId: null })).toBe(files);
+		expect(preferredTarget({ targets: [code, zed, files], preferredId: "zed", terminalId: null })).toBe(zed);
+		expect(preferredTarget({ targets: [code, zed, files], preferredId: "cursor", terminalId: null })).toBe(code);
+		expect(preferredTarget({ targets: [files, wt], preferredId: null, terminalId: null })).toBe(files);
 		expect(preferredTarget(null)).toBeUndefined();
 	});
 

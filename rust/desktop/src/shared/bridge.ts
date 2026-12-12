@@ -327,6 +327,10 @@ export interface OrcBridge {
 	getOpenTargets(): Promise<OpenTargets>;
 	/** Opens a chat's worktree in `targetId`, or in the app used last. */
 	openSessionIn(sessionId: string, targetId?: string): Promise<OpenInResult>;
+	/** Makes an app the "Open in" button's default without opening anything. */
+	setOpenInDefault(targetId: string): Promise<{ ok: true } | { ok: false; message: string }>;
+	/** Picks the terminal Neovim and other terminal editors open in. */
+	setOpenInTerminal(terminalId: string): Promise<{ ok: true } | { ok: false; message: string }>;
 	/** `process.platform`, or the browser's platform string in the preview. */
 	platform: string;
 	getWindowState(): Promise<DesktopWindowState>;
@@ -361,6 +365,8 @@ export const IPC = {
 	copyText: "orc:clipboard:write-text",
 	openTargets: "orc:open-in:targets",
 	openSessionIn: "orc:open-in:open",
+	openInTerminal: "orc:open-in:terminal",
+	openInDefault: "orc:open-in:default",
 	windowGetState: "orc:window:get-state",
 	windowState: "orc:window:state",
 	windowControl: "orc:window:control",

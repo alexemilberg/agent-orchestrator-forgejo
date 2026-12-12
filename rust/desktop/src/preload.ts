@@ -28,6 +28,8 @@ const bridge: OrcBridge = {
 	copyText: (text: string) => ipcRenderer.invoke(IPC.copyText, text),
 	getOpenTargets: () => ipcRenderer.invoke(IPC.openTargets) as Promise<OpenTargets>,
 	openSessionIn: (sessionId: string, targetId?: string) => ipcRenderer.invoke(IPC.openSessionIn, { sessionId, targetId }) as Promise<OpenInResult>,
+	setOpenInDefault: (targetId: string) => ipcRenderer.invoke(IPC.openInDefault, targetId) as Promise<{ ok: true } | { ok: false; message: string }>,
+	setOpenInTerminal: (terminalId: string) => ipcRenderer.invoke(IPC.openInTerminal, terminalId) as Promise<{ ok: true } | { ok: false; message: string }>,
 	platform: process.platform,
 	getWindowState: () => ipcRenderer.invoke(IPC.windowGetState) as Promise<DesktopWindowState>,
 	onWindowState: (listener) => {
