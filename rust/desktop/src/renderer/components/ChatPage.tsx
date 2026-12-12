@@ -711,7 +711,7 @@ function Composer({
 	};
 
 	return (
-		<div className="shrink-0 border-t border-border px-6 py-3">
+		<div className="shrink-0 px-6 py-3">
 			<div className="mx-auto flex w-full max-w-[720px] flex-col gap-1.5">
 				<div className="flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
 					<textarea
