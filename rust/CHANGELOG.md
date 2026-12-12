@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.10.0...orc-v0.11.0) (2026-12-12)
+
+
+### Features
+
+* **rust:** show queued messages until the agent reads them ([ade578f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/ade578f55770b0db0ac49bc5685c022171533d84))
+* **rust:** show queued messages until the agent reads them ([a453965](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/a4539651e9374b59dbbf12082f443db9b642aee5))
+
 ## [0.10.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.9.0...orc-v0.10.0) (2026-12-12)
 
 
