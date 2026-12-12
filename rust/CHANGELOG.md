@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.9.0...orc-v0.10.0) (2026-12-12)
+
+
+### Features
+
+* **rust:** settings window, and open worktrees in Neovim ([162feff](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/162feffa734f3fe73e2365bdedbc79bad799f4e2))
+* **rust:** settings window, and open worktrees in Neovim ([a7f4690](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/a7f469042566a1c86ec2e191868861e7883d5ea0))
+
 ## [0.9.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.8.0...orc-v0.9.0) (2026-12-12)
 
 
