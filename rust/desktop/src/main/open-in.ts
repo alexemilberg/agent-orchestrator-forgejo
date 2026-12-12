@@ -115,15 +115,26 @@ export const EDITORS: EditorCandidate[] = [
 	},
 ];
 
+/** Editors that run inside a terminal: opened in the terminal the user picked. */
+export const TERMINAL_EDITORS: { id: string; name: string; commands: string[] }[] = [
+	{ id: "neovim", name: "Neovim", commands: ["nvim"] },
+	{ id: "vim", name: "Vim", commands: ["vim"] },
+	{ id: "helix", name: "Helix", commands: ["hx", "helix"] },
+];
+
 /** How a target starts. The file manager has none: it opens through the shell. */
 interface Launch {
 	command: string;
 	args: (dir: string) => string[];
+	/** A terminal only: its arguments to start in `dir` running `command`. */
+	run?: (dir: string, command: readonly string[]) => string[];
 }
 
 interface Entry {
 	target: OpenTarget;
 	launch?: Launch;
+	/** A terminal editor: its CLI, run inside the chosen terminal. */
+	terminalEditor?: string;
 	iconPath?: string;
 }
 
@@ -136,6 +147,9 @@ export interface OpenInDeps {
 	openDirectory: (dir: string) => Promise<void>;
 	readPreference: () => Promise<string | null>;
 	writePreference: (id: string) => Promise<void>;
+	/** The terminal terminal editors (Neovim, …) run in. */
+	readTerminalPreference?: () => Promise<string | null>;
+	writeTerminalPreference?: (id: string) => Promise<void>;
 	/** An app's icon as a PNG data URL. */
 	readIcon?: (appPath: string) => Promise<string>;
 	isExecutable?: (candidate: string) => boolean;
@@ -285,12 +299,20 @@ export function createOpenIn(deps: OpenInDeps) {
 	});
 
 	const resolveTerminals = (): Entry[] => {
-		const terminal = (id: string, name: string, launch: Launch, iconPath?: string): Entry => ({ target: { id, name, kind: "terminal" }, launch, iconPath });
+		const terminal = (id: string, name: string, launch: Launch, iconPath?: string): Entry => ({
+			target: { id, name, kind: "terminal", ...(launch.run ? { runsEditors: true } : {}) },
+			launch,
+			iconPath,
+		});
 		if (deps.platform === "win32") {
 			const wt =
 				findIn("wt", searchDirs()) ??
 				(env.LOCALAPPDATA ? [path.win32.join(env.LOCALAPPDATA, "Microsoft", "WindowsApps", "wt.exe")].find(isExecutable) : undefined);
-			if (wt) return [terminal("windows-terminal", "Windows Terminal", { command: wt, args: (dir) => ["-d", dir] }, wt)];
+			if (wt) {
+				return [
+					terminal("windows-terminal", "Windows Terminal", { command: wt, args: (dir) => ["-d", dir], run: (dir, command) => ["-d", dir, ...command] }, wt),
+				];
+			}
 			// `start` gives the prompt a console of its own; it starts in the
 			// launch's working folder, so the path never passes through cmd.exe.
 			const comspec = env.ComSpec || env.COMSPEC || "cmd.exe";
@@ -307,25 +329,30 @@ export function createOpenIn(deps: OpenInDeps) {
 				const bundle = app.startsWith("/")
 					? app
 					: ["/Applications", path.posix.join(deps.homeDir, "Applications")].map((root) => path.posix.join(root, app)).find(isDirectory);
-				return bundle && isDirectory(bundle) ? [terminal(id, name, { command: "/usr/bin/open", args: (dir) => ["-a", bundle, dir] }, bundle)] : [];
+				if (!bundle || !isDirectory(bundle)) return [];
+				// Only Ghostty takes a command through `open`; the others need AppleScript.
+				const run = id === "ghostty" ? (dir: string, command: readonly string[]) => ["-na", bundle, "--args", `--working-directory=${dir}`, "-e", ...command] : undefined;
+				return [terminal(id, name, { command: "/usr/bin/open", args: (dir) => ["-a", bundle, dir], ...(run ? { run } : {}) }, bundle)];
 			});
 		}
-		const linux: [string, string, string, (dir: string) => string[]][] = [
-			["gnome-terminal", "GNOME Terminal", "gnome-terminal", (dir) => [`--working-directory=${dir}`]],
-			["konsole", "Konsole", "konsole", (dir) => ["--workdir", dir]],
-			["xfce4-terminal", "Xfce Terminal", "xfce4-terminal", (dir) => [`--working-directory=${dir}`]],
-			["ghostty", "Ghostty", "ghostty", (dir) => [`--working-directory=${dir}`]],
-			["kitty", "kitty", "kitty", (dir) => ["--directory", dir]],
-			["alacritty", "Alacritty", "alacritty", (dir) => ["--working-directory", dir]],
-			["wezterm", "WezTerm", "wezterm", (dir) => ["start", "--cwd", dir]],
+		// Each: how it opens in a folder, then the separator before a command to run there.
+		const linux: [string, string, string, (dir: string) => string[], string[]][] = [
+			["gnome-terminal", "GNOME Terminal", "gnome-terminal", (dir) => [`--working-directory=${dir}`], ["--"]],
+			["konsole", "Konsole", "konsole", (dir) => ["--workdir", dir], ["-e"]],
+			["xfce4-terminal", "Xfce Terminal", "xfce4-terminal", (dir) => [`--working-directory=${dir}`], ["-x"]],
+			["ghostty", "Ghostty", "ghostty", (dir) => [`--working-directory=${dir}`], ["-e"]],
+			["kitty", "kitty", "kitty", (dir) => ["--directory", dir], []],
+			["alacritty", "Alacritty", "alacritty", (dir) => ["--working-directory", dir], ["-e"]],
+			["wezterm", "WezTerm", "wezterm", (dir) => ["start", "--cwd", dir], ["--"]],
+			["foot", "foot", "foot", (dir) => [`--working-directory=${dir}`], []],
 		];
-		const found = linux.flatMap(([id, name, command, args]) => {
+		const found = linux.flatMap(([id, name, command, args, exec]) => {
 			const resolved = findIn(command, searchDirs());
-			return resolved ? [terminal(id, name, { command: resolved, args })] : [];
+			return resolved ? [terminal(id, name, { command: resolved, args, run: (dir, cmd) => [...args(dir), ...exec, ...cmd] })] : [];
 		});
 		if (found.length) return found;
 		const generic = findIn("x-terminal-emulator", searchDirs());
-		return generic ? [terminal("terminal", "Terminal", { command: generic, args: () => [] })] : [];
+		return generic ? [terminal("terminal", "Terminal", { command: generic, args: () => [], run: (_dir, cmd) => ["-e", ...cmd] })] : [];
 	};
 
 	let scan: { at: number; entries: Entry[] } | undefined;
@@ -335,7 +362,15 @@ export function createOpenIn(deps: OpenInDeps) {
 			const entry = resolveEditor(c);
 			return entry ? [entry] : [];
 		});
-		scan = { at: now(), entries: [...editors, fileManager(), ...resolveTerminals()] };
+		const terminals = resolveTerminals();
+		// Shown only when a terminal can run them.
+		const terminalEditors = terminals.some((t) => t.launch?.run)
+			? TERMINAL_EDITORS.flatMap(({ id, name, commands }) => {
+					const cli = commands.map((c) => findIn(c, searchDirs())).find(Boolean);
+					return cli ? [{ target: { id, name, kind: "editor", inTerminal: true }, terminalEditor: cli, iconPath: cli } satisfies Entry] : [];
+				})
+			: [];
+		scan = { at: now(), entries: [...editors, ...terminalEditors, fileManager(), ...terminals] };
 		return scan.entries;
 	};
 
@@ -353,6 +388,13 @@ export function createOpenIn(deps: OpenInDeps) {
 		return icon;
 	};
 
+	/** The terminal terminal editors run in: the chosen one while it can, else the first that can. */
+	const hostTerminal = (all: Entry[], terminalId: string | null): Entry | undefined => {
+		const hosts = all.filter((e) => e.target.kind === "terminal" && e.launch?.run);
+		return hosts.find((e) => e.target.id === terminalId) ?? hosts[0];
+	};
+	const readTerminalId = () => deps.readTerminalPreference?.().catch(() => null) ?? Promise.resolve(null);
+
 	const defaultTarget = (all: Entry[], preferredId: string | null) =>
 		all.find((e) => e.target.id === preferredId) ?? all.find((e) => e.target.kind === "editor") ?? all.find((e) => e.target.kind === "file_manager");
 
@@ -367,7 +409,22 @@ export function createOpenIn(deps: OpenInDeps) {
 				}),
 			);
 			const preferredId = await deps.readPreference().catch(() => null);
-			return { targets, preferredId: preferredId && all.some((e) => e.target.id === preferredId) ? preferredId : null };
+			const terminalId = hostTerminal(all, await readTerminalId())?.target.id ?? null;
+			return { targets, preferredId: preferredId && all.some((e) => e.target.id === preferredId) ? preferredId : null, terminalId };
+		},
+
+		/** Makes `targetId` the button's app without opening anything. */
+		async setPreferred(targetId: string): Promise<void> {
+			if (!entries().some((e) => e.target.id === targetId)) throw new Error("That app is not installed any more.");
+			await deps.writePreference(targetId);
+		},
+
+		/** Picks the terminal terminal editors run in. */
+		async setTerminal(terminalId: string): Promise<void> {
+			const host = hostTerminal(entries(), terminalId);
+			if (host?.target.id !== terminalId) throw new Error("That terminal cannot run an editor.");
+			if (!deps.writeTerminalPreference) return;
+			await deps.writeTerminalPreference(terminalId);
 		},
 
 		/** Opens `dir` in `targetId`, or in the app used last; remembers the choice. */
@@ -375,11 +432,28 @@ export function createOpenIn(deps: OpenInDeps) {
 			const preferredId = targetId ? null : await deps.readPreference().catch(() => null);
 			const pick = (all: Entry[]) => (targetId ? all.find((e) => e.target.id === targetId) : defaultTarget(all, preferredId));
 			// A cached scan may predate an install or an uninstall: look again before failing.
-			let entry = pick(entries());
-			if (!entry || (entry.launch && !isExecutable(entry.launch.command) && !isDirectory(entry.launch.command))) entry = pick(entries(true));
+			const stale = (e: Entry | undefined) => {
+				const command = e?.terminalEditor ?? e?.launch?.command;
+				return !e || (command !== undefined && !isExecutable(command) && !isDirectory(command));
+			};
+			let all = entries();
+			let entry = pick(all);
+			if (stale(entry)) entry = pick((all = entries(true)));
 			if (!entry) throw new Error(targetId ? "That app is not installed any more." : "No app to open the worktree in was found.");
-			const { target, launch } = entry;
+			const { target } = entry;
+			let launch = entry.launch;
+			if (entry.terminalEditor) {
+				const host = hostTerminal(all, await readTerminalId());
+				if (!host?.launch?.run) throw new Error(`No terminal to run ${target.name} in was found.`);
+				const { command, run } = host.launch;
+				const editor = entry.terminalEditor;
+				launch = { command, args: (d) => run(d, [editor, d]) };
+			}
 			try {
+				// Windows Terminal reads `;` as the start of another tab's command line.
+				if (entry.terminalEditor && deps.platform === "win32" && dir.includes(";")) {
+					throw new Error("this folder's name cannot be passed safely to the terminal");
+				}
 				if (!launch) await deps.openDirectory(dir);
 				else {
 					const args = launch.args(dir);

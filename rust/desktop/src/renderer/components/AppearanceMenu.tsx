@@ -3,7 +3,7 @@ import { OptionMenu, OptionMenuContent, OptionMenuItem, OptionMenuLabel, OptionM
 import { resolveMode, setThemeMode, setThemeStyle, useThemeSettings, type ResolvedMode, type ThemeMode } from "../lib/theme";
 import { THEMES, type ThemeDefinition } from "../lib/theme-palettes";
 
-const MODES: { mode: ThemeMode; label: string; Icon: typeof Sun }[] = [
+export const MODES: { mode: ThemeMode; label: string; Icon: typeof Sun }[] = [
 	{ mode: "system", label: "System", Icon: Monitor },
 	{ mode: "light", label: "Light", Icon: Sun },
 	{ mode: "dark", label: "Dark", Icon: Moon },
@@ -48,7 +48,7 @@ export function AppearanceMenu() {
 }
 
 /** The theme's canvas with its accent and two status hues, in the mode on screen. */
-function ThemeSwatch({ theme, mode }: { theme: ThemeDefinition; mode: ResolvedMode }) {
+export function ThemeSwatch({ theme, mode }: { theme: ThemeDefinition; mode: ResolvedMode }) {
 	const palette = theme[mode];
 	return (
 		<span

@@ -57,10 +57,13 @@ function previewBridge(): OrcBridge {
 		{ id: "vscode", name: "VS Code", kind: "editor" },
 		{ id: "cursor", name: "Cursor", kind: "editor" },
 		{ id: "zed", name: "Zed", kind: "editor" },
+		{ id: "neovim", name: "Neovim", kind: "editor", inTerminal: true },
 		{ id: "file-manager", name: "File Explorer", kind: "file_manager" },
-		{ id: "windows-terminal", name: "Windows Terminal", kind: "terminal" },
+		{ id: "windows-terminal", name: "Windows Terminal", kind: "terminal", runsEditors: true },
+		{ id: "kitty", name: "kitty", kind: "terminal", runsEditors: true },
 	];
 	let preferredOpenTarget: string | null = null;
+	let openInTerminal = "windows-terminal";
 
 	// `?update=` picks the updater's state: idle (default), checking,
 	// downloading, ready, error or unsupported. Checking for updates from idle
@@ -117,7 +120,16 @@ function previewBridge(): OrcBridge {
 		getOpenTargets: async () => ({
 			targets: params.get("editors") === "0" ? openTargets.filter((t) => t.kind !== "editor") : openTargets,
 			preferredId: preferredOpenTarget,
+			terminalId: openInTerminal,
 		}),
+		setOpenInDefault: async (targetId) => {
+			preferredOpenTarget = targetId;
+			return { ok: true };
+		},
+		setOpenInTerminal: async (terminalId) => {
+			openInTerminal = terminalId;
+			return { ok: true };
+		},
 		openSessionIn: async (_sessionId, targetId) => {
 			await new Promise((r) => setTimeout(r, 300));
 			const target = openTargets.find((t) => t.id === (targetId ?? preferredOpenTarget ?? "vscode"));

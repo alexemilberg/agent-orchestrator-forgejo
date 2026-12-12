@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { windowRoute } from "../shared/chat-window";
 import { App } from "./App";
+import { SettingsHost } from "./components/SettingsDialog";
 import { ChatWindow } from "./ChatWindow";
 import "./styles.css";
 
@@ -13,5 +14,8 @@ if (!root) throw new Error("#root is missing");
 const route = windowRoute(window.location.search);
 
 createRoot(root).render(
-	<StrictMode>{route.kind === "chat" ? <ChatWindow projectId={route.projectId} sessionId={route.sessionId} /> : <App />}</StrictMode>,
+	<StrictMode>
+		{route.kind === "chat" ? <ChatWindow projectId={route.projectId} sessionId={route.sessionId} /> : <App />}
+		<SettingsHost />
+	</StrictMode>,
 );
