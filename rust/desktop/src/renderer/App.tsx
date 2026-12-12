@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getBridge } from "./bridge";
 import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
+import { useUnseenChats } from "./lib/unseen-chats";
 import { ChatPage } from "./components/ChatPage";
 import { HomePage } from "./components/HomePage";
 import { Page, type Notice } from "./components/PageLayout";
@@ -35,6 +36,8 @@ export function App() {
 	const project = projectId ? projects.find((p) => p.id === projectId) : undefined;
 	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemon);
 	const allSessions = useAllSessions(daemon);
+	// Here, not in the sidebar: a hidden sidebar unmounts, and chats still finish meanwhile.
+	const unseenChats = useUnseenChats(allSessions, view.kind === "session" ? view.id : null);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
 	// Leave a page once a list loaded after it opened no longer has its project
@@ -135,6 +138,7 @@ export function App() {
 							selectedId={view.kind === "project" ? (project?.id ?? null) : null}
 							activeProjectId={project?.id ?? null}
 							sessions={allSessions}
+							unseenChats={unseenChats}
 							selectedSessionId={view.kind === "session" ? view.id : null}
 							adding={adding}
 							onHome={() => go(() => setView({ kind: "home" }))}
