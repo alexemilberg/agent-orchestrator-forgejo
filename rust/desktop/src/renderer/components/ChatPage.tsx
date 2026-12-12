@@ -50,6 +50,7 @@ import {
 	type RailView,
 } from "../lib/inspector-prefs";
 import { ChatInspector } from "./ChatInspector";
+import { useEdgePeek } from "./EdgePeek";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { harnessName } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
@@ -93,6 +94,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			: `Message ${agentName}`;
 
 	const rail = useSessionRail(session.id);
+	const peek = useEdgePeek("right", !rail.open);
 	const headerToggle = useHeaderSidebarToggle();
 	// Why opening the worktree in an app failed; cleared on the next try or another chat.
 	const [openError, setOpenError] = useState<string | null>(null);
@@ -145,7 +147,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	};
 
 	return (
-		<div className="flex min-h-0 flex-1">
+		<div ref={peek.anchorRef} className="relative flex min-h-0 flex-1">
 			<div className="flex min-w-0 flex-1 flex-col">
 				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-0")}>
 					<div className="flex h-full min-w-0 flex-1 items-center gap-1">
@@ -244,8 +246,11 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					) : null}
 				</div>
 			</div>
-			{rail.open ? (
+			{/* Hidden, the rail mounts once it first peeks from the right edge, then slides out and back. */}
+			{rail.open || peek.mounted ? (
 				<ChatInspector
+					peek={rail.open ? undefined : { shown: peek.shown, ref: peek.panelRef }}
+					onPin={() => rail.setOpen(true)}
 					session={session}
 					conversation={conversation}
 					width={rail.width}

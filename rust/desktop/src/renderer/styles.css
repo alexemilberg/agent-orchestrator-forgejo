@@ -902,6 +902,29 @@ body {
 	user-select: none;
 }
 
+/* Windows and Linux, title bar not kept open: it sits above the window's top
+   edge and slides down, pushing the page with it, when the pointer reaches
+   that edge (EdgePeek). Hidden, it gives up its drag region so the page
+   header in its place takes clicks. */
+.window-frame[data-titlebar="auto"] .window-frame__header {
+	margin-top: calc(-1 * var(--size-window-titlebar));
+	transition: margin-top var(--duration-panel) var(--ease-out);
+	pointer-events: none;
+	-webkit-app-region: no-drag;
+}
+
+.window-frame[data-titlebar="auto"] .window-frame__header[data-shown] {
+	margin-top: 0;
+	pointer-events: auto;
+	-webkit-app-region: drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.window-frame[data-titlebar="auto"] .window-frame__header {
+		transition: none;
+	}
+}
+
 .window-frame[data-platform="darwin"] .window-frame__header {
 	padding-left: var(--window-traffic-clearance);
 	-webkit-app-region: no-drag;
