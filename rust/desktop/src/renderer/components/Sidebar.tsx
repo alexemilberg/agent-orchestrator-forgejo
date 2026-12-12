@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
 import { StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
@@ -23,6 +24,7 @@ export function Sidebar({
 	selectedId,
 	activeProjectId,
 	sessions,
+	unseenChats,
 	selectedSessionId,
 	adding,
 	onHome,
@@ -41,6 +43,8 @@ export function Sidebar({
 	activeProjectId: string | null;
 	/** Every project's chats, newest first. Ended ones are hidden but for the one on screen. */
 	sessions: SessionView[];
+	/** Chats whose turn ended while they were not open (see useUnseenChats). */
+	unseenChats: ReadonlySet<string>;
 	selectedSessionId: string | null;
 	adding: boolean;
 	onHome: () => void;
@@ -166,10 +170,11 @@ export function Sidebar({
 										</div>
 										{open ? (
 											chats.length > 0 ? (
-												<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
+												<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col gap-[5px] py-1">
 													{chats.map((s) => {
 														const current = s.id === selectedSessionId;
 														const title = sessionTitle(s);
+														const tint = current ? undefined : sessionRowTint(s, unseenChats.has(s.id));
 														return (
 															<ChatContextMenu key={s.id} session={s}>
 																<li className="group/chat relative">
@@ -180,13 +185,15 @@ export function Sidebar({
 																		onClick={() => onSelectSession(project.id, s.id)}
 																		className={cn(
 																			"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
-																			"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-																			"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
+																			"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
 																			!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
-																			current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
+																			current
+																				? "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active"
+																				: (tint?.row ?? "hover:bg-interactive-hover group-hover/chat:bg-interactive-hover"),
 																		)}
 																	>
-																		<SessionGlyph session={s} />
+																		{/* On a coloured row the glyph takes the text colour; its own would vanish into the fill. */}
+																		<SessionGlyph session={s}className={tint ? "text-current" : undefined} />
 																		<span className="truncate">{title}</span>
 																	</button>
 																	{!s.isTerminated ? (
@@ -198,7 +205,8 @@ export function Sidebar({
 																				aria-label={`End chat ${title}`}
 																				title="End chat"
 																				onClick={() => setEnding({ id: s.id, title })}
-																				className="hover:text-destructive focus-visible:text-destructive"
+																				// On a coloured row it rests in the row's text colour; muted grey would not read on the fill.
+																				className={tint ? tint.action : "hover:text-destructive focus-visible:text-destructive"}
 																			>
 																				<CircleStop />
 																			</Button>
