@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.8.0...orc-v0.9.0) (2026-12-12)
+
+
+### Features
+
+* **rust:** colour sidebar chat rows by status ([a2e5e75](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/a2e5e75e9a065dff0cf8083c92444964f433145f))
+* **rust:** colour sidebar chat rows by status ([b51a1c6](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/b51a1c66a6893273738a7a663f76ad113d8b8be1))
+
 ## [0.8.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.7.0...orc-v0.8.0) (2026-12-12)
 
 
