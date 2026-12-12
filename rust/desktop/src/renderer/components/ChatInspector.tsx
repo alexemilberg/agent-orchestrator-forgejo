@@ -1,13 +1,15 @@
-import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, FilePen, FolderOpen, LoaderCircle, PanelRight, PanelRightClose, ShieldQuestion, SquareTerminal, Wrench, Flag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ConversationSnapshot, SessionView } from "../../shared/bridge";
 import { getBridge } from "../bridge";
+import { useNow } from "../hooks";
 import { contextReading, formatTokens } from "../lib/composer-settings";
 import { buildInspector, feedTime, formatDuration, type ChangedFile, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
 import { INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, type InspectorSection } from "../lib/inspector-prefs";
 import { shortcutLabel } from "../lib/shortcuts";
+import { BackgroundTaskList, useBackgroundTasks } from "./BackgroundTasks";
 import { ChangeCounts, StatusMark } from "./ChangeMarks";
 import { FilePath } from "./FilePath";
 import { ShowAllFiles } from "./TurnFiles";
@@ -18,7 +20,8 @@ export const RAIL_FILES_SHOWN = 5;
 
 /**
  * The chat's right rail (after the main app's session inspector): what the
- * agent is doing, its plan, the files it changed, a feed of its tool calls
+ * agent is doing, its plan, what it left running in the background, the
+ * files it changed, a feed of its tool calls
  * and permission requests, and where it works. Clicking a feed row scrolls
  * the chat to that step.
  */
@@ -84,6 +87,14 @@ export function ChatInspector({
 	const reading = contextReading(conversation?.usage);
 	const folder = session.workspacePath ?? session.workspace?.path;
 	const folderGone = session.isTerminated && session.workspace?.state === "removed";
+	const background = useBackgroundTasks(session.id, {
+		enabled: !session.isTerminated,
+		agentWorking: model.status.tone === "working" || model.status.tone === "waiting",
+		refreshKey: conversation?.latestSequence,
+	});
+	const backgroundTotal = background.view.running.length + background.view.ended.length;
+	// Only Claude Code reports its background work; others show the section only if it ever has some.
+	const showBackground = (session.harness === "claude-code" && !session.isTerminated) || backgroundTotal > 0;
 
 	return (
 		<aside
@@ -144,6 +155,17 @@ export function ChatInspector({
 								);
 							})}
 						</ul>
+					</Section>
+				) : null}
+
+				{showBackground ? (
+					<Section
+						title="Running"
+						meta={background.view.running.length ? String(background.view.running.length) : undefined}
+						open={sections.running}
+						onToggle={() => onToggleSection("running")}
+					>
+						<BackgroundTaskList sessionId={session.id} view={background.view} onChanged={background.refresh} />
 					</Section>
 				) : null}
 
@@ -280,18 +302,6 @@ function TurnLine({ turn }: { turn: TurnSummary }) {
 		? `This turn: ${took ?? "running"}, ${tools}`
 		: `Last turn ${turn.state === "completed" ? "finished" : turn.state}${took ? ` in ${took}` : ""}, ${tools}`;
 	return <p className="m-0 text-label text-muted-foreground tabular-nums">{text}</p>;
-}
-
-/** The current time, ticking each second while `live`. */
-function useNow(live: boolean): number {
-	const [now, setNow] = useState(() => Date.now());
-	useEffect(() => {
-		if (!live) return;
-		setNow(Date.now());
-		const timer = window.setInterval(() => setNow(Date.now()), 1000);
-		return () => window.clearInterval(timer);
-	}, [live]);
-	return now;
 }
 
 function FeedRow({ event, onJump }: { event: FeedEvent; onJump: (activityId: string) => void }) {

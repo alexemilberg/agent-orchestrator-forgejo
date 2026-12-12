@@ -663,6 +663,34 @@ impl Sessions {
         answer.await.unwrap_or_else(|_| Err(driver_unavailable()))
     }
 
+    /// Sends the chat's agent an extension request (see
+    /// [`Command::Extension`]): the agent task's generation and its answer,
+    /// `None` when no agent runs.
+    pub(crate) async fn extension(
+        &self,
+        id: &str,
+        method: &'static str,
+        params: Value,
+    ) -> Result<(Option<u64>, Option<Result<Value, orc_acp::AcpError>>), ApiError> {
+        let session = self.load(id).await?;
+        let live = self.live.lock().expect("live lock").get(id).cloned();
+        let Some((generation, sender)) = live.filter(|_| !session.is_terminated) else {
+            return Ok((None, None));
+        };
+        let (reply, answer) = oneshot::channel();
+        if sender
+            .send(Command::Extension {
+                method,
+                params,
+                reply,
+            })
+            .is_err()
+        {
+            return Ok((None, None));
+        }
+        Ok((Some(generation), answer.await.ok().flatten()))
+    }
+
     pub async fn interrupt(&self, id: &str) -> Result<(), ApiError> {
         self.ask(id, |reply| Command::Interrupt { reply }).await
     }

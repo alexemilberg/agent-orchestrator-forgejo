@@ -308,3 +308,15 @@ export function useConversation(sessionId: string, daemon: DaemonState): { conve
 
 	return { conversation, error, refresh };
 }
+
+/** The current time, ticking each second while `live`. */
+export function useNow(live: boolean): number {
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		if (!live) return;
+		setNow(Date.now());
+		const timer = window.setInterval(() => setNow(Date.now()), 1000);
+		return () => window.clearInterval(timer);
+	}, [live]);
+	return now;
+}

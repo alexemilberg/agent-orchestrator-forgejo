@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::{self, Accounts};
 use crate::auth::{self, Token};
+use crate::background;
 use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
@@ -162,6 +163,18 @@ pub fn build(
         .route(
             "/sessions/{id}/conversation/settings",
             patch(sessions::settings_handler),
+        )
+        .route(
+            "/sessions/{id}/background-tasks",
+            get(background::list_handler),
+        )
+        .route(
+            "/sessions/{id}/background-tasks/{task_id}/output",
+            get(background::output_handler),
+        )
+        .route(
+            "/sessions/{id}/background-tasks/{task_id}/stop",
+            post(background::stop_handler),
         )
         .route("/agents/accounts", get(accounts::list_handler))
         .route(

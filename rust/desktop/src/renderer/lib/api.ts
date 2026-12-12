@@ -1,4 +1,4 @@
-import type { AgentAccount, ApiErrorBody, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
+import type { AgentAccount, ApiErrorBody, BackgroundTaskOutputResponse, BackgroundTasksResponse, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -50,6 +50,10 @@ export const api = {
 	interrupt: (id: string) => call<unknown>("POST", `${sessionPath(id)}/conversation/interrupt`),
 	resolveApproval: (id: string, requestId: string, decisionId: string) =>
 		call<unknown>("POST", `${sessionPath(id)}/conversation/approvals/${encodeURIComponent(requestId)}/resolve`, { decisionId }),
+	getBackgroundTasks: (id: string) => call<BackgroundTasksResponse>("GET", `${sessionPath(id)}/background-tasks`),
+	getBackgroundTaskOutput: (id: string, taskId: string) =>
+		call<BackgroundTaskOutputResponse>("GET", `${sessionPath(id)}/background-tasks/${encodeURIComponent(taskId)}/output`),
+	stopBackgroundTask: (id: string, taskId: string) => call<unknown>("POST", `${sessionPath(id)}/background-tasks/${encodeURIComponent(taskId)}/stop`),
 };
 
 /** The error's message plus the daemon's suggested fix, when it gave one. */

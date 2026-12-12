@@ -82,6 +82,9 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
+| `GET /api/v1/sessions/{id}/background-tasks` | token | `BackgroundTasksResponse`: the shells and subagents Claude Code runs in the background (ended ones stay listed for 30 s). `availability: "unavailable"` with no tasks when the agent is not running or does not report them |
+| `GET /api/v1/sessions/{id}/background-tasks/{taskId}/output` | token | `BackgroundTaskOutputResponse`: the last 200 lines (64 KB at most) of a background shell's output, terminal escapes removed |
+| `POST /api/v1/sessions/{id}/background-tasks/{taskId}/stop` | token | → 204; 409 `BACKGROUND_TASK_NOT_STOPPABLE` when it is not running |
 |latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
 
 Projects follow the Go rules: the id comes from the folder name (accents
