@@ -14,6 +14,7 @@ import { AppearanceMenu } from "./AppearanceMenu";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage } from "../hooks";
 import { sidebarChats } from "../lib/ended-chats";
+import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
 
 export function Sidebar({
 	daemon,
@@ -28,7 +29,10 @@ export function Sidebar({
 	onSelect,
 	onSelectSession,
 	onAdd,
+	peek,
 }: {
+	/** Set while the sidebar is hidden: it overlays the page and slides in from the edge (see EdgePeek). */
+	peek?: PeekOverlay;
 	daemon: DaemonState;
 	projects: ProjectSummary[];
 	loading: boolean;
@@ -71,11 +75,20 @@ export function Sidebar({
 		return shown;
 	}, [sessionsByProject, selectedSessionId]);
 	return (
-		<aside style={{ width }} className="relative flex max-w-[45%] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
+		<aside
+			ref={peek?.ref}
+			style={{ width }}
+			inert={peek ? !peek.shown : undefined}
+			className={cn(
+				"flex max-w-[45%] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground",
+				peek ? peekOverlayClass("left", peek.shown) : "relative",
+			)}
+		>
 			<SidebarResizeHandle width={width} onResize={(next) => setWidth(next, false)} onResizeEnd={saveWidth} />
 			{/* The toggle leads the row, so it sits where the page header's show button does when the sidebar is hidden. */}
 			<div className="flex h-9 shrink-0 items-center pl-1.5">
-				<SidebarToggle when="open" />
+				{/* While peeking, the button keeps the sidebar open. */}
+				<SidebarToggle when={peek ? "closed" : "open"} />
 				<button
 					type="button"
 					data-sidebar-brand

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, FilePen, FolderOpen, LoaderCircle, PanelRightClose, ShieldQuestion, SquareTerminal, Wrench, Flag } from "lucide-react";
+import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, FilePen, FolderOpen, LoaderCircle, PanelRight, PanelRightClose, ShieldQuestion, SquareTerminal, Wrench, Flag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ConversationSnapshot, SessionView } from "../../shared/bridge";
@@ -11,6 +11,7 @@ import { shortcutLabel } from "../lib/shortcuts";
 import { ChangeCounts, StatusMark } from "./ChangeMarks";
 import { FilePath } from "./FilePath";
 import { ShowAllFiles } from "./TurnFiles";
+import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
 
 /** Changed files the rail lists before "Show all"; the rest open in place. */
 export const RAIL_FILES_SHOWN = 5;
@@ -58,7 +59,13 @@ export function ChatInspector({
 	onClose,
 	sections,
 	onToggleSection,
+	peek,
+	onPin,
 }: {
+	/** Set while the rail is hidden: it overlays the chat and slides in from the edge (see EdgePeek). */
+	peek?: PeekOverlay;
+	/** While peeking: keep the rail open. */
+	onPin: () => void;
 	session: SessionView;
 	conversation: ConversationSnapshot | null;
 	width: number;
@@ -80,16 +87,25 @@ export function ChatInspector({
 
 	return (
 		<aside
+			ref={peek?.ref}
 			aria-label="Chat details"
 			style={{ width }}
-			className="relative flex max-w-[45%] shrink-0 flex-col border-l border-border bg-background"
+			inert={peek ? !peek.shown : undefined}
+			className={cn("flex max-w-[45%] shrink-0 flex-col border-l border-border bg-background", peek ? peekOverlayClass("right", peek.shown) : "relative")}
 		>
 			<ResizeHandle width={width} onResize={onResize} onResizeEnd={onResizeEnd} />
 			<div className="flex h-9 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
 				<span className="text-control font-medium">Details</span>
-				<Button variant="quiet" size="icon-sm" aria-label="Hide details" aria-expanded title={`Hide details (${shortcutLabel("details")})`} onClick={onClose}>
-					<PanelRightClose />
-				</Button>
+				{/* While peeking, the button keeps the rail open. */}
+				{peek ? (
+					<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title={`Show details (${shortcutLabel("details")})`} onClick={onPin}>
+						<PanelRight />
+					</Button>
+				) : (
+					<Button variant="quiet" size="icon-sm" aria-label="Hide details" aria-expanded title={`Hide details (${shortcutLabel("details")})`} onClick={onClose}>
+						<PanelRightClose />
+					</Button>
+				)}
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto py-2">
 				<Section title="Status" open={sections.status} onToggle={() => onToggleSection("status")}>
