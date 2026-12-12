@@ -9,6 +9,7 @@ import {
 	CircleAlert,
 	CircleCheck,
 	CircleDot,
+	Clock,
 	FileDiff,
 	FilePen,
 	Info,
@@ -26,9 +27,9 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tab, TabStrip } from "@/components/ui/tab";
 import { cn } from "@/lib/utils";
-import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
+import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
 import { useConversation, useModels } from "../hooks";
-import { buildTimeline, presentTimeline, workLabel, type TimelineItem } from "../lib/timeline";
+import { buildTimeline, presentTimeline, queuedMessages, workLabel, type TimelineItem } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
@@ -68,6 +69,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	const { conversation, error } = useConversation(session.id, daemon);
 	const items = useMemo(() => buildTimeline(conversation), [conversation]);
 	const entries = useMemo(() => presentTimeline(items, conversation?.turns ?? []), [items, conversation?.turns]);
+	const queued = useMemo(() => queuedMessages(conversation), [conversation]);
 	const controller = conversation?.controller ?? "connecting";
 	const busy = controller === "busy";
 	const running = conversation?.turns.some((t) => t.state === "running") ?? false;
@@ -226,6 +228,11 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								</AgentName.Provider>
 								{controller === "connecting" && !session.provisionError ? <WorkingRow label={`${hasHistory ? "Resuming" : "Starting"} ${agentName}`} /> : null}
 								{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
+								{queued.length > 0 ? (
+									<AgentName.Provider value={agentName}>
+										<QueuedMessages messages={queued} behindTurn={running} />
+									</AgentName.Provider>
+								) : null}
 							</div>
 						</ScrollArea>
 
@@ -414,6 +421,29 @@ function WorkingRow({ label }: { label: string }) {
 		<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
 			<LoaderCircle aria-hidden size={14} className="animate-spin text-status-working motion-reduce:animate-none" />
 			{label}
+		</div>
+	);
+}
+
+/**
+ * Messages sent while the agent works. They wait in the daemon and the agent
+ * reads them only when their turn starts, so they do not steer the running
+ * one. Each moves into the timeline as its turn begins.
+ */
+function QueuedMessages({ messages, behindTurn }: { messages: ConversationMessage[]; behindTurn: boolean }) {
+	const agentName = useContext(AgentName);
+	const note = behindTurn ? `${agentName} reads ${messages.length === 1 ? "this" : "these"} after the current turn` : `Waiting for ${agentName}`;
+	return (
+		<div role="status" aria-label="Queued messages" className="flex flex-col items-end gap-1.5">
+			{messages.map((m) => (
+				<div key={m.id} className="max-w-[85%] rounded-lg border border-dashed border-border px-3 py-2 text-body whitespace-pre-wrap text-muted-foreground">
+					{m.text}
+				</div>
+			))}
+			<div className="flex items-center gap-1.5 text-caption text-muted-foreground">
+				<Clock aria-hidden size={12} className="shrink-0" />
+				{messages.length > 1 ? `${messages.length} queued` : "Queued"} · {note}
+			</div>
 		</div>
 	);
 }

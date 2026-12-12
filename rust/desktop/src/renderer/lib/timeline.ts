@@ -9,19 +9,54 @@ export type TimelineItem =
 /**
  * Messages and activities in sequence order, plus a note right after the last
  * item of each turn that did not complete (failed, interrupted, cancelled).
+ *
+ * A message sent while another turn runs is recorded at once, in the middle
+ * of that turn's output, but the agent reads it only when its own turn
+ * starts. So the user's message sits right before its turn's first reply,
+ * a started turn with no reply yet keeps it at the bottom, and a message
+ * still waiting is left out (see `queuedMessages`).
  */
 export function buildTimeline(conversation: ConversationSnapshot | null): TimelineItem[] {
 	if (!conversation) return [];
+	const states = new Map(conversation.turns.map((t) => [t.id, t.state]));
+	const queued = (m: ConversationMessage) => m.role === "user" && m.turnId !== undefined && states.get(m.turnId) === "queued";
 	const items: TimelineItem[] = [
-		...conversation.messages.map((m): TimelineItem => ({ key: m.id, at: m.sequence, kind: "message", message: m })),
+		...conversation.messages.filter((m) => !queued(m)).map((m): TimelineItem => ({ key: m.id, at: m.sequence, kind: "message", message: m })),
 		...conversation.activities.map((a): TimelineItem => ({ key: a.id, at: a.sequence, kind: "activity", activity: a })),
 	];
+	// Where each turn's agent output begins.
+	const firstReply = new Map<string, number>();
+	for (const item of items) {
+		const id = turnOf(item);
+		if (id === undefined || isUserMessage(item)) continue;
+		firstReply.set(id, Math.min(firstReply.get(id) ?? Infinity, item.at));
+	}
+	let end = items.reduce((max, i) => Math.max(max, i.at), 0);
+	const prompts = items.filter((i) => isUserMessage(i) && i.message.turnId !== undefined).sort((a, b) => a.at - b.at);
+	for (const item of prompts) {
+		const id = turnOf(item)!;
+		const reply = firstReply.get(id);
+		// After the previous turn's end note (its last item + 0.5).
+		if (reply !== undefined) item.at = reply - 0.25;
+		else if (states.get(id) === "running") item.at = end += 1;
+	}
 	for (const turn of conversation.turns) {
 		if (turn.state !== "failed" && turn.state !== "interrupted" && turn.state !== "cancelled") continue;
 		const last = items.filter((i) => turnOf(i) === turn.id).reduce((max, i) => Math.max(max, i.at), turn.anchorSequence);
 		items.push({ key: `end-${turn.id}`, at: last + 0.5, kind: "turn-end", turn });
 	}
 	return items.sort((a, b) => a.at - b.at);
+}
+
+/** Messages the agent has not read yet: their turns wait behind the running one. In the order they will run. */
+export function queuedMessages(conversation: ConversationSnapshot | null): ConversationMessage[] {
+	if (!conversation) return [];
+	const waiting = new Set(conversation.turns.filter((t) => t.state === "queued").map((t) => t.id));
+	return conversation.messages.filter((m) => m.role === "user" && m.turnId !== undefined && waiting.has(m.turnId)).sort((a, b) => a.sequence - b.sequence);
+}
+
+function isUserMessage(item: TimelineItem): item is Extract<TimelineItem, { kind: "message" }> {
+	return item.kind === "message" && item.message.role === "user";
 }
 
 function turnOf(item: TimelineItem): string | undefined {
