@@ -3,6 +3,7 @@
 // timeline item; new messages stream a short reply.
 
 import type {
+	BackgroundTask,
 	ConversationActivity,
 	ConversationMessage,
 	ConversationSnapshot,
@@ -35,7 +36,27 @@ const CATALOG: Omit<ModelsResponse, "selected"> = {
 };
 const WINDOW = 200_000;
 
-type Chat = { view: SessionView; conv: ConversationSnapshot; timers: ReturnType<typeof setTimeout>[] };
+type Chat = { view: SessionView; conv: ConversationSnapshot; timers: ReturnType<typeof setTimeout>[]; background?: BackgroundTask[] };
+
+/** The seeded chat's background work: a dev server, a subagent, and a test run that finished. */
+function seedBackground(): BackgroundTask[] {
+	const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+	return [
+		{ id: "bg-dev", kind: "shell", description: "Start the dev server", command: "npm run dev -- --port 5173", state: "running", startedAt: ago(754), stoppable: true },
+		{ id: "bg-agent", kind: "agent", description: "Review the parser for edge cases", state: "running", startedAt: ago(95), stoppable: true },
+		{ id: "bg-test", kind: "shell", description: "Run the parser tests", command: "cargo test -p parser", state: "completed", startedAt: ago(70), endedAt: ago(12), stoppable: false },
+	];
+}
+
+/** A made-up tail for a preview background shell, growing with time while it runs. */
+function previewOutput(task: BackgroundTask): string {
+	if (task.id === "bg-test") return "running 12 tests\n" + Array.from({ length: 12 }, (_, i) => `test parse::case_${i} ... ok\n`).join("") + "\ntest result: ok. 12 passed; 0 failed\n";
+	const start = Date.parse(task.startedAt ?? "") || Date.now();
+	const end = task.endedAt ? Date.parse(task.endedAt) : Date.now();
+	const lines = ["> dev", "> vite --port 5173", "", "  VITE v7.1.0  ready in 412 ms", "", "  ➜  Local:   http://localhost:5173/"];
+	for (let t = start + 30_000; t < end; t += 30_000) lines.push(`${new Date(t).toLocaleTimeString(undefined, { hourCycle: "h23" })} [vite] hmr update /src/parser.ts`);
+	return lines.join("\n") + "\n";
+}
 type Emit = (type: string, projectId: string, sessionId: string) => void;
 
 const now = () => new Date().toISOString();
@@ -144,7 +165,7 @@ export function createPreviewChats(emit: Emit) {
 			{ id: "always", name: "Always allow", kind: "allow_always" },
 			{ id: "reject", name: "Reject", kind: "reject_once" },
 		] }, "req-1"));
-		chats.set(id, { view: view(id, "orc", "Explain the parser", "needs_input"), conv, timers: [] });
+		chats.set(id, { view: view(id, "orc", "Explain the parser", "needs_input"), conv, timers: [], background: seedBackground() });
 	};
 	seed();
 
@@ -228,6 +249,23 @@ export function createPreviewChats(emit: Emit) {
 					note: "uncommitted changes",
 				};
 				return ok(200, { ok: true, sessionId: chat.view.id });
+			}
+			if (parts[2] === "background-tasks") {
+				const tasks = chat.background ?? [];
+				if (parts.length === 3 && req.method === "GET") {
+					return ok(200, { sessionId: chat.view.id, controllerGeneration: "1", availability: chat.view.isTerminated ? "unavailable" : "ready", observedAt: now(), tasks: chat.view.isTerminated ? [] : structuredClone(tasks) });
+				}
+				const task = tasks.find((t) => t.id === parts[3]);
+				if (parts[4] === "output" && req.method === "GET") {
+					if (!task) return ok(200, { sessionId: chat.view.id, taskId: parts[3], availability: "unavailable", output: "", truncated: false });
+					return ok(200, { sessionId: chat.view.id, taskId: task.id, availability: "ready", output: previewOutput(task), truncated: false });
+				}
+				if (parts[4] === "stop" && req.method === "POST") {
+					if (!task || task.state !== "running") return ok(409, { error: "conflict", code: "BACKGROUND_TASK_NOT_STOPPABLE", message: "this background task cannot be stopped" });
+					Object.assign(task, { state: "stopped", endedAt: now(), stoppable: false });
+					return ok(204, null);
+				}
+				return notFound();
 			}
 			if (parts[2] !== "conversation") return notFound();
 			if (parts.length === 3) return ok(200, structuredClone(chat.conv));

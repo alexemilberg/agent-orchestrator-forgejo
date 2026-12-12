@@ -174,6 +174,38 @@ export interface FileDiffResponse {
 	edits: FileEdit[];
 }
 
+/** One of `BackgroundTasksResponse.tasks`: work the agent left running (a shell or a subagent). */
+export interface BackgroundTask {
+	id: string;
+	runId?: string | null;
+	kind: "shell" | "agent" | "other";
+	description: string;
+	/** The shell command line, when the agent reports one. */
+	command?: string | null;
+	state: "running" | "paused" | "completed" | "failed" | "stopped";
+	startedAt?: string | null;
+	endedAt?: string | null;
+	stoppable: boolean;
+}
+
+/** `GET .../background-tasks`. `unavailable`: the agent is not running or does not report its background work. */
+export interface BackgroundTasksResponse {
+	sessionId: string;
+	controllerGeneration: string;
+	availability: "ready" | "partial" | "unavailable";
+	observedAt?: string | null;
+	tasks: BackgroundTask[];
+}
+
+/** `GET .../background-tasks/{taskId}/output`: the last lines a background shell printed. */
+export interface BackgroundTaskOutputResponse {
+	sessionId: string;
+	taskId: string;
+	availability: "ready" | "unavailable";
+	output: string;
+	truncated: boolean;
+}
+
 export interface ConversationMessage {
 	kind: "message";
 	id: string;

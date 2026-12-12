@@ -2579,3 +2579,100 @@ async fn the_native_driver_offers_settings_titles_and_plan_mode() {
     );
     d.stop().await;
 }
+
+async fn background_tasks(d: &Daemon, sid: &str) -> Value {
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/background-tasks"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test]
+async fn a_chat_lists_reads_and_stops_its_background_tasks() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), native_claude()).await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "bg").await;
+    let sid = spawn_chat(&d, &project_id, "start it in the background").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+
+    let listed = background_tasks(&d, &sid).await;
+    assert_eq!(listed["availability"], "ready", "{listed}");
+    assert_eq!(listed["sessionId"], sid);
+    assert!(listed["observedAt"].is_string());
+    let task = &listed["tasks"][0];
+    assert_eq!(task["id"], "bgfake1");
+    assert_eq!(task["kind"], "shell");
+    assert_eq!(task["state"], "running");
+    assert_eq!(task["command"], "sleep 60");
+    assert_eq!(task["stoppable"], true);
+
+    let (status, output) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/background-tasks/bgfake1/output"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{output}");
+    assert_eq!(output["availability"], "ready");
+    assert_eq!(output["output"], "tick 1\ntick 2\n");
+    assert_eq!(output["truncated"], false);
+
+    let stop = format!("/sessions/{sid}/background-tasks/bgfake1/stop");
+    let (status, body) = d.json(reqwest::Method::POST, &stop, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let listed = background_tasks(&d, &sid).await;
+        if listed["tasks"][0]["state"] == "stopped" {
+            assert_eq!(listed["tasks"][0]["stoppable"], false);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{listed}");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let (status, body) = d.json(reqwest::Method::POST, &stop, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "BACKGROUND_TASK_NOT_STOPPABLE");
+
+    // An ended chat has no agent to ask.
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = background_tasks(&d, &sid).await;
+    assert_eq!(listed["availability"], "unavailable");
+    assert_eq!(listed["tasks"], json!([]));
+    let (status, body) = d.json(reqwest::Method::POST, &stop, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "CHAT_DRIVER_UNAVAILABLE");
+
+    let (status, _) = d
+        .json(
+            reqwest::Method::GET,
+            "/sessions/nope/background-tasks",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn background_tasks_are_unavailable_from_other_agents() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "bgacp").await;
+    let sid = spawn_chat(&d, &project_id, "hello there").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    let listed = background_tasks(&d, &sid).await;
+    assert_eq!(listed["availability"], "unavailable", "{listed}");
+    assert_eq!(listed["tasks"], json!([]));
+    d.stop().await;
+}

@@ -12,7 +12,7 @@ export const INSPECTOR_MIN_WIDTH = 240;
 export const INSPECTOR_MAX_WIDTH = 520;
 export const INSPECTOR_DEFAULT_WIDTH = 300;
 
-export const INSPECTOR_SECTIONS = ["status", "plan", "files", "activity", "workspace"] as const;
+export const INSPECTOR_SECTIONS = ["status", "plan", "running", "files", "activity", "workspace"] as const;
 export type InspectorSection = (typeof INSPECTOR_SECTIONS)[number];
 
 export interface SessionRail {
@@ -36,7 +36,7 @@ export interface RailView {
 type PrefsStorage = Pick<Storage, "getItem" | "setItem">;
 
 export function defaultSections(): Record<InspectorSection, boolean> {
-	return { status: true, plan: true, files: true, activity: true, workspace: true };
+	return { status: true, plan: true, running: true, files: true, activity: true, workspace: true };
 }
 
 export function clampInspectorWidth(value: unknown): number {

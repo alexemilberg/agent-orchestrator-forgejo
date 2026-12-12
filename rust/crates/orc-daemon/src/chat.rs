@@ -78,6 +78,13 @@ pub enum Command {
     Terminate {
         reply: oneshot::Sender<()>,
     },
+    /// An extension request (`_ao/session/...`) for the agent's session; the
+    /// daemon adds `sessionId`. `None`: no agent is running.
+    Extension {
+        method: &'static str,
+        params: Value,
+        reply: oneshot::Sender<Option<Result<Value, AcpError>>>,
+    },
 }
 
 /// A session's `session_updated` event, built from its current row.
@@ -617,6 +624,9 @@ impl Actor {
             | Command::Restart { reply, .. } => {
                 let _ = reply.send(Err(driver_unavailable()));
             }
+            Command::Extension { reply, .. } => {
+                let _ = reply.send(None);
+            }
             Command::Terminate { reply } => {
                 let id = self.session_id.clone();
                 self.commit(move |c| {
@@ -836,6 +846,21 @@ impl Actor {
             Command::Restart { reply, .. } => {
                 // Handled in `serve`, which owns the process.
                 let _ = reply.send(Err(driver_unavailable()));
+            }
+            Command::Extension {
+                method,
+                mut params,
+                reply,
+            } => {
+                let Some(client) = self.client.clone() else {
+                    let _ = reply.send(None);
+                    return;
+                };
+                params["sessionId"] = json!(self.provider_session);
+                // Answered off the loop: the agent's updates keep flowing meanwhile.
+                tokio::spawn(async move {
+                    let _ = reply.send(Some(client.request(method, params).await));
+                });
             }
             Command::Terminate { reply } => {
                 // Handled in `serve`, which owns the process.
