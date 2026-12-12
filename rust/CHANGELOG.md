@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.6.0...orc-v0.7.0) (2026-12-12)
+
+
+### Features
+
+* **rust:** auto-hide the window title bar on Windows and Linux ([665f9da](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/665f9daa378026b71676d9812547227ece217a31))
+* **rust:** peek hidden sidebars and auto-hide the title bar ([b961ade](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/b961ade29a548197a583e80e7e536ef0f933c573))
+* **rust:** peek hidden sidebars from the window edge ([4a08f27](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4a08f273d68200c9df87ce3c62e1073c9bc9f750))
+
 ## [0.6.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.5.0...orc-v0.6.0) (2026-12-11)
 
 
