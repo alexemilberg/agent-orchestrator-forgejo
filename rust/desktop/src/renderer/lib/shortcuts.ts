@@ -23,6 +23,16 @@ export function isPaletteShortcut(e: KeyLike, mac = isMac): boolean {
 	return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 
+/** Ctrl+, (Cmd+, on macOS) opens Settings. */
+export function settingsShortcutLabel(mac = isMac): string {
+	return mac ? "⌘," : "Ctrl+,";
+}
+
+export function isSettingsShortcut(e: KeyLike, mac = isMac): boolean {
+	if (e.key !== "," || e.altKey || e.shiftKey || e.isComposing) return false;
+	return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+
 /** Which panel a key press toggles, if any. */
 export function panelShortcut(e: KeyLike, mac = isMac): PanelShortcut | null {
 	if (e.key.toLowerCase() !== "b" || e.altKey || e.isComposing) return null;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn } from "../../shared/bridge";
-import { buildTimeline, presentTimeline, workLabel, type TimelineEntry, type TimelineItem } from "./timeline";
+import { buildTimeline, presentTimeline, queuedMessages, workLabel, type TimelineEntry, type TimelineItem } from "./timeline";
 
 const base: ConversationSnapshot = { conversationId: "c", sessionId: "c", controller: "ready", title: "", latestSequence: 0, turns: [], messages: [], activities: [] };
 const msg = (id: string, sequence: number, turnId: string, role: "user" | "assistant" = "user") =>
@@ -35,6 +35,47 @@ describe("buildTimeline", () => {
 			activities: [act("a1", 3, "t1")],
 		});
 		expect(items.map((i) => i.key)).toEqual(["m1", "a1", "end-t1", "m2", "end-t2", "m3"]);
+	});
+
+	it("leaves out a message still queued, and lists it in queuedMessages", () => {
+		const conversation: ConversationSnapshot = {
+			...base,
+			turns: [
+				{ id: "t1", state: "running", requestedAt: "", anchorSequence: 1 },
+				{ id: "t2", state: "queued", requestedAt: "", anchorSequence: 3 },
+				{ id: "t3", state: "queued", requestedAt: "", anchorSequence: 5 },
+			],
+			messages: [msg("m1", 1, "t1"), msg("q2", 3, "t2"), msg("q3", 5, "t3")],
+			activities: [act("a1", 2, "t1"), act("a2", 4, "t1")],
+		};
+		expect(buildTimeline(conversation).map((i) => i.key)).toEqual(["m1", "a1", "a2"]);
+		expect(queuedMessages(conversation).map((m) => m.id)).toEqual(["q2", "q3"]);
+	});
+
+	it("moves a message sent mid-turn to just before its own turn's reply", () => {
+		const items = buildTimeline({
+			...base,
+			turns: [
+				{ id: "t1", state: "interrupted", requestedAt: "", anchorSequence: 1 },
+				{ id: "t2", state: "completed", requestedAt: "", anchorSequence: 3 },
+			],
+			messages: [msg("m1", 1, "t1"), msg("m2", 3, "t2"), msg("r2", 5, "t2", "assistant")],
+			activities: [act("a1", 2, "t1"), act("a2", 4, "t1")],
+		});
+		expect(items.map((i) => i.key)).toEqual(["m1", "a1", "a2", "end-t1", "m2", "r2"]);
+	});
+
+	it("keeps a started turn's message at the bottom until it replies", () => {
+		const items = buildTimeline({
+			...base,
+			turns: [
+				{ id: "t1", state: "completed", requestedAt: "", anchorSequence: 1 },
+				{ id: "t2", state: "running", requestedAt: "", anchorSequence: 3 },
+			],
+			messages: [msg("m1", 1, "t1"), msg("m2", 3, "t2"), msg("r1", 4, "t1", "assistant")],
+			activities: [act("a1", 2, "t1")],
+		});
+		expect(items.map((i) => i.key)).toEqual(["m1", "a1", "r1", "m2"]);
 	});
 
 	it("places the note at the turn's anchor when it has no items", () => {

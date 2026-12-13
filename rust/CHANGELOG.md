@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.11.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.10.0...orc-v0.11.0) (2026-12-12)
+
+
+### Features
+
+* **rust:** show queued messages until the agent reads them ([ade578f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/ade578f55770b0db0ac49bc5685c022171533d84))
+* **rust:** show queued messages until the agent reads them ([a453965](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/a4539651e9374b59dbbf12082f443db9b642aee5))
+
+## [0.10.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.9.0...orc-v0.10.0) (2026-12-12)
+
+
+### Features
+
+* **rust:** settings window, and open worktrees in Neovim ([162feff](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/162feffa734f3fe73e2365bdedbc79bad799f4e2))
+* **rust:** settings window, and open worktrees in Neovim ([a7f4690](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/a7f469042566a1c86ec2e191868861e7883d5ea0))
+
+## [0.9.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.8.0...orc-v0.9.0) (2026-12-12)
+
+
+### Features
+
+* **rust:** colour sidebar chat rows by status ([a2e5e75](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/a2e5e75e9a065dff0cf8083c92444964f433145f))
+* **rust:** colour sidebar chat rows by status ([b51a1c6](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/b51a1c66a6893273738a7a663f76ad113d8b8be1))
+
 ## [0.8.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.7.0...orc-v0.8.0) (2026-12-12)
 
 

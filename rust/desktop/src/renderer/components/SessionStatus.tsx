@@ -28,9 +28,10 @@ export function SessionGlyph({ session, className }: { session: Pick<SessionView
 			);
 		case "exited":
 		case "terminated":
-			return <span role="img" aria-label={label} className={cn("inline-block size-2 shrink-0 rounded-full border border-passive", className)} />;
+			// Drawn in currentColor, so a `text-*` class recolours the dots as it does the other glyphs.
+			return <span role="img" aria-label={label} className={cn("inline-block size-2 shrink-0 rounded-full border border-current text-passive", className)} />;
 		default:
-			return <span role="img" aria-label={label} className={cn("inline-block size-2 shrink-0 rounded-full bg-passive", className)} />;
+			return <span role="img" aria-label={label} className={cn("inline-block size-2 shrink-0 rounded-full bg-current text-passive", className)} />;
 	}
 }
 
