@@ -3,6 +3,7 @@ import { getBridge } from "./bridge";
 import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { ChatPage } from "./components/ChatPage";
+import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
@@ -145,6 +146,13 @@ export function App() {
 					) : null}
 					<main className="flex min-w-0 flex-1 flex-col">{page}</main>
 				</div>
+				<CommandPalette
+					projects={projects}
+					sessions={allSessions}
+					currentProjectId={project?.id ?? null}
+					onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
+					onOpenProject={(id) => go(() => openProject(id))}
+				/>
 			</WindowFrame>
 		</SidebarProvider>
 	);
