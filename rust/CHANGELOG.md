@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.11.0...orc-v0.12.0) (2026-12-14)
+
+
+### Features
+
+* **rust:** move the window by dragging the tab header ([22565ee](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/22565eef27544b3884a8ccc95a71ed6352cc2b9e))
+* **rust:** move the window by dragging the tab header ([8302f67](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/8302f67c6300e5b32b6103a89a11663227e91a92))
+
 ## [0.11.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.10.0...orc-v0.11.0) (2026-12-12)
 
 
