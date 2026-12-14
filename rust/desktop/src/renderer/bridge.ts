@@ -153,6 +153,7 @@ function previewBridge(): OrcBridge {
 		},
 		getWindowBounds: async () => ({ x: 0, y: 0, width: 1100, height: 720 }),
 		setWindowBounds: async () => true,
+		getCursorPoint: async () => null,
 		// A browser tab with the chat route. Its in-memory daemon starts fresh,
 		// so only the seeded chat is there.
 		openChatWindow: async (target) => {

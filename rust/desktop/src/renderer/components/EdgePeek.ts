@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { getBridge } from "../bridge";
 import { atPeekEdge, insideBox, PEEK_CLOSE_DELAY, PEEK_IGNORE, type PeekSide } from "../lib/edge-peek";
+
+/** How often, in ms, to ask where the pointer is while it is over a page's drag region. */
+const FOLLOW_INTERVAL = 40;
+/** The same while it is out of the window and a panel is up. */
+const FOLLOW_OUTSIDE_INTERVAL = 150;
 
 export interface EdgePeek {
 	/** The area whose edge the pointer rests on; the sidebar overlays it. */
@@ -25,7 +31,8 @@ export interface PeekOverlay {
  * not show; mounting while shown slides in from there too.
  */
 export function peekOverlayClass(side: PeekSide, shown: boolean): string {
-	const base = "absolute inset-y-0 z-20 shadow-(--shadow-popover) transition-transform duration-panel ease-out motion-reduce:transition-none";
+	// `peek-shown` takes the page bar's drag region away from under it (styles.css).
+	const base = `${shown ? "peek-shown " : ""}absolute inset-y-0 z-20 shadow-(--shadow-popover) transition-transform duration-panel ease-out motion-reduce:transition-none`;
 	if (side === "left") {
 		return `${base} left-0 ${shown ? "translate-x-0 starting:translate-x-[calc(-100%-16px)]" : "translate-x-[calc(-100%-16px)]"}`;
 	}
@@ -105,17 +112,142 @@ export function useEdgePeek(side: PeekSide, enabled: boolean): EdgePeek {
 			else if (showing && overPanel(e)) clearClose();
 			else if (showing) scheduleHide();
 		};
+		// Over a drag region the page gets no pointer moves, so the window's
+		// cursor stands in for them (see followCursor). While the window is
+		// being dragged, a button is down: do not peek then. Says whether the
+		// panel is still up, so the cursor stays followed until it is gone.
+		const onCursor = (x: number, y: number, dragging: boolean): boolean => {
+			const box = anchorRef.current?.getBoundingClientRect();
+			if (!box) return showing;
+			const edge = atPeekEdge(side, box, x, y);
+			if (!showing) {
+				if (edge && !dragging) show();
+				return showing;
+			}
+			const panel = panelRef.current?.getBoundingClientRect();
+			if (edge || (panel !== undefined && insideBox(panel, x, y))) clearClose();
+			else scheduleHide();
+			return showing;
+		};
 
 		window.addEventListener("pointermove", onMove);
 		document.documentElement.addEventListener("mouseleave", onLeave);
+		const unfollow = followCursor(onCursor);
 		return () => {
 			clearClose();
+			unfollow();
 			window.removeEventListener("pointermove", onMove);
 			document.documentElement.removeEventListener("mouseleave", onLeave);
 		};
 	}, [side, enabled]);
 
 	return { anchorRef, panelRef, shown, mounted };
+}
+
+/** Takes the pointer's place; says whether its panel is up. */
+type CursorListener = (x: number, y: number, dragging: boolean) => boolean;
+
+const cursorListeners = new Set<CursorListener>();
+/** Bumped on each start and stop, so a poll from an earlier run drops its answer. */
+let followRun = 0;
+let following = false;
+let followTimer = 0;
+
+/**
+ * Tells `listener` where the pointer is while the page cannot see it: from
+ * the moment it leaves the page until it is back over the page, or out of the
+ * window with no panel up, or the window loses focus (another app may be over
+ * it then), or the window cannot say. Not by drag region: the window's 1px
+ * border between them is neither, and a quick move across it must not end the
+ * run. One poll serves every listener. `dragging` is set while the user moves
+ * the window, or for a run that began with a button held (a selection dragged
+ * out): the window cannot report its buttons. Returns an unsubscribe.
+ */
+function followCursor(listener: CursorListener): () => void {
+	if (cursorListeners.size === 0) {
+		window.addEventListener("pointermove", onPageMove);
+		window.addEventListener("blur", stopFollowing);
+		document.documentElement.addEventListener("mouseleave", startFollowing);
+	}
+	cursorListeners.add(listener);
+	return () => {
+		cursorListeners.delete(listener);
+		if (cursorListeners.size > 0) return;
+		stopFollowing();
+		window.removeEventListener("pointermove", onPageMove);
+		window.removeEventListener("blur", stopFollowing);
+		document.documentElement.removeEventListener("mouseleave", startFollowing);
+	};
+}
+
+/**
+ * The pointer is back over the page. A move that lands on a drag region is
+ * not that: Chromium makes one up when the page slides under a still pointer
+ * (the title bar pushing it down), at the pointer's last known place, which
+ * the window may since have taken.
+ */
+function onPageMove(e: PointerEvent) {
+	if (!following) return;
+	if (e.target instanceof Element && inDragRegion(e.target)) return;
+	stopFollowing();
+}
+
+/**
+ * Whether the window drags by `el`: the nearest element that sets an app
+ * region decides. Read from the computed style, so a bar that has given up
+ * its region (a peeking sidebar or a dialog over it, styles.css) is not one.
+ */
+function inDragRegion(el: Element): boolean {
+	for (let node: Element | null = el; node; node = node.parentElement) {
+		const style = getComputedStyle(node);
+		const region = style.getPropertyValue("app-region") || style.getPropertyValue("-webkit-app-region");
+		if (region === "drag") return true;
+		if (region === "no-drag") return false;
+	}
+	return false;
+}
+
+function stopFollowing() {
+	if (!following) return;
+	following = false;
+	followRun++;
+	window.clearTimeout(followTimer);
+}
+
+function startFollowing(e: MouseEvent) {
+	// Unfocused, another app may be over the window, where the pointer is not ours.
+	if (following || !document.hasFocus()) return;
+	following = true;
+	const run = ++followRun;
+	const bridge = getBridge();
+	const held = e.buttons !== 0;
+	const poll = () => {
+		bridge
+			.getCursorPoint()
+			.then((point) => {
+				if (run !== followRun) return;
+				if (!point) return stopFollowing();
+				let panelUp = false;
+				for (const listener of cursorListeners) {
+					if (listener(point.x, point.y, held || point.moving)) panelUp = true;
+				}
+				if (run !== followRun) return;
+				// Out of the window with a panel up (left through its edge), it
+				// only has to notice the pointer coming back or going elsewhere.
+				if (insideWindow(point.x, point.y)) followTimer = window.setTimeout(poll, FOLLOW_INTERVAL);
+				else if (panelUp) followTimer = window.setTimeout(poll, FOLLOW_OUTSIDE_INTERVAL);
+				else stopFollowing();
+			})
+			// A failed poll ends the run, so the next leave starts a new one.
+			.catch(() => {
+				if (run === followRun) stopFollowing();
+			});
+	};
+	poll();
+}
+
+function insideWindow(x: number, y: number): boolean {
+	return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight;
 }
 
 /** A menu, popover or dialog is up (tooltips aside): the sidebar may have opened it, so it stays. */

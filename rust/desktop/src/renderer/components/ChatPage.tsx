@@ -151,7 +151,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	return (
 		<div ref={peek.anchorRef} className="relative flex min-h-0 flex-1">
 			<div className="flex min-w-0 flex-1 flex-col">
-				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-0")}>
+				<header className={cn("page-drag flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-0")}>
 					<div className="flex h-full min-w-0 flex-1 items-center gap-1">
 						<SidebarToggle when="closed" />
 						<TabStrip label="Chat tabs" className="flex-1">
