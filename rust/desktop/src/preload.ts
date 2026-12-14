@@ -3,7 +3,7 @@ import { IPC, type OrcBridge, type ChangeEvent, type DaemonRequest, type DaemonS
 import type { ChatWindowTarget } from "./shared/chat-window";
 import type { OpenInResult, OpenTargets } from "./shared/open-in";
 import type { WindowTheme } from "./shared/window-theme";
-import type { DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
+import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
 
 const bridge: OrcBridge = {
 	getDaemonState: () => ipcRenderer.invoke(IPC.getState),
@@ -42,6 +42,7 @@ const bridge: OrcBridge = {
 	windowControl: (action: WindowControl) => ipcRenderer.invoke(IPC.windowControl, action) as Promise<boolean>,
 	getWindowBounds: () => ipcRenderer.invoke(IPC.windowGetBounds) as Promise<WindowBounds>,
 	setWindowBounds: (bounds: WindowBounds) => ipcRenderer.invoke(IPC.windowSetBounds, bounds) as Promise<boolean>,
+	getCursorPoint: () => ipcRenderer.invoke(IPC.windowCursorPoint) as Promise<CursorPoint | null>,
 	openChatWindow: (target: ChatWindowTarget) => ipcRenderer.invoke(IPC.windowOpenChat, target) as Promise<boolean>,
 	getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState) as Promise<UpdateState>,
 	onUpdateState: (listener) => {

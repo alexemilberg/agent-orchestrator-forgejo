@@ -1,6 +1,6 @@
 import type { ChatWindowTarget } from "./chat-window";
 import type { OpenInResult, OpenTargets } from "./open-in";
-import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
+import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 import type { WindowTheme } from "./window-theme";
 
 // The contract between the main process and the renderer.
@@ -341,6 +341,8 @@ export interface OrcBridge {
 	getWindowBounds(): Promise<WindowBounds>;
 	/** Moves or resizes the window. False when the bounds were rejected. */
 	setWindowBounds(bounds: WindowBounds): Promise<boolean>;
+	/** Where the pointer is in the page's coordinates, even outside the page or over a drag region. Null without a window. */
+	getCursorPoint(): Promise<CursorPoint | null>;
 	/** Opens a chat in a window of its own, or brings its window forward. False when refused. */
 	openChatWindow(target: ChatWindowTarget): Promise<boolean>;
 	getUpdateState(): Promise<UpdateState>;
@@ -372,6 +374,7 @@ export const IPC = {
 	windowControl: "orc:window:control",
 	windowGetBounds: "orc:window:get-bounds",
 	windowSetBounds: "orc:window:set-bounds",
+	windowCursorPoint: "orc:window:cursor-point",
 	windowOpenChat: "orc:window:open-chat",
 	updateGetState: "orc:update:get-state",
 	updateState: "orc:update:state",

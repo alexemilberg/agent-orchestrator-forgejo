@@ -30,7 +30,7 @@ export function Page({
 	const headerToggle = useHeaderSidebarToggle();
 	return (
 		<>
-			<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-4")}>
+			<header className={cn("page-drag flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-4")}>
 				<div className="flex min-w-0 items-center gap-1.5">
 					<SidebarToggle when="closed" />
 					<span className="truncate text-control font-medium">{title}</span>
