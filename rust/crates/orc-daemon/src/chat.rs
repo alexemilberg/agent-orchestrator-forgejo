@@ -1088,7 +1088,7 @@ impl Actor {
             SessionUpdate::AvailableCommands(list) => {
                 let stored = commands::to_stored(&list);
                 // An agent started again reports the same list: compare with
-                // what is stored, so the chat does not look newly active.
+                // what is stored, so it is not written again.
                 if self.commands.is_none() {
                     let id = self.session_id.clone();
                     self.commands = self
@@ -1101,21 +1101,24 @@ impl Actor {
                 if self.commands.as_ref() == Some(&stored) {
                     return;
                 }
-                self.commands = Some(stored.clone());
+                // Not activity, and nothing a client shows: no event. The
+                // list is remembered only once written, so a failed write is
+                // tried again on the agent's next report.
                 let id = self.session_id.clone();
-                self.commit(move |c| {
-                    sessions::update(
-                        c,
-                        &id,
-                        &SessionPatch {
-                            commands: Some(stored),
-                            ..Default::default()
-                        },
-                        Utc::now(),
-                    )
-                    .map(|_| ())
-                })
-                .await;
+                let value = stored.clone();
+                match self
+                    .store
+                    .write(move |c| {
+                        sessions::set_commands(c, &id, &value, Utc::now())
+                            .map(|()| ((), Vec::new()))
+                    })
+                    .await
+                {
+                    Ok(_) => self.commands = Some(stored),
+                    Err(err) => {
+                        tracing::error!(session = %self.session_id, error = %format!("{err:#}"), "could not record the agent's commands");
+                    }
+                }
                 return;
             }
             SessionUpdate::Usage { used, size } => {

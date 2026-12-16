@@ -96,7 +96,6 @@ pub struct SessionPatch {
     pub config_options: Option<String>,
     pub context_used: Option<i64>,
     pub context_window: Option<i64>,
-    pub commands: Option<String>,
 }
 
 pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
@@ -105,9 +104,10 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
              workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
              workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
              last_turn_error, latest_sequence, created_at, updated_at, last_activity_at,
-             model, permission_mode, config_options, context_used, context_window, commands)
+             model, permission_mode, config_options, context_used, context_window, commands, commands_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
+             CASE WHEN ?28 = '' THEN '' ELSE ?21 END)",
         params![
             s.id,
             s.project_id,
@@ -200,8 +200,6 @@ pub fn update(
              config_options      = COALESCE(?19, config_options),
              context_used        = COALESCE(?20, context_used),
              context_window      = COALESCE(?21, context_window),
-             commands            = COALESCE(?22, commands),
-             commands_at         = CASE WHEN ?22 IS NULL THEN commands_at ELSE ?8 END,
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -227,7 +225,6 @@ pub fn update(
             patch.config_options,
             patch.context_used,
             patch.context_window,
-            patch.commands,
         ],
     )
     .context("update session")?;
@@ -245,6 +242,17 @@ pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<
     )
     .optional()
     .context("latest config options")
+}
+
+/// Records the slash commands the chat's agent reported, and when. Not
+/// activity: `updated_at` stays, as nothing the chat shows changed.
+pub fn set_commands(conn: &Connection, id: &str, commands: &str, now: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET commands = ?2, commands_at = ?3 WHERE id = ?1",
+        params![id, commands, format_time(now)],
+    )
+    .context("set session commands")?;
+    Ok(())
 }
 
 /// The slash commands a `harness` agent reported most recently (JSON, as

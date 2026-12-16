@@ -551,13 +551,13 @@ mod tests {
                 sessions::insert(c, &session("p-1", "p", 1))?;
                 sessions::insert(c, &session("q-1", "q", 1))?;
                 assert_eq!(sessions::latest_commands(c, "claude-code", "p")?, None);
-                let commands = |list: &str| SessionPatch {
-                    commands: Some(list.into()),
-                    ..Default::default()
-                };
-                sessions::update(c, "p-1", &commands(r#"[{"name":"p"}]"#), Utc::now())?;
+                let before = sessions::get(c, "p-1")?.unwrap().updated_at;
+                sessions::set_commands(c, "p-1", r#"[{"name":"p"}]"#, Utc::now())?;
+                let got = sessions::get(c, "p-1")?.unwrap();
+                assert_eq!(got.commands, r#"[{"name":"p"}]"#);
+                assert_eq!(got.updated_at, before, "not activity");
                 let later = Utc::now() + chrono::Duration::seconds(5);
-                sessions::update(c, "q-1", &commands(r#"[{"name":"q"}]"#), later)?;
+                sessions::set_commands(c, "q-1", r#"[{"name":"q"}]"#, later)?;
                 assert_eq!(
                     sessions::latest_commands(c, "claude-code", "p")?.as_deref(),
                     Some(r#"[{"name":"p"}]"#),
@@ -581,7 +581,7 @@ mod tests {
                     "ordered by when the list was reported"
                 );
                 // An empty list is never the one offered.
-                sessions::update(c, "q-1", &commands("[]"), latest)?;
+                sessions::set_commands(c, "q-1", "[]", latest)?;
                 assert_eq!(
                     sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
                     Some(r#"[{"name":"p"}]"#)
@@ -591,9 +591,15 @@ mod tests {
                 let mut old = session("r-1", "r", 1);
                 old.harness = String::new();
                 old.commands = r#"[{"name":"old"}]"#.into();
+                old.updated_at = latest + chrono::Duration::seconds(5);
                 sessions::insert(c, &old)?;
                 assert_eq!(
                     sessions::latest_commands(c, "claude-code", "r")?.as_deref(),
+                    Some(r#"[{"name":"old"}]"#)
+                );
+                // Inserted with a list, it is dated like one reported then.
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
                     Some(r#"[{"name":"old"}]"#)
                 );
                 assert_eq!(sessions::latest_commands(c, "cursor", "r")?, None);
