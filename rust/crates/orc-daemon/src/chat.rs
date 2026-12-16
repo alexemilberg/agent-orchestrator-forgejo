@@ -39,7 +39,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{diff_stats, file_diff};
+use crate::{commands, diff_stats, file_diff};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::agent::Harness;
@@ -1080,6 +1080,25 @@ impl Actor {
                 self.save_settings().await;
                 return;
             }
+            SessionUpdate::AvailableCommands(list) => {
+                // Written on every report, unchanged or not: `commands_at`
+                // says how fresh the list is (see `commands`). Not activity,
+                // and nothing a client shows, so no event; a failed write is
+                // simply tried again on the agent's next report.
+                let stored = commands::to_stored(&list);
+                let id = self.session_id.clone();
+                if let Err(err) = self
+                    .store
+                    .write(move |c| {
+                        sessions::set_commands(c, &id, &stored, Utc::now())
+                            .map(|()| ((), Vec::new()))
+                    })
+                    .await
+                {
+                    tracing::error!(session = %self.session_id, error = %format!("{err:#}"), "could not record the agent's commands");
+                }
+                return;
+            }
             SessionUpdate::Usage { used, size } => {
                 let id = self.session_id.clone();
                 let (used, size) = (
@@ -1274,6 +1293,7 @@ impl Actor {
             | SessionUpdate::ConfigOptions(_)
             | SessionUpdate::CurrentMode { .. }
             | SessionUpdate::Usage { .. }
+            | SessionUpdate::AvailableCommands(_)
             | SessionUpdate::Other { .. } => {}
         }
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -12,6 +12,7 @@ import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { useSlashMenu } from "./SlashCommandMenu";
 
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code" };
 
@@ -166,6 +167,9 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 	};
 	const agentName = harnessName(harness);
 	const { open, ended } = useMemo(() => splitEnded(sessions), [sessions]);
+	// What this agent last offered in the project: a new chat's agent has not reported its own yet.
+	const area = useRef<HTMLTextAreaElement>(null);
+	const slash = useSlashMenu({ text: prompt, setText: setPrompt, area, source: { agent: harness, projectId }, enabled: !disabled, placement: "below" });
 
 	const start = async () => {
 		const text = prompt.trim();
@@ -187,13 +191,20 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 			<h2 id="chats-heading" className="m-0 text-subtitle font-semibold">
 				Chats
 			</h2>
-			<div className="flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+			<div className="relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+				{slash.menu}
 				<textarea
+					ref={area}
 					rows={2}
 					value={prompt}
 					disabled={disabled}
-					onChange={(e) => setPrompt(e.target.value)}
+					onChange={(e) => {
+						setPrompt(e.target.value);
+						slash.noteCaret();
+					}}
+					{...slash.textareaProps}
 					onKeyDown={(e) => {
+						if (slash.onKeyDown(e)) return;
 						if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 							e.preventDefault();
 							void start();

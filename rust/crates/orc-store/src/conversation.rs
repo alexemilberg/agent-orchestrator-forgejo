@@ -483,6 +483,7 @@ mod tests {
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),
+            commands: String::new(),
             context_used: 0,
             context_window: 0,
         }
@@ -536,6 +537,72 @@ mod tests {
                     "the most recently updated chat's catalog"
                 );
                 assert_eq!(sessions::latest_config_options(c, "codex")?, None);
+                Ok(((), Vec::<NewEvent>::new()))
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn latest_commands_prefer_the_same_project() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .write(|c| {
+                sessions::insert(c, &session("p-1", "p", 1))?;
+                sessions::insert(c, &session("q-1", "q", 1))?;
+                assert_eq!(sessions::latest_commands(c, "claude-code", "p")?, None);
+                let before = sessions::get(c, "p-1")?.unwrap().updated_at;
+                sessions::set_commands(c, "p-1", r#"[{"name":"p"}]"#, Utc::now())?;
+                let got = sessions::get(c, "p-1")?.unwrap();
+                assert_eq!(got.commands, r#"[{"name":"p"}]"#);
+                assert_eq!(got.updated_at, before, "not activity");
+                let later = Utc::now() + chrono::Duration::seconds(5);
+                sessions::set_commands(c, "q-1", r#"[{"name":"q"}]"#, later)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "p")?.as_deref(),
+                    Some(r#"[{"name":"p"}]"#),
+                    "the project's own, though older"
+                );
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    Some(r#"[{"name":"q"}]"#),
+                    "else the newest"
+                );
+                // Other activity later in p-1 does not make its list the newer one.
+                let rename = SessionPatch {
+                    display_name: Some("renamed".into()),
+                    ..Default::default()
+                };
+                let latest = Utc::now() + chrono::Duration::seconds(10);
+                sessions::update(c, "p-1", &rename, latest)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    Some(r#"[{"name":"q"}]"#),
+                    "ordered by when the list was reported"
+                );
+                // An empty list is never the one offered.
+                sessions::set_commands(c, "q-1", "[]", latest)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    Some(r#"[{"name":"p"}]"#)
+                );
+                assert_eq!(sessions::latest_commands(c, "cursor", "p")?, None);
+                // A row from before harnesses were recorded is Claude Code's.
+                let mut old = session("r-1", "r", 1);
+                old.harness = String::new();
+                old.commands = r#"[{"name":"old"}]"#.into();
+                old.updated_at = latest + chrono::Duration::seconds(5);
+                sessions::insert(c, &old)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "r")?.as_deref(),
+                    Some(r#"[{"name":"old"}]"#)
+                );
+                // Inserted with a list, it is dated like one reported then.
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    Some(r#"[{"name":"old"}]"#)
+                );
+                assert_eq!(sessions::latest_commands(c, "cursor", "r")?, None);
                 Ok(((), Vec::<NewEvent>::new()))
             })
             .await

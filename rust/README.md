@@ -301,6 +301,25 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
   `contextWindow`; null until reported). The agent changing mode on its own
   (`current_mode_update`, leaving plan mode) is recorded.
 
+### Slash commands and skills
+
+Agents report the slash commands they accept, skills and custom commands
+included, in ACP `available_commands_update`, and run one when a prompt
+starts with `/name`. The daemon stores each chat's latest list and when it
+was reported (migrations 8 and 9) and serves it in the Go shape,
+`{skills: [{name, displayName, description, inputHint?, source: "agent"}]}`:
+
+- `GET /api/v1/sessions/{id}/conversation/skills`: the chat's list; before
+  its agent has reported one, what the same agent last reported in the
+  chat's project, else in any project.
+- `GET /api/v1/agents/{agent}/skills?projectId=` (for a new chat): the same
+  fallback.
+
+There is no endpoint to run one: the composer offers the list when a
+message starts with `/`, and the text goes to the agent as typed. Claude
+Code's commands that only work in its terminal are left out of the list
+(`orc-claude`).
+
 Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
 `bypassPermissions` and `plan`; its `dontAsk` has no Go name and is not
 offered. For OpenCode they map to the `orc-*` agents above and its own `plan`

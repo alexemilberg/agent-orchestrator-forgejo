@@ -1,4 +1,15 @@
-import type { AgentAccount, ApiErrorBody, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
+import type {
+	AgentAccount,
+	ApiErrorBody,
+	ConversationSkillsResponse,
+	ConversationSnapshot,
+	FileDiffResponse,
+	ModelsResponse,
+	Project,
+	ProjectSummary,
+	SessionView,
+	TurnSettings,
+} from "../../shared/bridge";
 import { getBridge } from "../bridge";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -39,6 +50,10 @@ export const api = {
 	listAgentAccounts: (refresh = false) => call<{ accounts: AgentAccount[] }>("GET", `/api/v1/agents/accounts${refresh ? "?refresh=true" : ""}`),
 	getAgentModels: (agent: string) => call<ModelsResponse>("GET", `/api/v1/agents/${encodeURIComponent(agent)}/models`),
 	getSessionModels: (id: string) => call<ModelsResponse>("GET", `${sessionPath(id)}/conversation/models`),
+	/** The slash commands a new chat with `agent` in the project will likely be offered. */
+	getAgentSkills: (agent: string, projectId: string) =>
+		call<ConversationSkillsResponse>("GET", `/api/v1/agents/${encodeURIComponent(agent)}/skills?projectId=${encodeURIComponent(projectId)}`),
+	getSessionSkills: (id: string) => call<ConversationSkillsResponse>("GET", `${sessionPath(id)}/conversation/skills`),
 	setSessionSettings: (id: string, settings: TurnSettings) => call<TurnSettings>("PATCH", `${sessionPath(id)}/conversation/settings`, settings),
 	endSession: (id: string) => call<{ ok: boolean; sessionId: string }>("DELETE", sessionPath(id)),
 	getConversation: (id: string) => call<ConversationSnapshot>("GET", `${sessionPath(id)}/conversation`),

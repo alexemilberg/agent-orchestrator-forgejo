@@ -38,6 +38,7 @@ import { CHAT_TAB, NO_TABS, closeTab, fileName, openDiff, scopeLabel, selectTab,
 import { displayPath } from "../lib/inspector";
 import { FileDiffView } from "./FileDiffView";
 import { OpenInButton } from "./OpenInButton";
+import { useSlashMenu } from "./SlashCommandMenu";
 import {
 	clampInspectorWidth,
 	loadInspectorPrefs,
@@ -733,7 +734,12 @@ function Composer({
 		if (!res.ok && res.error.code !== "CHAT_NO_ACTIVE_TURN") setError(res.error.message);
 	};
 
+	// A message starting with `/` offers the agent's commands; a busy chat
+	// queues the command like any message, so it runs after the turn.
+	const slash = useSlashMenu({ text, setText, area, source: { sessionId }, enabled: online && disabledReason === null });
+
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (slash.onKeyDown(e)) return;
 		if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 			e.preventDefault();
 			void send();
@@ -743,13 +749,18 @@ function Composer({
 	return (
 		<div className="shrink-0 px-6 py-3">
 			<div className="mx-auto flex w-full max-w-[720px] flex-col gap-1.5">
-				<div className="flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+				<div className="relative flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+					{slash.menu}
 					<textarea
 						ref={area}
 						rows={1}
 						value={text}
 						disabled={disabledReason !== null}
-						onChange={(e) => setText(e.target.value)}
+						onChange={(e) => {
+							setText(e.target.value);
+							slash.noteCaret();
+						}}
+						{...slash.textareaProps}
 						onKeyDown={onKeyDown}
 						aria-label="Message"
 						placeholder={disabledReason ?? placeholder}
