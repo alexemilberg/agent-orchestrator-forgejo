@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.0...orc-v0.12.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **rust:** address review on the out-of-window peek hide ([7976922](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/79769220061d7dd361216358439a9d9d69d4f420))
+* **rust:** hide peeked panels 1.5 s after the pointer leaves the window ([7bcc935](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/7bcc93522b885f7543548c26e4b1845ca1bf9113))
+* **rust:** hide peeked panels after the pointer stays out of the window ([dfeac7e](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/dfeac7eb05bb7b57bd8a2851afc92cd43218f93b))
+* **rust:** hide peeked panels after the pointer stays out of the window ([eb7b668](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/eb7b6689fad3e05d0ea18824d3c3ea7d7ff325ef))
+
 ## [0.12.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.11.0...orc-v0.12.0) (2026-12-14)
 
 
