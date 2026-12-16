@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationSkill } from "../../shared/bridge";
-import { SLASH_MENU_LIMIT, applyCommand, matchCommands, slashQuery } from "./slash-commands";
+import { SLASH_MENU_LIMIT, applyCommand, enterPicks, matchCommands, slashQuery } from "./slash-commands";
 
 const command = (name: string, description = ""): ConversationSkill => ({ name, displayName: name, description, source: "agent" });
 
@@ -46,6 +46,24 @@ describe("matchCommands", () => {
 		const many = Array.from({ length: SLASH_MENU_LIMIT + 5 }, (_, i) => command(`c${i}`));
 		expect(matchCommands(many, "")).toHaveLength(SLASH_MENU_LIMIT);
 		expect(matchCommands(many, "c")).toHaveLength(SLASH_MENU_LIMIT);
+	});
+});
+
+describe("enterPicks", () => {
+	it("completes a name that contains what was typed", () => {
+		expect(enterPicks("", "compact")).toBe(true);
+		expect(enterPicks("co", "compact")).toBe(true);
+		expect(enterPicks("COMP", "compact")).toBe(true);
+		expect(enterPicks("fetch", "mcp:fetch")).toBe(true);
+	});
+
+	it("sends a command typed in full", () => {
+		expect(enterPicks("review", "review")).toBe(false);
+		expect(enterPicks("Review", "review")).toBe(false);
+	});
+
+	it("does not swap in a command matched by its description", () => {
+		expect(enterPicks("summary", "compact")).toBe(false);
 	});
 });
 

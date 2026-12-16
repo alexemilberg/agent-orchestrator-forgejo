@@ -305,9 +305,9 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
 
 Agents report the slash commands they accept, skills and custom commands
 included, in ACP `available_commands_update`, and run one when a prompt
-starts with `/name`. The daemon stores each chat's latest list (migration 8)
-and serves it in the Go shape, `{skills: [{name, displayName, description,
-inputHint?, source: "agent"}]}`:
+starts with `/name`. The daemon stores each chat's latest list and when it
+was reported (migrations 8 and 9) and serves it in the Go shape,
+`{skills: [{name, displayName, description, inputHint?, source: "agent"}]}`:
 
 - `GET /api/v1/sessions/{id}/conversation/skills`: the chat's list; before
   its agent has reported one, what the same agent last reported in the

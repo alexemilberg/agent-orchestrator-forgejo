@@ -201,6 +201,7 @@ pub fn update(
              context_used        = COALESCE(?20, context_used),
              context_window      = COALESCE(?21, context_window),
              commands            = COALESCE(?22, commands),
+             commands_at         = CASE WHEN ?22 IS NULL THEN commands_at ELSE ?8 END,
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -248,15 +249,17 @@ pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<
 
 /// The slash commands a `harness` agent reported most recently (JSON, as
 /// stored), preferring a chat in `project_id`, whose project skills match;
-/// `None` before any chat with it has reported them.
+/// `None` before any chat with it has reported some. Ordered by when the
+/// list was reported (`commands_at`), not by other activity in the chat.
 pub fn latest_commands(
     conn: &Connection,
     harness: &str,
     project_id: &str,
 ) -> Result<Option<String>> {
     conn.query_row(
-        "SELECT commands FROM sessions WHERE harness = ?1 AND commands != ''
-         ORDER BY project_id = ?2 DESC, updated_at DESC LIMIT 1",
+        "SELECT commands FROM sessions
+         WHERE harness = ?1 AND commands != '' AND commands != '[]'
+         ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1",
         [harness, project_id],
         |r| r.get(0),
     )

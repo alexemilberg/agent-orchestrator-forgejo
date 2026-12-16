@@ -42,6 +42,19 @@ export function matchCommands(commands: readonly ConversationSkill[], query: str
 }
 
 /**
+ * Whether Enter should write the highlighted command over what was typed
+ * rather than send the message. Only when its name contains what was typed
+ * and is not exactly it: a command typed in full sends at once, and one
+ * matched only by its description is not swapped in for the user's words.
+ * (Tab always completes.)
+ */
+export function enterPicks(query: string, name: string): boolean {
+	const q = query.toLowerCase();
+	const n = name.toLowerCase();
+	return n !== q && n.includes(q);
+}
+
+/**
  * The message with its leading `/word` replaced by `/name ` (keeping what
  * follows it), and where the caret goes: just after the inserted space.
  */

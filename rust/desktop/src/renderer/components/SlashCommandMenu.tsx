@@ -12,7 +12,7 @@ import { CornerDownLeft } from "lucide-react";
 
 import type { ConversationSkill } from "../../shared/bridge";
 import { useSlashCommands, type SlashCommandSource } from "../hooks";
-import { applyCommand, matchCommands, slashQuery } from "../lib/slash-commands";
+import { applyCommand, enterPicks, matchCommands, slashQuery } from "../lib/slash-commands";
 import { cn } from "../lib/utils";
 import { OPTION_MENU_ROW } from "./ui/option-menu";
 
@@ -58,6 +58,13 @@ export function useSlashMenu({
 	const [opens, setOpens] = useState(0);
 	const pendingCaret = useRef<number | null>(null);
 
+	// Any edit ends a dismissal, so retyping the same text reopens the menu;
+	// so does another chat or agent.
+	useEffect(() => {
+		if (dismissed !== null && text !== dismissed) setDismissed(null);
+	}, [text, dismissed]);
+	const sourceKey = JSON.stringify(source);
+	useEffect(() => setDismissed(null), [sourceKey]);
 	const query = enabled && dismissed !== text ? slashQuery(text, caret) : null;
 	const isOpen = query !== null;
 	useEffect(() => {
@@ -97,10 +104,14 @@ export function useSlashMenu({
 				move(-1);
 				break;
 			case "Enter":
-			case "Tab":
+			case "Tab": {
 				if (e.shiftKey) return false;
-				pick(items[Math.min(highlighted, items.length - 1)]);
+				const target = items[Math.min(highlighted, items.length - 1)];
+				// Enter sends what was typed unless it is the start of the highlighted name.
+				if (e.key === "Enter" && !enterPicks(query ?? "", target.name)) return false;
+				pick(target);
 				break;
+			}
 			case "Escape":
 				setDismissed(text);
 				break;

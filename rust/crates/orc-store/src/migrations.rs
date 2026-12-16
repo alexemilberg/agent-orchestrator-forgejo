@@ -156,6 +156,12 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN commands TEXT NOT NULL DEFAULT '';
     "#,
+    // 9: when the chat's agent last reported its slash commands, so a new
+    // chat is offered the newest list rather than the most active chat's.
+    r#"
+    ALTER TABLE sessions ADD COLUMN commands_at TEXT NOT NULL DEFAULT '';
+    UPDATE sessions SET commands_at = updated_at WHERE commands != '';
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -199,7 +205,7 @@ mod tests {
         assert_eq!(version, LATEST);
         conn.execute(
             "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
-                 model, permission_mode, config_options, context_used, context_window, commands
+                 model, permission_mode, config_options, context_used, context_window, commands, commands_at
              FROM sessions",
             [],
         )

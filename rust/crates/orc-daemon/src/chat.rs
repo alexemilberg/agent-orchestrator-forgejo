@@ -189,7 +189,8 @@ struct Actor {
     /// The agent's settings catalog, as it last reported it.
     catalog: Vec<ConfigOption>,
     /// The slash commands as last stored (see `commands`), so a list the
-    /// agent sends again unchanged is not written again.
+    /// agent sends again unchanged is not written again; read from the
+    /// session on the first report.
     commands: Option<String>,
     /// Written but not yet announced.
     dirty: bool,
@@ -1086,6 +1087,17 @@ impl Actor {
             }
             SessionUpdate::AvailableCommands(list) => {
                 let stored = commands::to_stored(&list);
+                // An agent started again reports the same list: compare with
+                // what is stored, so the chat does not look newly active.
+                if self.commands.is_none() {
+                    let id = self.session_id.clone();
+                    self.commands = self
+                        .store
+                        .read(move |c| Ok(sessions::get(c, &id)?.map(|s| s.commands)))
+                        .await
+                        .ok()
+                        .flatten();
+                }
                 if self.commands.as_ref() == Some(&stored) {
                     return;
                 }

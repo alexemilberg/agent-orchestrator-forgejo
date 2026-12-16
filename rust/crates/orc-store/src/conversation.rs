@@ -568,6 +568,24 @@ mod tests {
                     Some(r#"[{"name":"q"}]"#),
                     "else the newest"
                 );
+                // Other activity later in p-1 does not make its list the newer one.
+                let rename = SessionPatch {
+                    display_name: Some("renamed".into()),
+                    ..Default::default()
+                };
+                let latest = Utc::now() + chrono::Duration::seconds(10);
+                sessions::update(c, "p-1", &rename, latest)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    Some(r#"[{"name":"q"}]"#),
+                    "ordered by when the list was reported"
+                );
+                // An empty list is never the one offered.
+                sessions::update(c, "q-1", &commands("[]"), latest)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    Some(r#"[{"name":"p"}]"#)
+                );
                 assert_eq!(sessions::latest_commands(c, "cursor", "p")?, None);
                 Ok(((), Vec::<NewEvent>::new()))
             })
