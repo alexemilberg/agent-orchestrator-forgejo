@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.13.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.2...orc-v0.13.0) (2026-12-16)
+
+
+### Features
+
+* **rust:** offer the agent's slash commands and skills in the composer ([5a2b009](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/5a2b00901b5b230aee1db6ce9e8a30700ca9f843))
+
+
+### Bug Fixes
+
+* **rust:** rank a fully typed command first and keep the list fresh ([042750f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/042750f90355602f1ea87d87baddf920410c8aa6))
+* **rust:** second review of the slash command menu ([0a42d40](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/0a42d4082aaa3dfab71b4a7474500d36637ff5c3))
+* **rust:** store the agent's commands without marking the chat active ([44c3018](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/44c301803ccfdf5fc90a72a0be48204878241133))
+
 ## [0.12.2](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.1...orc-v0.12.2) (2026-12-16)
 
 
