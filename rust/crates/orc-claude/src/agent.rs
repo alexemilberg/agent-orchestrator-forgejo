@@ -520,13 +520,19 @@ impl Session {
         if let Some(claude) = self.running() {
             return Ok(claude);
         }
-        match self.start(Start::Resume(self.id.clone())).await {
+        let started = match self.start(Start::Resume(self.id.clone())).await {
             // Nothing was said in it yet, so there is nothing to resume.
             Err(err) if err.code == RESOURCE_NOT_FOUND => {
                 self.start(Start::New(self.id.clone())).await
             }
             other => other,
+        };
+        // Started again, it read its skills and commands again: skills
+        // added meanwhile reach the client's `/` menu.
+        if started.is_ok() {
+            self.send_commands();
         }
+        started
     }
 
     /// Relays Claude Code's messages until it exits.

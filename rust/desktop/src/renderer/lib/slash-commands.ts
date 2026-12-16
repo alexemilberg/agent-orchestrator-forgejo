@@ -27,16 +27,20 @@ export function slashQuery(text: string, caret: number): string | null {
 export function matchCommands(commands: readonly ConversationSkill[], query: string): ConversationSkill[] {
 	const q = query.toLowerCase();
 	if (!q) return [...commands];
+	// A name typed in full comes first, so Enter sends it (see `enterPicks`)
+	// rather than completing a longer name the agent happened to list first.
+	const exact: ConversationSkill[] = [];
 	const prefix: ConversationSkill[] = [];
 	const inName: ConversationSkill[] = [];
 	const inDescription: ConversationSkill[] = [];
 	for (const command of commands) {
 		const name = command.name.toLowerCase();
-		if (name.startsWith(q)) prefix.push(command);
+		if (name === q) exact.push(command);
+		else if (name.startsWith(q)) prefix.push(command);
 		else if (name.includes(q)) inName.push(command);
 		else if (command.description?.toLowerCase().includes(q)) inDescription.push(command);
 	}
-	return [...prefix, ...inName, ...inDescription];
+	return [...exact, ...prefix, ...inName, ...inDescription];
 }
 
 /**

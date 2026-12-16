@@ -42,6 +42,13 @@ describe("matchCommands", () => {
 		expect(matchCommands(commands, "zzz")).toEqual([]);
 	});
 
+	it("puts a name typed in full first, so Enter sends it", () => {
+		const listed = [command("review-pr"), command("review")];
+		const ranked = matchCommands(listed, "Review");
+		expect(ranked.map((c) => c.name)).toEqual(["review", "review-pr"]);
+		expect(enterPicks("Review", ranked[0].name)).toBe(false);
+	});
+
 	it("keeps every match, however many", () => {
 		const many = Array.from({ length: 80 }, (_, i) => command(`c${i}`));
 		expect(matchCommands(many, "")).toHaveLength(80);

@@ -149,7 +149,6 @@ pub fn spawn(
         running: None,
         approvals: HashMap::new(),
         catalog: Vec::new(),
-        commands: None,
         dirty: false,
     };
     tokio::spawn(actor.run(launch, commands, on_exit));
@@ -188,10 +187,6 @@ struct Actor {
     approvals: HashMap<String, Approval>,
     /// The agent's settings catalog, as it last reported it.
     catalog: Vec<ConfigOption>,
-    /// The slash commands as last stored (see `commands`), so a list the
-    /// agent sends again unchanged is not written again; read from the
-    /// session on the first report.
-    commands: Option<String>,
     /// Written but not yet announced.
     dirty: bool,
 }
@@ -1086,38 +1081,21 @@ impl Actor {
                 return;
             }
             SessionUpdate::AvailableCommands(list) => {
+                // Written on every report, unchanged or not: `commands_at`
+                // says how fresh the list is (see `commands`). Not activity,
+                // and nothing a client shows, so no event; a failed write is
+                // simply tried again on the agent's next report.
                 let stored = commands::to_stored(&list);
-                // An agent started again reports the same list: compare with
-                // what is stored, so it is not written again.
-                if self.commands.is_none() {
-                    let id = self.session_id.clone();
-                    self.commands = self
-                        .store
-                        .read(move |c| Ok(sessions::get(c, &id)?.map(|s| s.commands)))
-                        .await
-                        .ok()
-                        .flatten();
-                }
-                if self.commands.as_ref() == Some(&stored) {
-                    return;
-                }
-                // Not activity, and nothing a client shows: no event. The
-                // list is remembered only once written, so a failed write is
-                // tried again on the agent's next report.
                 let id = self.session_id.clone();
-                let value = stored.clone();
-                match self
+                if let Err(err) = self
                     .store
                     .write(move |c| {
-                        sessions::set_commands(c, &id, &value, Utc::now())
+                        sessions::set_commands(c, &id, &stored, Utc::now())
                             .map(|()| ((), Vec::new()))
                     })
                     .await
                 {
-                    Ok(_) => self.commands = Some(stored),
-                    Err(err) => {
-                        tracing::error!(session = %self.session_id, error = %format!("{err:#}"), "could not record the agent's commands");
-                    }
+                    tracing::error!(session = %self.session_id, error = %format!("{err:#}"), "could not record the agent's commands");
                 }
                 return;
             }
