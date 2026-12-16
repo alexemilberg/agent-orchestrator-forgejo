@@ -18,6 +18,12 @@ export const PEEK_EDGE = 10;
 export const PEEK_TOP_EDGE = 4;
 /** How long the pointer may stray from the panel before it hides. */
 export const PEEK_CLOSE_DELAY = 120;
+/**
+ * How long the pointer may stay out of the window past the panel's edge
+ * before it hides. Past the edge keeps a panel up (a quick swipe overshoots),
+ * but not for good.
+ */
+export const PEEK_OUTSIDE_DELAY = 3000;
 /** Controls in a side band that the pointer means to use, not to peek past. */
 export const PEEK_IGNORE = 'button, a, input, textarea, select, [role="button"], [role="tab"], [data-slot="scroll-area-thumb"]';
 
