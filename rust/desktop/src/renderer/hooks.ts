@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentAccount, ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
+import type { AgentAccount, ChangeEvent, ConversationSkill, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { api } from "./lib/api";
 import { getBridge } from "./bridge";
 
@@ -21,6 +21,36 @@ export function useModels(sessionId: string | null, key: string, enabled: boolea
 		};
 	}, [sessionId, key, enabled, agent]);
 	return models;
+}
+
+/** Where a composer's slash commands come from: its chat, or a new chat's agent and project. */
+export type SlashCommandSource = { sessionId: string } | { agent: string; projectId: string };
+
+/**
+ * The slash commands to offer in a composer's `/` menu. Loaded when the
+ * source changes and again whenever `key` does (the composer bumps it each
+ * time the menu opens, so skills added meanwhile show up); the last list
+ * stays while a new one loads, and on failure.
+ */
+export function useSlashCommands(source: SlashCommandSource, key: number, enabled: boolean): ConversationSkill[] {
+	const [commands, setCommands] = useState<ConversationSkill[]>([]);
+	const sessionId = "sessionId" in source ? source.sessionId : null;
+	const agent = "agent" in source ? source.agent : null;
+	const projectId = "projectId" in source ? source.projectId : null;
+	// Another chat or agent: its own list, not the last one's.
+	useEffect(() => setCommands([]), [sessionId, agent, projectId]);
+	useEffect(() => {
+		if (!enabled) return;
+		let current = true;
+		const request = sessionId ? api.getSessionSkills(sessionId) : api.getAgentSkills(agent ?? "", projectId ?? "");
+		void request.then((res) => {
+			if (current && res.ok) setCommands(res.data.skills ?? []);
+		});
+		return () => {
+			current = false;
+		};
+	}, [sessionId, agent, projectId, key, enabled]);
+	return commands;
 }
 
 /** How often the sidebar asks for Claude's limits; the daemon keeps a reading as long. */

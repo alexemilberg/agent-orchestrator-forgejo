@@ -1,0 +1,188 @@
+// The composer's `/` menu: the agent's slash commands (skills included),
+// filtered as the user types the first word of a message.
+//
+// Not an OptionMenu: a Radix menu takes focus, and the textarea must keep it
+// so every keystroke still reaches the message and re-filters the list. So
+// it is a plain panel over the composer, wired to the textarea's own keys
+// (the listbox pattern, `aria-activedescendant` on the textarea), drawn with
+// the option menu's panel and rows.
+
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { CornerDownLeft } from "lucide-react";
+
+import type { ConversationSkill } from "../../shared/bridge";
+import { useSlashCommands, type SlashCommandSource } from "../hooks";
+import { applyCommand, matchCommands, slashQuery } from "../lib/slash-commands";
+import { cn } from "../lib/utils";
+import { OPTION_MENU_ROW } from "./ui/option-menu";
+
+export interface SlashMenu {
+	/** The panel, or null while it is closed. Render it inside the composer's `relative` box. */
+	menu: React.ReactNode;
+	/** Call first from the textarea's `onKeyDown`; true when the menu took the key. */
+	onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean;
+	/** Spread onto the textarea. */
+	textareaProps: {
+		onSelect: () => void;
+		"aria-autocomplete": "list";
+		"aria-controls"?: string;
+		"aria-activedescendant"?: string;
+	};
+	/** Call from the textarea's `onChange`, so the menu follows the caret. */
+	noteCaret: () => void;
+}
+
+/**
+ * The `/` menu for a composer whose message is `text`. A pick writes
+ * `/name ` over the first word; the message then goes to the agent as typed.
+ */
+export function useSlashMenu({
+	text,
+	setText,
+	area,
+	source,
+	enabled,
+}: {
+	text: string;
+	setText: (text: string) => void;
+	area: RefObject<HTMLTextAreaElement | null>;
+	source: SlashCommandSource;
+	enabled: boolean;
+}): SlashMenu {
+	const id = useId();
+	const [caret, setCaret] = useState(0);
+	const [highlighted, setHighlighted] = useState(0);
+	// Escape closes the menu for this exact message; typing reopens it.
+	const [dismissed, setDismissed] = useState<string | null>(null);
+	// Bumped each time the menu opens, to load the list again.
+	const [opens, setOpens] = useState(0);
+	const pendingCaret = useRef<number | null>(null);
+
+	const query = enabled && dismissed !== text ? slashQuery(text, caret) : null;
+	const isOpen = query !== null;
+	useEffect(() => {
+		if (isOpen) setOpens((n) => n + 1);
+	}, [isOpen]);
+	const commands = useSlashCommands(source, opens, enabled);
+	const items = query === null ? [] : matchCommands(commands, query);
+	useEffect(() => setHighlighted(0), [query, commands]);
+
+	// A pick moves the caret to after the inserted name, once the text is in.
+	useLayoutEffect(() => {
+		const el = area.current;
+		if (el && pendingCaret.current !== null) {
+			el.setSelectionRange(pendingCaret.current, pendingCaret.current);
+			setCaret(pendingCaret.current);
+			pendingCaret.current = null;
+		}
+	}, [text, area]);
+
+	const noteCaret = () => setCaret(area.current?.selectionStart ?? 0);
+
+	const pick = (command: ConversationSkill) => {
+		const next = applyCommand(text, command.name);
+		pendingCaret.current = next.caret;
+		setText(next.text);
+		area.current?.focus();
+	};
+
+	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (items.length === 0 || e.nativeEvent.isComposing) return false;
+		const move = (by: number) => setHighlighted((i) => (i + by + items.length) % items.length);
+		switch (e.key) {
+			case "ArrowDown":
+				move(1);
+				break;
+			case "ArrowUp":
+				move(-1);
+				break;
+			case "Enter":
+			case "Tab":
+				if (e.shiftKey) return false;
+				pick(items[Math.min(highlighted, items.length - 1)]);
+				break;
+			case "Escape":
+				setDismissed(text);
+				break;
+			default:
+				return false;
+		}
+		e.preventDefault();
+		return true;
+	};
+
+	const listId = `${id}-slash`;
+	const optionId = (i: number) => `${listId}-${i}`;
+	const open = items.length > 0;
+	return {
+		menu: open ? <SlashCommandList id={listId} optionId={optionId} items={items} highlighted={highlighted} onPick={pick} onHover={setHighlighted} /> : null,
+		onKeyDown,
+		noteCaret,
+		textareaProps: {
+			onSelect: noteCaret,
+			"aria-autocomplete": "list",
+			"aria-controls": open ? listId : undefined,
+			"aria-activedescendant": open ? optionId(highlighted) : undefined,
+		},
+	};
+}
+
+function SlashCommandList({
+	id,
+	optionId,
+	items,
+	highlighted,
+	onPick,
+	onHover,
+}: {
+	id: string;
+	optionId: (index: number) => string;
+	items: ConversationSkill[];
+	highlighted: number;
+	onPick: (command: ConversationSkill) => void;
+	onHover: (index: number) => void;
+}) {
+	const list = useRef<HTMLUListElement>(null);
+	// Keep a row moved to by keyboard in view.
+	useEffect(() => {
+		list.current?.querySelector<HTMLElement>(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: "nearest" });
+	}, [highlighted]);
+
+	return (
+		<div
+			// Over the composer, as wide as it up to a readable line.
+			className="absolute bottom-full left-0 z-overlay mb-1.5 settings-menu-surface w-full max-w-[min(480px,100%)]"
+			// The textarea keeps focus: a press here must not take it on its way to the click.
+			onMouseDown={(e) => e.preventDefault()}
+		>
+			<ul ref={list} id={id} role="listbox" aria-label="Slash commands" className="m-0 flex list-none flex-col p-0">
+				{items.map((command, i) => {
+					const active = i === highlighted;
+					return (
+						<li
+							key={command.name}
+							id={optionId(i)}
+							role="option"
+							aria-selected={active}
+							data-index={i}
+							data-active={active || undefined}
+							onClick={() => onPick(command)}
+							onMouseMove={() => !active && onHover(i)}
+							className={cn(OPTION_MENU_ROW, "cursor-pointer")}
+						>
+							{/* One line: the name to scan for, what it takes, then what it does, quieter. */}
+							<span className="flex min-w-0 flex-1 items-baseline gap-2">
+								<span className="max-w-3/5 shrink-0 truncate text-foreground">
+									/{command.name}
+									{command.inputHint ? <span className="text-passive"> {command.inputHint}</span> : null}
+								</span>
+								{command.description ? <span className="min-w-0 flex-1 truncate">{command.description}</span> : null}
+							</span>
+							{active ? <CornerDownLeft aria-label="Press Enter or Tab to insert" className="size-3 shrink-0" /> : null}
+						</li>
+					);
+				})}
+			</ul>
+		</div>
+	);
+}

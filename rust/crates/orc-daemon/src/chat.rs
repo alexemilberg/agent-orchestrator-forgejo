@@ -39,7 +39,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{diff_stats, file_diff};
+use crate::{commands, diff_stats, file_diff};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::agent::Harness;
@@ -149,6 +149,7 @@ pub fn spawn(
         running: None,
         approvals: HashMap::new(),
         catalog: Vec::new(),
+        commands: None,
         dirty: false,
     };
     tokio::spawn(actor.run(launch, commands, on_exit));
@@ -187,6 +188,9 @@ struct Actor {
     approvals: HashMap<String, Approval>,
     /// The agent's settings catalog, as it last reported it.
     catalog: Vec<ConfigOption>,
+    /// The slash commands as last stored (see `commands`), so a list the
+    /// agent sends again unchanged is not written again.
+    commands: Option<String>,
     /// Written but not yet announced.
     dirty: bool,
 }
@@ -1080,6 +1084,28 @@ impl Actor {
                 self.save_settings().await;
                 return;
             }
+            SessionUpdate::AvailableCommands(list) => {
+                let stored = commands::to_stored(&list);
+                if self.commands.as_ref() == Some(&stored) {
+                    return;
+                }
+                self.commands = Some(stored.clone());
+                let id = self.session_id.clone();
+                self.commit(move |c| {
+                    sessions::update(
+                        c,
+                        &id,
+                        &SessionPatch {
+                            commands: Some(stored),
+                            ..Default::default()
+                        },
+                        Utc::now(),
+                    )
+                    .map(|_| ())
+                })
+                .await;
+                return;
+            }
             SessionUpdate::Usage { used, size } => {
                 let id = self.session_id.clone();
                 let (used, size) = (
@@ -1274,6 +1300,7 @@ impl Actor {
             | SessionUpdate::ConfigOptions(_)
             | SessionUpdate::CurrentMode { .. }
             | SessionUpdate::Usage { .. }
+            | SessionUpdate::AvailableCommands(_)
             | SessionUpdate::Other { .. } => {}
         }
     }

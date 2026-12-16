@@ -268,6 +268,26 @@ export interface PermissionModeChoice {
 	description?: string;
 }
 
+/**
+ * A slash command the agent accepts (`ConversationSkillResponse`): a built-in,
+ * or a skill or custom command it reports the same way. Run by sending
+ * `/name args` as an ordinary message.
+ */
+export interface ConversationSkill {
+	name: string;
+	displayName: string;
+	description?: string;
+	/** What to type after the name (`<instructions>`), when it takes input. */
+	inputHint?: string;
+	/** Always `agent` here: ACP does not say which kind a command is. */
+	source?: string;
+}
+
+/** `GET .../conversation/skills` and `GET /api/v1/agents/{agent}/skills`. */
+export interface ConversationSkillsResponse {
+	skills: ConversationSkill[];
+}
+
 /** `GET .../conversation/models` and `GET /api/v1/agents/{agent}/models`. */
 export interface ModelsResponse {
 	models: ChatModel[];

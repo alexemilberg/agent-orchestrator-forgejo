@@ -38,6 +38,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{self, AgentSettings, Harness};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
+use crate::commands;
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
 use crate::settings::{self, SettingsInput};
@@ -348,6 +349,7 @@ impl Sessions {
                     model: wanted.model.unwrap_or_default(),
                     permission_mode: wanted.mode.unwrap_or_default(),
                     config_options: String::new(),
+                    commands: String::new(),
                     context_used: 0,
                     context_window: 0,
                 };
@@ -729,6 +731,40 @@ impl Sessions {
             &session.model,
             &session.permission_mode,
         ))
+    }
+
+    /// `GET .../conversation/skills`: the slash commands (and skills) the
+    /// chat's agent accepts. Its own list once its agent has reported one;
+    /// before that, what the same agent last reported (see `commands`).
+    /// Always 200: no list is an empty one, so `/` reads as nothing to offer.
+    pub async fn skills(&self, id: &str) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        let stored = if session.commands.is_empty() {
+            self.agent_commands(&session.harness, &session.project_id)
+                .await?
+        } else {
+            session.commands
+        };
+        Ok(commands::skills_view(&commands::parse_stored(&stored)))
+    }
+
+    /// `GET /api/v1/agents/{agent}/skills?projectId=`: what a new chat with
+    /// `agent` in that project will most likely be offered.
+    pub async fn agent_skills(&self, agent: &str, project_id: &str) -> Result<Value, ApiError> {
+        Harness::parse(agent).ok_or_else(|| unknown_harness(agent, true))?;
+        let stored = self.agent_commands(agent, project_id).await?;
+        Ok(commands::skills_view(&commands::parse_stored(&stored)))
+    }
+
+    /// The slash commands `harness` last reported, preferring `project_id`.
+    async fn agent_commands(&self, harness: &str, project_id: &str) -> Result<String, ApiError> {
+        let (harness, project) = (harness.to_string(), project_id.to_string());
+        Ok(self
+            .store
+            .read(move |c| sessions::latest_commands(c, &harness, &project))
+            .await
+            .map_err(internal)?
+            .unwrap_or_default())
     }
 
     /// `GET /api/v1/agents/{agent}/models`: what a new chat can start with,
@@ -1301,6 +1337,28 @@ pub async fn models_handler(
     Ok(Json(s.models(&id).await?))
 }
 
+pub async fn skills_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.skills(&id).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSkillsQuery {
+    #[serde(default)]
+    pub project_id: String,
+}
+
+pub async fn agent_skills_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(agent): UrlPath<String>,
+    Query(query): Query<AgentSkillsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.agent_skills(&agent, &query.project_id).await?))
+}
+
 pub async fn settings_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
@@ -1361,6 +1419,7 @@ mod tests {
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),
+            commands: String::new(),
             context_used: 0,
             context_window: 0,
         }

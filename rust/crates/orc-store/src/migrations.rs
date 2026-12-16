@@ -151,6 +151,11 @@ const MIGRATIONS: &[&str] = &[
             '"ao-bypass"', '"orc-bypass"')
     WHERE harness = 'opencode';
     "#,
+    // 8: the slash commands (and skills) the chat's agent offers, as it last
+    // reported them (ACP availableCommands, normalized, as JSON).
+    r#"
+    ALTER TABLE sessions ADD COLUMN commands TEXT NOT NULL DEFAULT '';
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -194,7 +199,7 @@ mod tests {
         assert_eq!(version, LATEST);
         conn.execute(
             "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
-                 model, permission_mode, config_options, context_used, context_window
+                 model, permission_mode, config_options, context_used, context_window, commands
              FROM sessions",
             [],
         )

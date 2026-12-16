@@ -160,6 +160,10 @@ pub fn build(
             get(sessions::models_handler),
         )
         .route(
+            "/sessions/{id}/conversation/skills",
+            get(sessions::skills_handler),
+        )
+        .route(
             "/sessions/{id}/conversation/settings",
             patch(sessions::settings_handler),
         )
@@ -167,6 +171,10 @@ pub fn build(
         .route(
             "/agents/{agent}/models",
             get(sessions::agent_models_handler),
+        )
+        .route(
+            "/agents/{agent}/skills",
+            get(sessions::agent_skills_handler),
         )
         .route("/events", get(events::stream_handler))
         .fallback(|| async { ApiError::route_not_found() })

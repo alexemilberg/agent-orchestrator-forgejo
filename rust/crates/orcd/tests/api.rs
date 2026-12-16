@@ -1669,6 +1669,65 @@ fn model_ids(models: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn chat_offers_its_agents_slash_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let project_id = project(&d, work.path(), "commands").await;
+    let new_chat = format!("/agents/claude-code/skills?projectId={project_id}");
+
+    // Before any chat has run: nothing known, still a list.
+    let (status, skills) = d.json(reqwest::Method::GET, &new_chat, None).await;
+    assert_eq!(status, StatusCode::OK, "{skills}");
+    assert_eq!(skills, json!({ "skills": [] }));
+    let (status, _) = d
+        .json(reqwest::Method::GET, "/agents/codex/skills", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+
+    let (status, skills) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/skills"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{skills}");
+    assert_eq!(
+        skills,
+        json!({ "skills": [
+            { "name": "compact", "displayName": "compact", "description": "Clear history but keep a summary",
+              "source": "agent", "inputHint": "<instructions>" },
+            { "name": "review", "displayName": "review", "description": "Review the branch",
+              "source": "agent" },
+        ] })
+    );
+    // A new chat is offered what that agent reported.
+    let (_, offered) = d.json(reqwest::Method::GET, &new_chat, None).await;
+    assert_eq!(offered, skills);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            "/sessions/nope/conversation/skills",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
 async fn chat_settings_and_context_usage() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();

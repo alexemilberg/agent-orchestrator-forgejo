@@ -68,6 +68,9 @@ pub struct SessionRecord {
     /// Tokens in the context window, and its size, as last reported (0: unknown).
     pub context_used: i64,
     pub context_window: i64,
+    /// The slash commands the agent offers (normalized ACP
+    /// `availableCommands`, JSON), as last reported; empty until it has.
+    pub commands: String,
 }
 
 /// Fields to change; `None` leaves a field as it is.
@@ -93,6 +96,7 @@ pub struct SessionPatch {
     pub config_options: Option<String>,
     pub context_used: Option<i64>,
     pub context_window: Option<i64>,
+    pub commands: Option<String>,
 }
 
 pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
@@ -101,9 +105,9 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
              workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
              workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
              last_turn_error, latest_sequence, created_at, updated_at, last_activity_at,
-             model, permission_mode, config_options, context_used, context_window)
+             model, permission_mode, config_options, context_used, context_window, commands)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
         params![
             s.id,
             s.project_id,
@@ -132,6 +136,7 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
             s.config_options,
             s.context_used,
             s.context_window,
+            s.commands,
         ],
     )
     .context("insert session")?;
@@ -195,6 +200,7 @@ pub fn update(
              config_options      = COALESCE(?19, config_options),
              context_used        = COALESCE(?20, context_used),
              context_window      = COALESCE(?21, context_window),
+             commands            = COALESCE(?22, commands),
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -220,6 +226,7 @@ pub fn update(
             patch.config_options,
             patch.context_used,
             patch.context_window,
+            patch.commands,
         ],
     )
     .context("update session")?;
@@ -237,6 +244,24 @@ pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<
     )
     .optional()
     .context("latest config options")
+}
+
+/// The slash commands a `harness` agent reported most recently (JSON, as
+/// stored), preferring a chat in `project_id`, whose project skills match;
+/// `None` before any chat with it has reported them.
+pub fn latest_commands(
+    conn: &Connection,
+    harness: &str,
+    project_id: &str,
+) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT commands FROM sessions WHERE harness = ?1 AND commands != ''
+         ORDER BY project_id = ?2 DESC, updated_at DESC LIMIT 1",
+        [harness, project_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("latest commands")
 }
 
 /// Reserves the session's next conversation sequence number.
@@ -329,5 +354,6 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         config_options: row.get("config_options")?,
         context_used: row.get("context_used")?,
         context_window: row.get("context_window")?,
+        commands: row.get("commands")?,
     })
 }

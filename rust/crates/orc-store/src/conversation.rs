@@ -483,6 +483,7 @@ mod tests {
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),
+            commands: String::new(),
             context_used: 0,
             context_window: 0,
         }
@@ -536,6 +537,38 @@ mod tests {
                     "the most recently updated chat's catalog"
                 );
                 assert_eq!(sessions::latest_config_options(c, "codex")?, None);
+                Ok(((), Vec::<NewEvent>::new()))
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn latest_commands_prefer_the_same_project() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .write(|c| {
+                sessions::insert(c, &session("p-1", "p", 1))?;
+                sessions::insert(c, &session("q-1", "q", 1))?;
+                assert_eq!(sessions::latest_commands(c, "claude-code", "p")?, None);
+                let commands = |list: &str| SessionPatch {
+                    commands: Some(list.into()),
+                    ..Default::default()
+                };
+                sessions::update(c, "p-1", &commands(r#"[{"name":"p"}]"#), Utc::now())?;
+                let later = Utc::now() + chrono::Duration::seconds(5);
+                sessions::update(c, "q-1", &commands(r#"[{"name":"q"}]"#), later)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "p")?.as_deref(),
+                    Some(r#"[{"name":"p"}]"#),
+                    "the project's own, though older"
+                );
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    Some(r#"[{"name":"q"}]"#),
+                    "else the newest"
+                );
+                assert_eq!(sessions::latest_commands(c, "cursor", "p")?, None);
                 Ok(((), Vec::<NewEvent>::new()))
             })
             .await
