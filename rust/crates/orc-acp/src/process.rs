@@ -15,6 +15,12 @@ use crate::{Client, Incoming};
 /// Lines of the agent's stderr kept for error messages.
 const STDERR_TAIL: usize = 30;
 
+/// The daemon's bearer token, handed to `orcd serve` in its environment. It
+/// is removed from every process the daemon starts: an agent (or a command it
+/// runs, or a repository's git hook) holding it could call the daemon's API,
+/// answer its own permission prompts or switch a chat to bypass permissions.
+pub const TOKEN_ENV: &str = "ORC_TOKEN";
+
 /// How to start an agent.
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
@@ -79,6 +85,7 @@ pub fn spawn(spec: &LaunchSpec) -> std::io::Result<AgentProcess> {
     let mut cmd = CommandWrap::with_new(&spec.program, |cmd| {
         cmd.args(&spec.args)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .env_remove(TOKEN_ENV)
             .current_dir(&spec.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
