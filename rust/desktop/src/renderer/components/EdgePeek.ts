@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { getBridge } from "../bridge";
-import { atPeekEdge, insideBox, PEEK_CLOSE_DELAY, PEEK_IGNORE, type PeekSide } from "../lib/edge-peek";
+import { atPeekEdge, insideBox, PEEK_CLOSE_DELAY, PEEK_IGNORE, PEEK_OUTSIDE_DELAY, type PeekSide } from "../lib/edge-peek";
 
 /** How often, in ms, to ask where the pointer is while it is over a page's drag region. */
 const FOLLOW_INTERVAL = 40;
@@ -60,12 +60,38 @@ export function useEdgePeek(side: PeekSide, enabled: boolean): EdgePeek {
 		}
 		let showing = false;
 		let closeTimer = 0;
+		// Runs while the pointer is out of the window, whatever its edge says.
+		let outsideTimer = 0;
+		// Hidden for staying out: the edge does not peek again until the
+		// pointer is back in the window. Out past the edge still counts as at
+		// it, and the title bar going leaves a made-up move at the pointer's
+		// last place (onPageMove), on the edge: either would bring it straight back.
+		let asleep = false;
+		// Where the page last saw the pointer, to tell that made-up move from a real one.
+		let lastX = Number.NaN;
+		let lastY = Number.NaN;
 		const clearClose = () => {
 			window.clearTimeout(closeTimer);
 			closeTimer = 0;
 		};
+		const clearOutside = () => {
+			window.clearTimeout(outsideTimer);
+			outsideTimer = 0;
+		};
+		const scheduleOutsideHide = () => {
+			if (!showing || outsideTimer) return;
+			outsideTimer = window.setTimeout(() => {
+				outsideTimer = 0;
+				clearClose();
+				hide();
+				// A menu or dialog it opened kept it: try again once that is gone.
+				if (showing) scheduleOutsideHide();
+				else asleep = true;
+			}, PEEK_OUTSIDE_DELAY);
+		};
 		const show = () => {
 			clearClose();
+			clearOutside();
 			if (showing || overlayOpen()) return;
 			showing = true;
 			setMounted(true);
@@ -83,6 +109,16 @@ export function useEdgePeek(side: PeekSide, enabled: boolean): EdgePeek {
 
 		const onMove = (e: PointerEvent) => {
 			if (e.pointerType === "touch") return;
+			const moved = e.clientX !== lastX || e.clientY !== lastY;
+			lastX = e.clientX;
+			lastY = e.clientY;
+			const inside = insideWindow(e.clientX, e.clientY);
+			// The page sees the pointer (or a held one dragged out): it is back.
+			if (e.buttons !== 0 || inside) clearOutside();
+			if (asleep) {
+				if (!moved || !inside) return;
+				asleep = false;
+			}
 			const box = anchorRef.current?.getBoundingClientRect();
 			if (!box) return;
 			const edge = atPeekEdge(side, box, e.clientX, e.clientY);
@@ -108,15 +144,26 @@ export function useEdgePeek(side: PeekSide, enabled: boolean): EdgePeek {
 		// onto the shown panel (its drag region) keeps it; anywhere else hides it.
 		const onLeave = (e: MouseEvent) => {
 			const box = anchorRef.current?.getBoundingClientRect();
-			if (box && e.buttons === 0 && atPeekEdge(side, box, e.clientX, e.clientY)) show();
+			if (box && e.buttons === 0 && !asleep && atPeekEdge(side, box, e.clientX, e.clientY)) show();
 			else if (showing && overPanel(e)) clearClose();
 			else if (showing) scheduleHide();
+			// Unfocused, the window's cursor is not followed (see followCursor),
+			// so nothing would notice the pointer staying out: assume it has
+			// left, and let a move back over the page say otherwise. Not onto a
+			// drag region (the title bar): the pointer is still in the window there.
+			if (!document.hasFocus() && e.buttons === 0 && !leftOntoDragRegion(e)) scheduleOutsideHide();
 		};
 		// Over a drag region the page gets no pointer moves, so the window's
 		// cursor stands in for them (see followCursor). While the window is
 		// being dragged, a button is down: do not peek then. Says whether the
 		// panel is still up, so the cursor stays followed until it is gone.
 		const onCursor = (x: number, y: number, dragging: boolean): boolean => {
+			const inside = insideWindow(x, y);
+			// Back in the window wakes it; out past the edge does not.
+			if (asleep) {
+				if (!inside) return showing;
+				asleep = false;
+			}
 			const box = anchorRef.current?.getBoundingClientRect();
 			if (!box) return showing;
 			const edge = atPeekEdge(side, box, x, y);
@@ -127,6 +174,11 @@ export function useEdgePeek(side: PeekSide, enabled: boolean): EdgePeek {
 			const panel = panelRef.current?.getBoundingClientRect();
 			if (edge || (panel !== undefined && insideBox(panel, x, y))) clearClose();
 			else scheduleHide();
+			// Past the edge keeps the panel, but only for a while, and not while
+			// a button is held (a resize dragged out). The timer outlives the
+			// poll, so it still fires if the window loses focus.
+			if (inside || dragging) clearOutside();
+			else scheduleOutsideHide();
 			return showing;
 		};
 
@@ -135,6 +187,7 @@ export function useEdgePeek(side: PeekSide, enabled: boolean): EdgePeek {
 		const unfollow = followCursor(onCursor);
 		return () => {
 			clearClose();
+			clearOutside();
 			unfollow();
 			window.removeEventListener("pointermove", onMove);
 			document.documentElement.removeEventListener("mouseleave", onLeave);
@@ -205,6 +258,12 @@ function inDragRegion(el: Element): boolean {
 		if (region === "no-drag") return false;
 	}
 	return false;
+}
+
+/** Whether a leave from the page went onto one of the window's drag regions, not out of it. */
+function leftOntoDragRegion(e: MouseEvent): boolean {
+	const at = document.elementFromPoint(e.clientX, e.clientY);
+	return at !== null && inDragRegion(at);
 }
 
 function stopFollowing() {
