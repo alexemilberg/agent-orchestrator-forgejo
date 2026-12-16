@@ -251,6 +251,7 @@ pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<
 /// stored), preferring a chat in `project_id`, whose project skills match;
 /// `None` before any chat with it has reported some. Ordered by when the
 /// list was reported (`commands_at`), not by other activity in the chat.
+/// Rows from before harnesses were recorded (`''`) count as `claude-code`.
 pub fn latest_commands(
     conn: &Connection,
     harness: &str,
@@ -258,7 +259,8 @@ pub fn latest_commands(
 ) -> Result<Option<String>> {
     conn.query_row(
         "SELECT commands FROM sessions
-         WHERE harness = ?1 AND commands != '' AND commands != '[]'
+         WHERE (harness = ?1 OR (?1 = 'claude-code' AND harness = ''))
+           AND commands != '' AND commands != '[]'
          ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1",
         [harness, project_id],
         |r| r.get(0),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationSkill } from "../../shared/bridge";
-import { SLASH_MENU_LIMIT, applyCommand, enterPicks, matchCommands, slashQuery } from "./slash-commands";
+import { applyCommand, enterPicks, matchCommands, slashQuery } from "./slash-commands";
 
 const command = (name: string, description = ""): ConversationSkill => ({ name, displayName: name, description, source: "agent" });
 
@@ -42,10 +42,10 @@ describe("matchCommands", () => {
 		expect(matchCommands(commands, "zzz")).toEqual([]);
 	});
 
-	it("caps the list", () => {
-		const many = Array.from({ length: SLASH_MENU_LIMIT + 5 }, (_, i) => command(`c${i}`));
-		expect(matchCommands(many, "")).toHaveLength(SLASH_MENU_LIMIT);
-		expect(matchCommands(many, "c")).toHaveLength(SLASH_MENU_LIMIT);
+	it("keeps every match, however many", () => {
+		const many = Array.from({ length: 80 }, (_, i) => command(`c${i}`));
+		expect(matchCommands(many, "")).toHaveLength(80);
+		expect(matchCommands(many, "c")).toHaveLength(80);
 	});
 });
 

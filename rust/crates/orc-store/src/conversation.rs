@@ -587,6 +587,16 @@ mod tests {
                     Some(r#"[{"name":"p"}]"#)
                 );
                 assert_eq!(sessions::latest_commands(c, "cursor", "p")?, None);
+                // A row from before harnesses were recorded is Claude Code's.
+                let mut old = session("r-1", "r", 1);
+                old.harness = String::new();
+                old.commands = r#"[{"name":"old"}]"#.into();
+                sessions::insert(c, &old)?;
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "r")?.as_deref(),
+                    Some(r#"[{"name":"old"}]"#)
+                );
+                assert_eq!(sessions::latest_commands(c, "cursor", "r")?, None);
                 Ok(((), Vec::<NewEvent>::new()))
             })
             .await

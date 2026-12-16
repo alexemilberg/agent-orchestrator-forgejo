@@ -740,8 +740,8 @@ impl Sessions {
     pub async fn skills(&self, id: &str) -> Result<Value, ApiError> {
         let session = self.load(id).await?;
         let stored = if session.commands.is_empty() {
-            self.agent_commands(&session.harness, &session.project_id)
-                .await?
+            let harness = Harness::of_record(&session.harness).id();
+            self.agent_commands(harness, &session.project_id).await?
         } else {
             session.commands
         };

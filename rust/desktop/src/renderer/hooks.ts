@@ -27,10 +27,10 @@ export function useModels(sessionId: string | null, key: string, enabled: boolea
 export type SlashCommandSource = { sessionId: string } | { agent: string; projectId: string };
 
 /**
- * The slash commands to offer in a composer's `/` menu. Loaded when the
- * source changes and again whenever `key` does (the composer bumps it each
- * time the menu opens, so skills added meanwhile show up); the last list
- * stays while a new one loads, and on failure.
+ * The slash commands to offer in a composer's `/` menu. Loaded whenever
+ * `key` changes from 0 (the composer bumps it each time the menu opens, so
+ * skills added meanwhile show up), not before: a composer never given a `/`
+ * asks for nothing. The last list stays while a new one loads, and on failure.
  */
 export function useSlashCommands(source: SlashCommandSource, key: number, enabled: boolean): ConversationSkill[] {
 	const [commands, setCommands] = useState<ConversationSkill[]>([]);
@@ -40,7 +40,7 @@ export function useSlashCommands(source: SlashCommandSource, key: number, enable
 	// Another chat or agent: its own list, not the last one's.
 	useEffect(() => setCommands([]), [sessionId, agent, projectId]);
 	useEffect(() => {
-		if (!enabled) return;
+		if (!enabled || key === 0) return;
 		let current = true;
 		const request = sessionId ? api.getSessionSkills(sessionId) : api.getAgentSkills(agent ?? "", projectId ?? "");
 		void request.then((res) => {

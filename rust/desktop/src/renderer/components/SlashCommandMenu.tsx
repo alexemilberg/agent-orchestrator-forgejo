@@ -42,16 +42,20 @@ export function useSlashMenu({
 	area,
 	source,
 	enabled,
+	placement = "above",
 }: {
 	text: string;
 	setText: (text: string) => void;
 	area: RefObject<HTMLTextAreaElement | null>;
 	source: SlashCommandSource;
 	enabled: boolean;
+	/** Where the panel opens: over the composer, or under one near the top of a page. */
+	placement?: "above" | "below";
 }): SlashMenu {
 	const id = useId();
 	const [caret, setCaret] = useState(0);
-	const [highlighted, setHighlighted] = useState(0);
+	// The highlighted command by name, so a list that reloads under it keeps it.
+	const [highlightedName, setHighlightedName] = useState<string | null>(null);
 	// Escape closes the menu for this exact message; typing reopens it.
 	const [dismissed, setDismissed] = useState<string | null>(null);
 	// Bumped each time the menu opens, to load the list again.
@@ -72,7 +76,13 @@ export function useSlashMenu({
 	}, [isOpen]);
 	const commands = useSlashCommands(source, opens, enabled);
 	const items = query === null ? [] : matchCommands(commands, query);
-	useEffect(() => setHighlighted(0), [query, commands]);
+	// Typing starts again from the best match.
+	useEffect(() => setHighlightedName(null), [query]);
+	const highlighted = Math.max(
+		0,
+		items.findIndex((c) => c.name === highlightedName),
+	);
+	const highlight = (index: number) => setHighlightedName(items[index]?.name ?? null);
 
 	// A pick moves the caret to after the inserted name, once the text is in.
 	useLayoutEffect(() => {
@@ -88,14 +98,21 @@ export function useSlashMenu({
 
 	const pick = (command: ConversationSkill) => {
 		const next = applyCommand(text, command.name);
+		const el = area.current;
+		el?.focus();
+		if (next.text === text) {
+			// Already written out: nothing re-renders, so move the caret past it now.
+			el?.setSelectionRange(next.caret, next.caret);
+			setCaret(next.caret);
+			return;
+		}
 		pendingCaret.current = next.caret;
 		setText(next.text);
-		area.current?.focus();
 	};
 
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (items.length === 0 || e.nativeEvent.isComposing) return false;
-		const move = (by: number) => setHighlighted((i) => (i + by + items.length) % items.length);
+		const move = (by: number) => highlight((highlighted + by + items.length) % items.length);
 		switch (e.key) {
 			case "ArrowDown":
 				move(1);
@@ -106,7 +123,7 @@ export function useSlashMenu({
 			case "Enter":
 			case "Tab": {
 				if (e.shiftKey) return false;
-				const target = items[Math.min(highlighted, items.length - 1)];
+				const target = items[highlighted];
 				// Enter sends what was typed unless it is the start of the highlighted name.
 				if (e.key === "Enter" && !enterPicks(query ?? "", target.name)) return false;
 				pick(target);
@@ -126,7 +143,9 @@ export function useSlashMenu({
 	const optionId = (i: number) => `${listId}-${i}`;
 	const open = items.length > 0;
 	return {
-		menu: open ? <SlashCommandList id={listId} optionId={optionId} items={items} highlighted={highlighted} onPick={pick} onHover={setHighlighted} /> : null,
+		menu: open ? (
+			<SlashCommandList id={listId} optionId={optionId} items={items} highlighted={highlighted} placement={placement} onPick={pick} onHover={highlight} />
+		) : null,
 		onKeyDown,
 		noteCaret,
 		textareaProps: {
@@ -143,6 +162,7 @@ function SlashCommandList({
 	optionId,
 	items,
 	highlighted,
+	placement,
 	onPick,
 	onHover,
 }: {
@@ -150,6 +170,7 @@ function SlashCommandList({
 	optionId: (index: number) => string;
 	items: ConversationSkill[];
 	highlighted: number;
+	placement: "above" | "below";
 	onPick: (command: ConversationSkill) => void;
 	onHover: (index: number) => void;
 }) {
@@ -161,8 +182,11 @@ function SlashCommandList({
 
 	return (
 		<div
-			// Over the composer, as wide as it up to a readable line.
-			className="absolute bottom-full left-0 z-overlay mb-1.5 settings-menu-surface w-full max-w-[min(480px,100%)]"
+			// Against the composer, as wide as it up to a readable line.
+			className={cn(
+				"absolute left-0 z-overlay settings-menu-surface w-full max-w-[min(480px,100%)]",
+				placement === "above" ? "bottom-full mb-1.5" : "top-full mt-1.5",
+			)}
 			// The textarea keeps focus: a press here must not take it on its way to the click.
 			onMouseDown={(e) => e.preventDefault()}
 		>

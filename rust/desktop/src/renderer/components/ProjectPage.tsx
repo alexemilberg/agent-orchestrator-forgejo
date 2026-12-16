@@ -169,7 +169,7 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 	const { open, ended } = useMemo(() => splitEnded(sessions), [sessions]);
 	// What this agent last offered in the project: a new chat's agent has not reported its own yet.
 	const area = useRef<HTMLTextAreaElement>(null);
-	const slash = useSlashMenu({ text: prompt, setText: setPrompt, area, source: { agent: harness, projectId }, enabled: !disabled });
+	const slash = useSlashMenu({ text: prompt, setText: setPrompt, area, source: { agent: harness, projectId }, enabled: !disabled, placement: "below" });
 
 	const start = async () => {
 		const text = prompt.trim();
