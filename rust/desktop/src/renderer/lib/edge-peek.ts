@@ -23,7 +23,7 @@ export const PEEK_CLOSE_DELAY = 120;
  * before it hides. Past the edge keeps a panel up (a quick swipe overshoots),
  * but not for good.
  */
-export const PEEK_OUTSIDE_DELAY = 3000;
+export const PEEK_OUTSIDE_DELAY = 1500;
 /** Controls in a side band that the pointer means to use, not to peek past. */
 export const PEEK_IGNORE = 'button, a, input, textarea, select, [role="button"], [role="tab"], [data-slot="scroll-area-thumb"]';
 
