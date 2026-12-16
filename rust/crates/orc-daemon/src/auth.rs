@@ -18,6 +18,10 @@ use axum::response::{IntoResponse, Response};
 
 use crate::envelope::ApiError;
 
+/// The environment variable `orcd serve` reads its token from. Never passed
+/// on to the processes the daemon starts (see [`orc_acp::TOKEN_ENV`]).
+pub use orc_acp::TOKEN_ENV;
+
 /// Bytes of randomness in a generated token (hex-encoded to twice as many chars).
 const TOKEN_BYTES: usize = 32;
 

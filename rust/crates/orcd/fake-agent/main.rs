@@ -283,6 +283,18 @@ impl Agent {
             self.answer(&id, json!({ "stopReason": "end_turn" })).await;
             return;
         }
+        if prompt.contains("envcheck") {
+            // Whether the daemon's bearer token leaked into the agent.
+            let token = std::env::var_os("ORC_TOKEN").is_some();
+            self.text(
+                &session,
+                "agent_message_chunk",
+                &format!("ORC_TOKEN set: {token}"),
+            )
+            .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
         if prompt.contains("child") {
             let exe = std::env::current_exe().expect("own path");
             let pid = std::process::Command::new(exe)

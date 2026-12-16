@@ -25,8 +25,9 @@ use orc_daemon::server::{self, DEFAULT_PORT, ServeOptions};
 
 mod move_home;
 
-/// Environment variable holding the token for `orcd serve`.
-const TOKEN_ENV: &str = "ORC_TOKEN";
+/// Environment variable holding the token for `orcd serve`; the daemon keeps
+/// it out of every process it starts.
+use orc_daemon::auth::TOKEN_ENV;
 
 /// `orcd status` exit code when no daemon is running.
 const EXIT_NOT_RUNNING: u8 = 3;

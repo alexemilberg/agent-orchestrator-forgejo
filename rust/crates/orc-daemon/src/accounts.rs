@@ -331,6 +331,7 @@ async fn probe(claude: &Path, config_dir: Option<&Path>) -> Result<WireUsage, St
         ])
         // A throwaway folder keeps a project's own Claude settings out of it.
         .current_dir(std::env::temp_dir())
+        .env_remove(orc_acp::TOKEN_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
