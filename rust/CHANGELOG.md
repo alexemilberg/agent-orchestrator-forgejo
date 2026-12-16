@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.2](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.1...orc-v0.12.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **rust:** keep the daemon token out of the processes orcd starts ([2f76174](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/2f7617410767925349174e51a87e6f672561ae44))
+* **rust:** keep the daemon token out of the processes orcd starts ([f9e4ca6](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/f9e4ca6b0478b082b5cd6fe30f3756bb2d901ea5))
+
 ## [0.12.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.0...orc-v0.12.1) (2026-12-16)
 
 
