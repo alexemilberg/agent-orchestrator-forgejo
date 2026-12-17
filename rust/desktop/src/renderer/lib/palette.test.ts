@@ -1,42 +1,50 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectSummary, SessionView } from "../../shared/bridge";
-import { matchScore, paletteItems } from "./palette";
-
-const project = (id: string, name: string, folderMissing = false) => ({ id, name, folderMissing }) as ProjectSummary;
-const chat = (id: string, projectId: string, displayName: string, over: Partial<SessionView> = {}) =>
-	({ id, projectId, displayName, isTerminated: false, createdAt: "2026-12-01T00:00:00Z", activity: { state: "idle", lastActivityAt: "" }, ...over }) as SessionView;
-const title = (s: SessionView) => s.displayName;
+import { filterEntries, keepActive, matchScore, type PaletteEntry } from "./palette";
 
 describe("matchScore", () => {
-	it("needs every word and ranks title hits above project or branch hits", () => {
+	it("needs every word and ranks label hits above keyword hits", () => {
 		expect(matchScore("Fix login bug", ["web"], ["login"])).toBe(2);
 		expect(matchScore("Fix login bug", ["web"], ["fix", "web"])).toBe(4);
 		expect(matchScore("Fix login bug", ["web"], ["fix", "api"])).toBeNull();
 	});
+
+	it("does not match across two keywords", () => {
+		expect(matchScore("Chat", ["web", "main"], ["b m"])).toBeNull();
+		expect(matchScore("Chat", ["web", "main"], ["web", "main"])).toBe(2);
+	});
 });
 
-describe("paletteItems", () => {
-	const projects = [project("a", "api"), project("w", "web"), project("x", "gone", true)];
-	const sessions = [
-		chat("1", "a", "Fix login bug"),
-		chat("2", "w", "Login page polish", { activity: { state: "idle", lastActivityAt: "2026-12-10T00:00:00Z" } }),
-		chat("3", "w", "Old login thing", { isTerminated: true }),
+describe("filterEntries", () => {
+	const entries: PaletteEntry[] = [
+		{ id: "act:settings", group: "actions", label: "Open settings" },
+		{ id: "new", group: "new", label: "New chat…", whenEmpty: true },
+		{ id: "new:web", group: "new", label: "New chat in web" },
+		{ id: "c1", group: "chats", label: "Fix login bug", keywords: ["api"], whenEmpty: true, recency: 1 },
+		{ id: "c2", group: "chats", label: "Login page polish", keywords: ["web"], whenEmpty: true, recency: 2 },
+		{ id: "c3", group: "chats", label: "Old login thing", tier: 2 },
+		{ id: "p:web", group: "projects", label: "web" },
 	];
+	const ids = (q: string) => filterEntries(entries, q).map((e) => e.id);
 
-	it("lists a new-chat row per project, current project first and skipping missing folders, then open chats", () => {
-		const items = paletteItems("", projects, sessions, "w", title);
-		expect(items.map((i) => (i.kind === "chat" ? i.session.id : `new:${i.project.id}`))).toEqual(["new:w", "new:a", "2", "1"]);
+	it("shows only the whenEmpty entries with nothing typed, in group order, newest chats first", () => {
+		expect(ids("")).toEqual(["new", "c2", "c1"]);
 	});
 
-	it("finds ended chats when searching, after open ones", () => {
-		const items = paletteItems("login", projects, sessions, null, title);
-		expect(items.filter((i) => i.kind === "chat").map((i) => i.kind === "chat" && i.session.id)).toEqual(["2", "1", "3"]);
+	it("searches every group, chats first, putting lower tiers first", () => {
+		expect(ids("login")).toEqual(["c2", "c1", "c3"]);
+		expect(ids("web")).toEqual(["c2", "p:web", "new:web"]);
+		expect(ids("settings")).toEqual(["act:settings"]);
 	});
+});
 
-	it("leaves done chats out of recent chats, and finds them between open and ended ones", () => {
-		const withDone = [...sessions, chat("4", "a", "Login done", { status: "done" })];
-		const ids = (q: string) => paletteItems(q, projects, withDone, null, title).flatMap((i) => (i.kind === "chat" ? [i.session.id] : []));
-		expect(ids("")).toEqual(["2", "1"]);
-		expect(ids("login")).toEqual(["2", "1", "4", "3"]);
+describe("keepActive", () => {
+	const list: PaletteEntry[] = [
+		{ id: "a", group: "chats", label: "A" },
+		{ id: "b", group: "chats", label: "B" },
+	];
+	it("keeps the highlighted entry when it is still listed, else falls back to the first", () => {
+		expect(keepActive(list, "b")).toBe("b");
+		expect(keepActive(list, "gone")).toBe("a");
+		expect(keepActive([], "a")).toBeNull();
 	});
 });

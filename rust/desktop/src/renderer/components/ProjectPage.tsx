@@ -1,18 +1,16 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import type { Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
+import type { Project, ProjectSummary, SessionView } from "../../shared/bridge";
 import { api } from "../lib/api";
 import { splitChats } from "../lib/ended-chats";
-import { useDaemonEvents, useModels } from "../hooks";
-import { harnessName, startSettings } from "../lib/composer-settings";
-import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
+import { useDaemonEvents } from "../hooks";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { ChatContextMenu } from "./ChatContextMenu";
+import { NewChatComposer } from "./NewChatComposer";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
-import { useSlashMenu } from "./SlashCommandMenu";
 
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code" };
 
@@ -152,92 +150,15 @@ function RemoveProjectButton({ summary, onRemoved }: { summary: ProjectSummary; 
 }
 
 function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: string; sessions: SessionView[]; disabled: boolean; onOpen: (id: string) => void }) {
-	const [prompt, setPrompt] = useState("");
-	const [starting, setStarting] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const [harness, setHarness] = useState("claude-code");
-	const [settings, setSettings] = useState<TurnSettings>({});
-	// What the agent offered last; refreshed after each chat starts.
-	const catalog = useModels(null, String(sessions.length), true, harness);
-	const changeSettings = (change: TurnSettings) => setSettings((s) => ({ ...s, ...change }));
-	// Another agent has its own models and modes: start again from its defaults.
-	const changeHarness = (next: string) => {
-		setHarness(next);
-		setSettings({});
-	};
-	const agentName = harnessName(harness);
-	// What this agent last offered in the project: a new chat's agent has not reported its own yet.
-	const area = useRef<HTMLTextAreaElement>(null);
-	const slash = useSlashMenu({ text: prompt, setText: setPrompt, area, source: { agent: harness, projectId }, enabled: !disabled, placement: "below" });
 	const { open, done, ended } = useMemo(() => splitChats(sessions), [sessions]);
-
-	const start = async () => {
-		const text = prompt.trim();
-		if (!text || starting) return;
-		setStarting(true);
-		setError(null);
-		const res = await api.createSession(projectId, text, startSettings(settings), harness);
-		setStarting(false);
-		if (res.ok) {
-			setPrompt("");
-			onOpen(res.data.session.id);
-		} else {
-			setError(res.error.message);
-		}
-	};
 
 	return (
 		<section aria-labelledby="chats-heading" className="flex flex-col gap-3">
 			<h2 id="chats-heading" className="m-0 text-subtitle font-semibold">
 				Chats
 			</h2>
-			<div className="relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
-				{slash.menu}
-				<textarea
-					ref={area}
-					rows={2}
-					value={prompt}
-					disabled={disabled}
-					onChange={(e) => {
-						setPrompt(e.target.value);
-						slash.noteCaret();
-					}}
-					{...slash.textareaProps}
-					onKeyDown={(e) => {
-						if (slash.onKeyDown(e)) return;
-						if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-							e.preventDefault();
-							void start();
-						}
-					}}
-					aria-label="First message"
-					placeholder={disabled ? "The project's folder is missing." : `What should ${agentName} do in this project?`}
-					className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
-				/>
-				<div className="flex h-7 items-center justify-between gap-2">
-					<AgentModelPicker
-						harness={harness}
-						onHarnessChange={changeHarness}
-						catalog={catalog}
-						settings={settings}
-						onChange={changeSettings}
-						disabled={disabled || starting}
-					/>
-					<div className="flex shrink-0 items-center gap-1">
-						<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
-						<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting} />
-						<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
-							{starting ? "Starting…" : "Start chat"}
-						</Button>
-					</div>
-				</div>
-				<span className="pl-1.5 text-caption text-passive">Each chat works on its own branch</span>
-			</div>
-			{error ? (
-				<p role="alert" className="m-0 text-label text-destructive">
-					{error}
-				</p>
-			) : null}
+			{/* The agent's catalog is read again after each chat starts. */}
+			<NewChatComposer projectId={projectId} disabled={disabled} catalogKey={String(sessions.length)} onStarted={onOpen} />
 			{open.length > 0 ? (
 				<ChatList sessions={open} onOpen={onOpen} />
 			) : (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPaletteShortcut, isSettingsShortcut, panelShortcut, settingsShortcutLabel, shortcutLabel } from "./shortcuts";
+import { isNewChatShortcut, isPaletteShortcut, isSettingsShortcut, newChatShortcutLabel, panelShortcut, settingsShortcutLabel, shortcutLabel } from "./shortcuts";
 
 const key = (over: Partial<Parameters<typeof panelShortcut>[0]>) => ({
 	key: "b",
@@ -39,6 +39,17 @@ describe("isPaletteShortcut", () => {
 		expect(isPaletteShortcut(key({ key: "k", ctrlKey: true }), true)).toBe(false);
 		expect(isPaletteShortcut(key({ key: "k", ctrlKey: true, shiftKey: true }), false)).toBe(false);
 		expect(isPaletteShortcut(key({ ctrlKey: true }), false)).toBe(false);
+	});
+});
+
+describe("isNewChatShortcut", () => {
+	it("matches Ctrl+N, or Cmd+N on macOS, and nothing else", () => {
+		expect(isNewChatShortcut(key({ key: "n", ctrlKey: true }), false)).toBe(true);
+		expect(isNewChatShortcut(key({ key: "N", metaKey: true }), true)).toBe(true);
+		expect(isNewChatShortcut(key({ key: "n", ctrlKey: true, shiftKey: true }), false)).toBe(false);
+		expect(isNewChatShortcut(key({ key: "n", ctrlKey: true, altKey: true }), false)).toBe(false);
+		expect(newChatShortcutLabel(false)).toBe("Ctrl+N");
+		expect(newChatShortcutLabel(true)).toBe("⌘N");
 	});
 });
 
