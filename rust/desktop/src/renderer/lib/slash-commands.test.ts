@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationSkill } from "../../shared/bridge";
-import { applyCommand, enterPicks, matchCommands, slashQuery } from "./slash-commands";
+import { applyCommand, canonicalCommand, enterPicks, matchCommands, slashQuery } from "./slash-commands";
 
 const command = (name: string, description = ""): ConversationSkill => ({ name, displayName: name, description, source: "agent" });
 
@@ -71,6 +71,23 @@ describe("enterPicks", () => {
 
 	it("does not swap in a command matched by its description", () => {
 		expect(enterPicks("summary", "compact")).toBe(false);
+	});
+});
+
+describe("canonicalCommand", () => {
+	const commands = [command("review"), command("mcp:Fetch")];
+
+	it("spells a command as the agent lists it", () => {
+		expect(canonicalCommand("/Review the tests", commands)).toBe("/review the tests");
+		expect(canonicalCommand("/REVIEW", commands)).toBe("/review");
+		expect(canonicalCommand("/mcp:fetch url", commands)).toBe("/mcp:Fetch url");
+	});
+
+	it("leaves anything else alone", () => {
+		expect(canonicalCommand("/review the tests", commands)).toBe("/review the tests");
+		expect(canonicalCommand("/reviewer", commands)).toBe("/reviewer");
+		expect(canonicalCommand("Review /Review", commands)).toBe("Review /Review");
+		expect(canonicalCommand("/Review", [])).toBe("/Review");
 	});
 });
 

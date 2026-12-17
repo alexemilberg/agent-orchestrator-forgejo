@@ -43,9 +43,12 @@ pub fn parse_stored(stored: &str) -> Vec<AvailableCommand> {
 
 /// `GET .../conversation/skills`, in the old daemon's shape
 /// (`ConversationSkillsResponse`). `source` is `agent`: ACP does not say
-/// whether a command is a built-in or a skill.
-pub fn skills_view(commands: &[AvailableCommand]) -> Value {
+/// whether a command is a built-in or a skill. `fromOtherProject`
+/// (Rust-only) is true when the list was reported in another project's chat,
+/// so its project skills may not exist here.
+pub fn skills_view(commands: &[AvailableCommand], from_other_project: bool) -> Value {
     json!({
+        "fromOtherProject": from_other_project,
         "skills": commands
             .iter()
             .map(|c| {
@@ -89,18 +92,22 @@ mod tests {
 
     #[test]
     fn skills_view_matches_the_old_shape() {
-        let view = skills_view(&[
-            command("compact", Some("<instructions>")),
-            command("review", None),
-        ]);
+        let view = skills_view(
+            &[
+                command("compact", Some("<instructions>")),
+                command("review", None),
+            ],
+            false,
+        );
         assert_eq!(
             view,
-            json!({ "skills": [
+            json!({ "fromOtherProject": false, "skills": [
                 { "name": "compact", "displayName": "compact", "description": "compact it",
                   "source": "agent", "inputHint": "<instructions>" },
                 { "name": "review", "displayName": "review", "description": "review it",
                   "source": "agent" },
             ] })
         );
+        assert_eq!(skills_view(&[], true)["fromOtherProject"], true);
     }
 }

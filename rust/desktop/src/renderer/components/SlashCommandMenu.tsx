@@ -12,7 +12,7 @@ import { CornerDownLeft } from "lucide-react";
 
 import type { ConversationSkill } from "../../shared/bridge";
 import { useSlashCommands, type SlashCommandSource } from "../hooks";
-import { applyCommand, enterPicks, matchCommands, slashQuery } from "../lib/slash-commands";
+import { applyCommand, canonicalCommand, enterPicks, isFullName, matchCommands, slashQuery } from "../lib/slash-commands";
 import { cn } from "../lib/utils";
 import { OPTION_MENU_ROW } from "./ui/option-menu";
 
@@ -24,12 +24,16 @@ export interface SlashMenu {
 	/** Spread onto the textarea. */
 	textareaProps: {
 		onSelect: () => void;
+		onFocus: () => void;
+		onBlur: () => void;
 		"aria-autocomplete": "list";
 		"aria-controls"?: string;
 		"aria-activedescendant"?: string;
 	};
 	/** Call from the textarea's `onChange`, so the menu follows the caret. */
 	noteCaret: () => void;
+	/** The message to send: a command typed in another case, spelled as the agent lists it. */
+	normalize: (message: string) => string;
 }
 
 /**
@@ -54,6 +58,8 @@ export function useSlashMenu({
 }): SlashMenu {
 	const id = useId();
 	const [caret, setCaret] = useState(0);
+	// Shown only while the message box has focus: elsewhere its keys cannot reach it.
+	const [focused, setFocused] = useState(false);
 	// The highlighted command by name, so a list that reloads under it keeps it.
 	const [highlightedName, setHighlightedName] = useState<string | null>(null);
 	// Escape closes the menu for this exact message; typing reopens it.
@@ -69,12 +75,12 @@ export function useSlashMenu({
 	}, [text, dismissed]);
 	const sourceKey = JSON.stringify(source);
 	useEffect(() => setDismissed(null), [sourceKey]);
-	const query = enabled && dismissed !== text ? slashQuery(text, caret) : null;
+	const query = enabled && focused && dismissed !== text ? slashQuery(text, caret) : null;
 	const isOpen = query !== null;
 	useEffect(() => {
 		if (isOpen) setOpens((n) => n + 1);
 	}, [isOpen]);
-	const commands = useSlashCommands(source, opens, enabled);
+	const { skills: commands, fromOtherProject } = useSlashCommands(source, opens, enabled);
 	const items = query === null ? [] : matchCommands(commands, query);
 	// Typing starts again from the best match.
 	useEffect(() => setHighlightedName(null), [query]);
@@ -126,6 +132,8 @@ export function useSlashMenu({
 				const target = items[highlighted];
 				// Enter sends what was typed unless it is the start of the highlighted name.
 				if (e.key === "Enter" && !enterPicks(query ?? "", target.name)) return false;
+				// Tab completes; on a name already written out it moves focus on as usual.
+				if (e.key === "Tab" && isFullName(query ?? "", target.name)) return false;
 				pick(target);
 				break;
 			}
@@ -144,12 +152,24 @@ export function useSlashMenu({
 	const open = items.length > 0;
 	return {
 		menu: open ? (
-			<SlashCommandList id={listId} optionId={optionId} items={items} highlighted={highlighted} placement={placement} onPick={pick} onHover={highlight} />
+			<SlashCommandList
+				id={listId}
+				optionId={optionId}
+				items={items}
+				highlighted={highlighted}
+				placement={placement}
+				fromOtherProject={fromOtherProject === true}
+				onPick={pick}
+				onHover={highlight}
+			/>
 		) : null,
 		onKeyDown,
 		noteCaret,
+		normalize: (message) => canonicalCommand(message, commands),
 		textareaProps: {
 			onSelect: noteCaret,
+			onFocus: () => setFocused(true),
+			onBlur: () => setFocused(false),
 			"aria-autocomplete": "list",
 			"aria-controls": open ? listId : undefined,
 			"aria-activedescendant": open ? optionId(highlighted) : undefined,
@@ -163,6 +183,7 @@ function SlashCommandList({
 	items,
 	highlighted,
 	placement,
+	fromOtherProject,
 	onPick,
 	onHover,
 }: {
@@ -171,6 +192,7 @@ function SlashCommandList({
 	items: ConversationSkill[];
 	highlighted: number;
 	placement: "above" | "below";
+	fromOtherProject: boolean;
 	onPick: (command: ConversationSkill) => void;
 	onHover: (index: number) => void;
 }) {
@@ -190,7 +212,20 @@ function SlashCommandList({
 			// The textarea keeps focus: a press here must not take it on its way to the click.
 			onMouseDown={(e) => e.preventDefault()}
 		>
-			<ul ref={list} id={id} role="listbox" aria-label="Slash commands" className="m-0 flex list-none flex-col p-0">
+			{fromOtherProject ? (
+				// No chat here has run yet: the list is another project's, and its project skills may not exist here.
+				<p id={`${id}-note`} className="m-0 px-2 py-1.5 text-micro tracking-wide text-passive">
+					From a chat in another project; some may not apply here
+				</p>
+			) : null}
+			<ul
+				ref={list}
+				id={id}
+				role="listbox"
+				aria-label="Slash commands"
+				aria-describedby={fromOtherProject ? `${id}-note` : undefined}
+				className="m-0 flex list-none flex-col p-0"
+			>
 				{items.map((command, i) => {
 					const active = i === highlighted;
 					return (

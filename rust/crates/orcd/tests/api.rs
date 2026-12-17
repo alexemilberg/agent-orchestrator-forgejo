@@ -1771,7 +1771,7 @@ async fn chat_offers_its_agents_slash_commands() {
     // Before any chat has run: nothing known, still a list.
     let (status, skills) = d.json(reqwest::Method::GET, &new_chat, None).await;
     assert_eq!(status, StatusCode::OK, "{skills}");
-    assert_eq!(skills, json!({ "skills": [] }));
+    assert_eq!(skills, json!({ "fromOtherProject": false, "skills": [] }));
     let (status, _) = d
         .json(reqwest::Method::GET, "/agents/codex/skills", None)
         .await;
@@ -1798,7 +1798,7 @@ async fn chat_offers_its_agents_slash_commands() {
     assert_eq!(status, StatusCode::OK, "{skills}");
     assert_eq!(
         skills,
-        json!({ "skills": [
+        json!({ "fromOtherProject": false, "skills": [
             { "name": "compact", "displayName": "compact", "description": "Clear history but keep a summary",
               "source": "agent", "inputHint": "<instructions>" },
             { "name": "review", "displayName": "review", "description": "Review the branch",
@@ -1808,6 +1808,17 @@ async fn chat_offers_its_agents_slash_commands() {
     // A new chat is offered what that agent reported.
     let (_, offered) = d.json(reqwest::Method::GET, &new_chat, None).await;
     assert_eq!(offered, skills);
+    // In another project too, marked as from elsewhere: its project skills
+    // may not exist there.
+    let (_, elsewhere) = d
+        .json(
+            reqwest::Method::GET,
+            "/agents/claude-code/skills?projectId=other",
+            None,
+        )
+        .await;
+    assert_eq!(elsewhere["fromOtherProject"], true);
+    assert_eq!(elsewhere["skills"], skills["skills"]);
 
     let (status, body) = d
         .json(

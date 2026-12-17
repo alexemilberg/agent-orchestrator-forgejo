@@ -162,6 +162,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN commands_at TEXT NOT NULL DEFAULT '';
     UPDATE sessions SET commands_at = updated_at WHERE commands != '';
     "#,
+    // 10: finding an agent's newest slash commands (`latest_commands`)
+    // without reading every chat there ever was.
+    r#"
+    CREATE INDEX sessions_by_commands ON sessions (harness, commands_at);
+    "#,
 ];
 
 /// The schema version this build writes.

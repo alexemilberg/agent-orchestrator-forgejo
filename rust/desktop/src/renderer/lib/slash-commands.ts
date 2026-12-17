@@ -51,9 +51,24 @@ export function matchCommands(commands: readonly ConversationSkill[], query: str
  * (Tab always completes.)
  */
 export function enterPicks(query: string, name: string): boolean {
-	const q = query.toLowerCase();
-	const n = name.toLowerCase();
-	return n !== q && n.includes(q);
+	return !isFullName(query, name) && name.toLowerCase().includes(query.toLowerCase());
+}
+
+/** Whether `query` is `name` written out in full (case aside). */
+export function isFullName(query: string, name: string): boolean {
+	return query.toLowerCase() === name.toLowerCase();
+}
+
+/**
+ * The message as the agent spells its command: a leading `/word` that names
+ * one of `commands` in another case (`/Review`) is written as listed
+ * (`/review`), since agents match names exactly. Anything else is unchanged.
+ */
+export function canonicalCommand(text: string, commands: readonly ConversationSkill[]): string {
+	const word = /^\/(\S+)/.exec(text)?.[1];
+	if (!word) return text;
+	const known = commands.find((c) => isFullName(word, c.name));
+	return known && known.name !== word ? `/${known.name}${text.slice(1 + word.length)}` : text;
 }
 
 /**

@@ -739,32 +739,39 @@ impl Sessions {
     /// Always 200: no list is an empty one, so `/` reads as nothing to offer.
     pub async fn skills(&self, id: &str) -> Result<Value, ApiError> {
         let session = self.load(id).await?;
-        let stored = if session.commands.is_empty() {
-            let harness = Harness::of_record(&session.harness).id();
-            self.agent_commands(harness, &session.project_id).await?
-        } else {
-            session.commands
-        };
-        Ok(commands::skills_view(&commands::parse_stored(&stored)))
+        if !session.commands.is_empty() {
+            return Ok(commands::skills_view(
+                &commands::parse_stored(&session.commands),
+                false,
+            ));
+        }
+        let harness = Harness::of_record(&session.harness).id();
+        self.agent_commands(harness, &session.project_id).await
     }
 
     /// `GET /api/v1/agents/{agent}/skills?projectId=`: what a new chat with
     /// `agent` in that project will most likely be offered.
     pub async fn agent_skills(&self, agent: &str, project_id: &str) -> Result<Value, ApiError> {
         Harness::parse(agent).ok_or_else(|| unknown_harness(agent, true))?;
-        let stored = self.agent_commands(agent, project_id).await?;
-        Ok(commands::skills_view(&commands::parse_stored(&stored)))
+        self.agent_commands(agent, project_id).await
     }
 
-    /// The slash commands `harness` last reported, preferring `project_id`.
-    async fn agent_commands(&self, harness: &str, project_id: &str) -> Result<String, ApiError> {
+    /// The slash commands `harness` last reported, preferring `project_id`,
+    /// as `skills_view`; marked when they come from another project's chat.
+    async fn agent_commands(&self, harness: &str, project_id: &str) -> Result<Value, ApiError> {
         let (harness, project) = (harness.to_string(), project_id.to_string());
-        Ok(self
+        let latest = self
             .store
             .read(move |c| sessions::latest_commands(c, &harness, &project))
             .await
-            .map_err(internal)?
-            .unwrap_or_default())
+            .map_err(internal)?;
+        Ok(match latest {
+            Some(latest) => commands::skills_view(
+                &commands::parse_stored(&latest.commands),
+                latest.project_id != project_id,
+            ),
+            None => commands::skills_view(&[], false),
+        })
     }
 
     /// `GET /api/v1/agents/{agent}/models`: what a new chat can start with,

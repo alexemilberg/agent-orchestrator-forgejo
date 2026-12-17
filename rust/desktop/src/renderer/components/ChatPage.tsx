@@ -717,7 +717,7 @@ function Composer({
 	}, [text]);
 
 	const send = async () => {
-		const message = text.trim();
+		const message = slash.normalize(text.trim());
 		if (!message || sending || disabledReason) return;
 		setSending(true);
 		setError(null);

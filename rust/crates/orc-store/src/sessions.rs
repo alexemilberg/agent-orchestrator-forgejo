@@ -264,17 +264,29 @@ pub fn latest_commands(
     conn: &Connection,
     harness: &str,
     project_id: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<LatestCommands>> {
     conn.query_row(
-        "SELECT commands FROM sessions
+        "SELECT commands, project_id FROM sessions
          WHERE (harness = ?1 OR (?1 = 'claude-code' AND harness = ''))
            AND commands != '' AND commands != '[]'
          ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1",
         [harness, project_id],
-        |r| r.get(0),
+        |r| {
+            Ok(LatestCommands {
+                commands: r.get(0)?,
+                project_id: r.get(1)?,
+            })
+        },
     )
     .optional()
     .context("latest commands")
+}
+
+/// A list `latest_commands` found, and the project of the chat that reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestCommands {
+    pub commands: String,
+    pub project_id: String,
 }
 
 /// Reserves the session's next conversation sequence number.
