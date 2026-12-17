@@ -176,7 +176,7 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 		if (!typed || starting) return;
 		setStarting(true);
 		setError(null);
-		const text = await slash.normalize(typed);
+		const text = slash.normalize(typed);
 		const res = await api.createSession(projectId, text, startSettings(settings), harness);
 		setStarting(false);
 		if (res.ok) {

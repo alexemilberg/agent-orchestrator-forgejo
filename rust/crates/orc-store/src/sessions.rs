@@ -265,22 +265,22 @@ pub fn latest_commands(
     harness: &str,
     project_id: &str,
 ) -> Result<Option<LatestCommands>> {
-    conn.query_row(
-        "SELECT commands, project_id FROM sessions
-         WHERE (harness = ?1 OR (?1 = 'claude-code' AND harness = ''))
-           AND commands != '' AND commands != '[]'
-         ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1",
-        [harness, project_id],
-        |r| {
-            Ok(LatestCommands {
-                commands: r.get(0)?,
-                project_id: r.get(1)?,
-            })
-        },
-    )
+    conn.query_row(LATEST_COMMANDS_SQL, [harness, project_id], |r| {
+        Ok(LatestCommands {
+            commands: r.get(0)?,
+            project_id: r.get(1)?,
+        })
+    })
     .optional()
     .context("latest commands")
 }
+
+/// `latest_commands`' query. The harness test is an `IN` list (not an `OR`)
+/// so SQLite can look the rows up in `sessions_by_commands` (migration 10).
+pub(crate) const LATEST_COMMANDS_SQL: &str = "SELECT commands, project_id FROM sessions
+     WHERE harness IN (?1, CASE WHEN ?1 = 'claude-code' THEN '' END)
+       AND commands != '' AND commands != '[]'
+     ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1";
 
 /// A list `latest_commands` found, and the project of the chat that reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]

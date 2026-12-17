@@ -162,8 +162,9 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN commands_at TEXT NOT NULL DEFAULT '';
     UPDATE sessions SET commands_at = updated_at WHERE commands != '';
     "#,
-    // 10: `latest_commands` reads only the agent's own chats, not every
-    // chat there is (it still sorts those, same project first).
+    // 10: `latest_commands` looks up only the agent's own chats, not every
+    // chat there is (it still sorts those, same project first); a test
+    // checks SQLite's plan uses it.
     r#"
     CREATE INDEX sessions_by_commands ON sessions (harness, commands_at);
     "#,
@@ -215,6 +216,27 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn latest_commands_uses_its_index() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run(&mut conn).unwrap();
+        let mut plan = conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                crate::sessions::LATEST_COMMANDS_SQL
+            ))
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map(["claude-code", "p"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            steps.iter().any(|s| s.contains("sessions_by_commands")),
+            "{steps:?}"
+        );
     }
 
     #[test]

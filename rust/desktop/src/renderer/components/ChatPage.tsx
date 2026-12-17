@@ -721,7 +721,7 @@ function Composer({
 		if (!typed || sending || disabledReason) return;
 		setSending(true);
 		setError(null);
-		const message = await slash.normalize(typed);
+		const message = slash.normalize(typed);
 		const res = await api.sendMessage(sessionId, message, crypto.randomUUID());
 		setSending(false);
 		if (res.ok) setText("");
