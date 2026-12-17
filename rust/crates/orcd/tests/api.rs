@@ -910,6 +910,95 @@ async fn chat_round_trip() {
 }
 
 #[tokio::test]
+async fn a_message_carries_pasted_images() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "pics").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+
+    let post = |body: Value| {
+        d.json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(body),
+        )
+    };
+    // A screenshot alone is a message; the agent gets it as an image block.
+    let png = json!({ "mimeType": "image/png", "data": "iVBORw0KGgo=" });
+    let (status, body) = post(json!({ "text": "", "attachments": [png] })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, _) = post(json!({
+        "text": "and these",
+        "attachments": [{ "mimeType": "image/jpeg", "data": "/9j/" }, png],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the image turns", |c| all_done(c, 3)).await;
+    let replies = texts(&conv, "assistant");
+    assert_eq!(replies[1], "You said:  [image/png].");
+    assert_eq!(replies[2], "You said: and these [image/jpeg] [image/png].");
+
+    // The conversation names each message's images; their data comes on its own.
+    let users: Vec<&Value> = conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .collect();
+    assert!(users[0].get("content").is_none(), "no images, no content");
+    assert_eq!(
+        users[2]["content"],
+        json!([{ "type": "image", "mimeType": "image/jpeg" }, { "type": "image", "mimeType": "image/png" }])
+    );
+    let mid = users[2]["id"].as_str().unwrap();
+    let image = |i: u32| {
+        d.json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/messages/{mid}/images/{i}"),
+            None,
+        )
+    };
+    let (status, body) = image(0).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "mimeType": "image/jpeg", "data": "/9j/" }));
+    let (status, body) = image(2).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("ATTACHMENT_NOT_FOUND"))
+    );
+
+    // What an agent would not take is refused before a turn is queued.
+    for (attachments, code) in [
+        (
+            json!([{ "mimeType": "image/tiff", "data": "AAAA" }]),
+            "UNSUPPORTED_ATTACHMENT_TYPE",
+        ),
+        (
+            json!([{ "mimeType": "image/png", "data": "" }]),
+            "INVALID_ATTACHMENT_DATA",
+        ),
+        (
+            json!([{ "mimeType": "image/png", "data": "not base64!" }]),
+            "INVALID_ATTACHMENT_DATA",
+        ),
+        (json!(vec![png.clone(); 11]), "TOO_MANY_ATTACHMENTS"),
+        (
+            json!([{ "mimeType": "image/png", "data": "A".repeat(5 * 1024 * 1024 + 4) }]),
+            "ATTACHMENT_TOO_LARGE",
+        ),
+    ] {
+        let (status, body) = post(json!({ "text": "x", "attachments": attachments })).await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(code))
+        );
+    }
+    assert_eq!(turn_states(&conversation(&d, &sid).await).len(), 3);
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn a_turn_reports_the_files_its_edits_changed() {
     let d = Daemon::start().await;
     let work = tempfile::tempdir().unwrap();

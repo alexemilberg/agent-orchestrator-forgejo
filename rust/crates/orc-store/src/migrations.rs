@@ -162,7 +162,20 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN commands_at TEXT NOT NULL DEFAULT '';
     UPDATE sessions SET commands_at = updated_at WHERE commands != '';
     "#,
-    // 10: `latest_commands` looks up only the agent's own chats, not every
+    // 10: the images a user's message carries (pasted screenshots), in order.
+    // `data` is the image, base64-encoded, as the agent is sent it.
+    r#"
+    CREATE TABLE conversation_attachments (
+        message_id  TEXT NOT NULL REFERENCES conversation_messages (id),
+        position    INTEGER NOT NULL,
+        session_id  TEXT NOT NULL REFERENCES sessions (id),
+        mime_type   TEXT NOT NULL,
+        data        TEXT NOT NULL,
+        PRIMARY KEY (message_id, position)
+    );
+    CREATE INDEX conversation_attachments_by_session ON conversation_attachments (session_id);
+    "#,
+    // 11: `latest_commands` looks up only the agent's own chats, not every
     // chat there is (it still sorts those, same project first); a test
     // checks SQLite's plan uses it.
     r#"
@@ -213,6 +226,11 @@ mod tests {
             "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
                  model, permission_mode, config_options, context_used, context_window, commands, commands_at
              FROM sessions",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "SELECT message_id, position, session_id, mime_type, data FROM conversation_attachments",
             [],
         )
         .unwrap();

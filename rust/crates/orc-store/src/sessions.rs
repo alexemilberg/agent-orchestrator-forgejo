@@ -276,7 +276,7 @@ pub fn latest_commands(
 }
 
 /// `latest_commands`' query. The harness test is an `IN` list (not an `OR`)
-/// so SQLite can look the rows up in `sessions_by_commands` (migration 10).
+/// so SQLite can look the rows up in `sessions_by_commands` (migration 11).
 pub(crate) const LATEST_COMMANDS_SQL: &str = "SELECT commands, project_id FROM sessions
      WHERE harness IN (?1, CASE WHEN ?1 = 'claude-code' THEN '' END)
        AND commands != '' AND commands != '[]'

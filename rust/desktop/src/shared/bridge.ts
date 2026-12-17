@@ -186,6 +186,14 @@ export interface ConversationMessage {
 	createdAt: string;
 	turnId?: string;
 	clientMessageId?: string;
+	/** The images a user's message carries, in order; absent without one. */
+	content?: { type: "image"; mimeType: string }[];
+}
+
+/** An image as the daemon sends and takes it: base64 data. */
+export interface ImageContent {
+	mimeType: string;
+	data: string;
 }
 
 export interface ApprovalOption {
