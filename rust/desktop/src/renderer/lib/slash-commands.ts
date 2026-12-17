@@ -66,7 +66,9 @@ export function isFullName(query: string, name: string): boolean {
  */
 export function canonicalCommand(text: string, commands: readonly ConversationSkill[]): string {
 	const word = /^\/(\S+)/.exec(text)?.[1];
-	if (!word) return text;
+	// A name the agent lists exactly as typed is that command, even when
+	// another differs from it only in case.
+	if (!word || commands.some((c) => c.name === word)) return text;
 	const known = commands.find((c) => isFullName(word, c.name));
 	return known && known.name !== word ? `/${known.name}${text.slice(1 + word.length)}` : text;
 }

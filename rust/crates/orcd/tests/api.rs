@@ -1819,6 +1819,12 @@ async fn chat_offers_its_agents_slash_commands() {
         .await;
     assert_eq!(elsewhere["fromOtherProject"], true);
     assert_eq!(elsewhere["skills"], skills["skills"]);
+    // No project asked about: nothing to be from another one than.
+    let (_, any) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/skills", None)
+        .await;
+    assert_eq!(any["fromOtherProject"], false);
+    assert_eq!(any["skills"], skills["skills"]);
 
     let (status, body) = d
         .json(

@@ -11,7 +11,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { CornerDownLeft } from "lucide-react";
 
 import type { ConversationSkill } from "../../shared/bridge";
-import { useSlashCommands, type SlashCommandSource } from "../hooks";
+import { fetchSlashCommands, useSlashCommands, type SlashCommandSource } from "../hooks";
 import { applyCommand, canonicalCommand, enterPicks, isFullName, matchCommands, slashQuery } from "../lib/slash-commands";
 import { cn } from "../lib/utils";
 import { OPTION_MENU_ROW } from "./ui/option-menu";
@@ -32,8 +32,12 @@ export interface SlashMenu {
 	};
 	/** Call from the textarea's `onChange`, so the menu follows the caret. */
 	noteCaret: () => void;
-	/** The message to send: a command typed in another case, spelled as the agent lists it. */
-	normalize: (message: string) => string;
+	/**
+	 * The message to send: a command typed in another case, spelled as the
+	 * agent lists it. Reads the list first when it has not loaded yet (a
+	 * message pasted and sent at once); unchanged if that fails.
+	 */
+	normalize: (message: string) => Promise<string>;
 }
 
 /**
@@ -75,6 +79,10 @@ export function useSlashMenu({
 	}, [text, dismissed]);
 	const sourceKey = JSON.stringify(source);
 	useEffect(() => setDismissed(null), [sourceKey]);
+	// A box disabled while focused may never report the blur.
+	useEffect(() => {
+		if (!enabled) setFocused(false);
+	}, [enabled]);
 	const query = enabled && focused && dismissed !== text ? slashQuery(text, caret) : null;
 	const isOpen = query !== null;
 	useEffect(() => {
@@ -165,7 +173,11 @@ export function useSlashMenu({
 		) : null,
 		onKeyDown,
 		noteCaret,
-		normalize: (message) => canonicalCommand(message, commands),
+		normalize: async (message) => {
+			if (!message.startsWith("/")) return message;
+			const known = commands.length > 0 ? commands : ((await fetchSlashCommands(source))?.skills ?? []);
+			return canonicalCommand(message, known);
+		},
 		textareaProps: {
 			onSelect: noteCaret,
 			onFocus: () => setFocused(true),

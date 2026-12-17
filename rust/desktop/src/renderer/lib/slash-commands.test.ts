@@ -89,6 +89,12 @@ describe("canonicalCommand", () => {
 		expect(canonicalCommand("Review /Review", commands)).toBe("Review /Review");
 		expect(canonicalCommand("/Review", [])).toBe("/Review");
 	});
+
+	it("keeps an exact name when another differs only in case", () => {
+		const both = [command("review"), command("Review")];
+		expect(canonicalCommand("/Review fix tests", both)).toBe("/Review fix tests");
+		expect(canonicalCommand("/REVIEW", both)).toBe("/review");
+	});
 });
 
 describe("applyCommand", () => {

@@ -768,7 +768,8 @@ impl Sessions {
         Ok(match latest {
             Some(latest) => commands::skills_view(
                 &commands::parse_stored(&latest.commands),
-                latest.project_id != project_id,
+                // Without a project asked about, there is no other one.
+                !project_id.is_empty() && latest.project_id != project_id,
             ),
             None => commands::skills_view(&[], false),
         })

@@ -28,6 +28,12 @@ const NO_SKILLS: ConversationSkillsResponse = { skills: [], fromOtherProject: fa
 /** Where a composer's slash commands come from: its chat, or a new chat's agent and project. */
 export type SlashCommandSource = { sessionId: string } | { agent: string; projectId: string };
 
+/** One read of a composer's slash commands; null when the daemon could not answer. */
+export async function fetchSlashCommands(source: SlashCommandSource): Promise<ConversationSkillsResponse | null> {
+	const res = "sessionId" in source ? await api.getSessionSkills(source.sessionId) : await api.getAgentSkills(source.agent, source.projectId);
+	return res.ok ? { skills: res.data.skills ?? [], fromOtherProject: res.data.fromOtherProject === true } : null;
+}
+
 /**
  * The slash commands to offer in a composer's `/` menu. Loaded whenever
  * `key` changes from 0 (the composer bumps it each time the menu opens, so
@@ -44,9 +50,8 @@ export function useSlashCommands(source: SlashCommandSource, key: number, enable
 	useEffect(() => {
 		if (!enabled || key === 0) return;
 		let current = true;
-		const request = sessionId ? api.getSessionSkills(sessionId) : api.getAgentSkills(agent ?? "", projectId ?? "");
-		void request.then((res) => {
-			if (current && res.ok) setCommands({ skills: res.data.skills ?? [], fromOtherProject: res.data.fromOtherProject === true });
+		void fetchSlashCommands(source).then((list) => {
+			if (current && list) setCommands(list);
 		});
 		return () => {
 			current = false;

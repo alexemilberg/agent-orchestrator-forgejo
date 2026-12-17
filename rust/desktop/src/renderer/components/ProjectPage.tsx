@@ -172,10 +172,11 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 	const slash = useSlashMenu({ text: prompt, setText: setPrompt, area, source: { agent: harness, projectId }, enabled: !disabled, placement: "below" });
 
 	const start = async () => {
-		const text = slash.normalize(prompt.trim());
-		if (!text || starting) return;
+		const typed = prompt.trim();
+		if (!typed || starting) return;
 		setStarting(true);
 		setError(null);
+		const text = await slash.normalize(typed);
 		const res = await api.createSession(projectId, text, startSettings(settings), harness);
 		setStarting(false);
 		if (res.ok) {

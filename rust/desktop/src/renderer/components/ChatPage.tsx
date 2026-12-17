@@ -717,10 +717,11 @@ function Composer({
 	}, [text]);
 
 	const send = async () => {
-		const message = slash.normalize(text.trim());
-		if (!message || sending || disabledReason) return;
+		const typed = text.trim();
+		if (!typed || sending || disabledReason) return;
 		setSending(true);
 		setError(null);
+		const message = await slash.normalize(typed);
 		const res = await api.sendMessage(sessionId, message, crypto.randomUUID());
 		setSending(false);
 		if (res.ok) setText("");
