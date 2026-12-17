@@ -60,7 +60,26 @@ jobs:
             fi
           done
 
-      - id: release
+      # A merged release pull request has bumped the version, but its tag only
+      # exists once rust-release.yml has built and published it. Until then
+      # release-please cannot find the last release and would read the whole
+      # history as unreleased (that made a bogus 0.8.0), so wait: this
+      # workflow runs again when rust-release.yml finishes.
+      - id: ready
+        name: Wait for the last release to be published
+        run: |
+          set -euo pipefail
+          version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=main" \
+            -H "Accept: application/vnd.github.raw+json" | jq -r .rust)"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/orc-v$version" > /dev/null 2>&1; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::orc-v$version is not published yet; trying again once it is."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.ready.outputs.ready == 'true'
+        id: release
         uses: googleapis/release-please-action@v4
         with:
           token: ${{ env.GH_TOKEN }}
@@ -70,7 +89,8 @@ jobs:
 
       # The open release pull request, new or left from an earlier run (one on
       # hold, or one a merge failed for).
-      - id: pr
+      - if: steps.ready.outputs.ready == 'true'
+        id: pr
         name: Find the release pull request
         run: |
           set -euo pipefail
