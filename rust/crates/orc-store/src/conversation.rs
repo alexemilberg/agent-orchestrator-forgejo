@@ -842,6 +842,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sessions_list_by_latest_message() {
+        let store = Store::open_in_memory().unwrap();
+        let (order, _) = store
+            .write(|c| {
+                let start = Utc::now();
+                let at = |s: i64| start + chrono::Duration::seconds(s);
+                // Created oldest to newest: old, mid, new.
+                for (id, n, s) in [("p-1", 1, 0), ("p-2", 2, 10), ("p-3", 3, 20)] {
+                    let mut chat = session(id, "p", n);
+                    chat.created_at = at(s);
+                    sessions::insert(c, &chat)?;
+                }
+                // The oldest chat was written in last; the middle one earlier on.
+                for (id, session_id, s) in [("m1", "p-2", 15), ("m2", "p-1", 30)] {
+                    insert_message(
+                        c,
+                        NewMessage {
+                            id,
+                            session_id,
+                            turn_id: None,
+                            role: "user",
+                            origin: "human",
+                            text: "hi",
+                            client_message_id: "",
+                            streaming: false,
+                        },
+                        at(s),
+                    )?;
+                }
+                let ids: Vec<String> = sessions::list(c, Some("p"))?
+                    .into_iter()
+                    .map(|s| s.id)
+                    .collect();
+                Ok((ids, Vec::<NewEvent>::new()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            order,
+            ["p-1", "p-3", "p-2"],
+            "latest message first; a chat without one counts from its creation"
+        );
+    }
+
+    #[tokio::test]
     async fn sessions_list_update_and_restart_close_out() {
         let store = Store::open_in_memory().unwrap();
         store
