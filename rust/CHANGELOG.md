@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.14.0...orc-v0.14.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **rust:** polish the slash command menu ([1fb9a80](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/1fb9a80c3a00e9cb85f4244193ddd93694af0de9))
+
 ## [0.14.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.13.0...orc-v0.14.0) (2026-12-17)
 
 
