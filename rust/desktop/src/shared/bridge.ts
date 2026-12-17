@@ -188,6 +188,14 @@ export interface ConversationMessage {
 	createdAt: string;
 	turnId?: string;
 	clientMessageId?: string;
+	/** The images a user's message carries, in order; absent without one. */
+	content?: { type: "image"; mimeType: string }[];
+}
+
+/** An image as the daemon sends and takes it: base64 data. */
+export interface ImageContent {
+	mimeType: string;
+	data: string;
 }
 
 export interface ApprovalOption {
@@ -288,6 +296,11 @@ export interface ConversationSkill {
 /** `GET .../conversation/skills` and `GET /api/v1/agents/{agent}/skills`. */
 export interface ConversationSkillsResponse {
 	skills: ConversationSkill[];
+	/**
+	 * Rust-only: the list was reported in another project's chat (none in
+	 * this one has yet), so its project skills may not exist here.
+	 */
+	fromOtherProject?: boolean;
 }
 
 /** `GET .../conversation/models` and `GET /api/v1/agents/{agent}/models`. */

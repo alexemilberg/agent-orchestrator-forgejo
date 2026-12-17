@@ -927,6 +927,95 @@ async fn chat_round_trip() {
 }
 
 #[tokio::test]
+async fn a_message_carries_pasted_images() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "pics").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+
+    let post = |body: Value| {
+        d.json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(body),
+        )
+    };
+    // A screenshot alone is a message; the agent gets it as an image block.
+    let png = json!({ "mimeType": "image/png", "data": "iVBORw0KGgo=" });
+    let (status, body) = post(json!({ "text": "", "attachments": [png] })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, _) = post(json!({
+        "text": "and these",
+        "attachments": [{ "mimeType": "image/jpeg", "data": "/9j/" }, png],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the image turns", |c| all_done(c, 3)).await;
+    let replies = texts(&conv, "assistant");
+    assert_eq!(replies[1], "You said:  [image/png].");
+    assert_eq!(replies[2], "You said: and these [image/jpeg] [image/png].");
+
+    // The conversation names each message's images; their data comes on its own.
+    let users: Vec<&Value> = conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .collect();
+    assert!(users[0].get("content").is_none(), "no images, no content");
+    assert_eq!(
+        users[2]["content"],
+        json!([{ "type": "image", "mimeType": "image/jpeg" }, { "type": "image", "mimeType": "image/png" }])
+    );
+    let mid = users[2]["id"].as_str().unwrap();
+    let image = |i: u32| {
+        d.json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/messages/{mid}/images/{i}"),
+            None,
+        )
+    };
+    let (status, body) = image(0).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "mimeType": "image/jpeg", "data": "/9j/" }));
+    let (status, body) = image(2).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("ATTACHMENT_NOT_FOUND"))
+    );
+
+    // What an agent would not take is refused before a turn is queued.
+    for (attachments, code) in [
+        (
+            json!([{ "mimeType": "image/tiff", "data": "AAAA" }]),
+            "UNSUPPORTED_ATTACHMENT_TYPE",
+        ),
+        (
+            json!([{ "mimeType": "image/png", "data": "" }]),
+            "INVALID_ATTACHMENT_DATA",
+        ),
+        (
+            json!([{ "mimeType": "image/png", "data": "not base64!" }]),
+            "INVALID_ATTACHMENT_DATA",
+        ),
+        (json!(vec![png.clone(); 11]), "TOO_MANY_ATTACHMENTS"),
+        (
+            json!([{ "mimeType": "image/png", "data": "A".repeat(5 * 1024 * 1024 + 4) }]),
+            "ATTACHMENT_TOO_LARGE",
+        ),
+    ] {
+        let (status, body) = post(json!({ "text": "x", "attachments": attachments })).await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(code))
+        );
+    }
+    assert_eq!(turn_states(&conversation(&d, &sid).await).len(), 3);
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn a_turn_reports_the_files_its_edits_changed() {
     let d = Daemon::start().await;
     let work = tempfile::tempdir().unwrap();
@@ -1836,7 +1925,7 @@ async fn chat_offers_its_agents_slash_commands() {
     // Before any chat has run: nothing known, still a list.
     let (status, skills) = d.json(reqwest::Method::GET, &new_chat, None).await;
     assert_eq!(status, StatusCode::OK, "{skills}");
-    assert_eq!(skills, json!({ "skills": [] }));
+    assert_eq!(skills, json!({ "fromOtherProject": false, "skills": [] }));
     let (status, _) = d
         .json(reqwest::Method::GET, "/agents/codex/skills", None)
         .await;
@@ -1863,7 +1952,7 @@ async fn chat_offers_its_agents_slash_commands() {
     assert_eq!(status, StatusCode::OK, "{skills}");
     assert_eq!(
         skills,
-        json!({ "skills": [
+        json!({ "fromOtherProject": false, "skills": [
             { "name": "compact", "displayName": "compact", "description": "Clear history but keep a summary",
               "source": "agent", "inputHint": "<instructions>" },
             { "name": "review", "displayName": "review", "description": "Review the branch",
@@ -1873,6 +1962,42 @@ async fn chat_offers_its_agents_slash_commands() {
     // A new chat is offered what that agent reported.
     let (_, offered) = d.json(reqwest::Method::GET, &new_chat, None).await;
     assert_eq!(offered, skills);
+    // In another project too, marked as from elsewhere: its project skills
+    // may not exist there.
+    let (_, elsewhere) = d
+        .json(
+            reqwest::Method::GET,
+            "/agents/claude-code/skills?projectId=other",
+            None,
+        )
+        .await;
+    assert_eq!(elsewhere["fromOtherProject"], true);
+    assert_eq!(elsewhere["skills"], skills["skills"]);
+    // No project asked about: nothing to be from another one than.
+    let (_, any) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/skills", None)
+        .await;
+    assert_eq!(any["fromOtherProject"], false);
+    assert_eq!(any["skills"], skills["skills"]);
+
+    // A command typed in another case reaches the agent as it lists it;
+    // anything else goes as typed.
+    for text in ["/Review the tests", "/Unknown thing"] {
+        let (status, body) = d
+            .json(
+                reqwest::Method::POST,
+                format!("/sessions/{sid}/conversation/messages"),
+                Some(json!({ "text": text })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    let conv = wait_for(&d, &sid, "the command turns", |c| all_done(c, 3)).await;
+    assert_eq!(
+        texts(&conv, "user"),
+        ["hello", "/review the tests", "/Unknown thing"]
+    );
+    assert_eq!(texts(&conv, "assistant")[1], "You said: /review the tests.");
 
     let (status, body) = d
         .json(
