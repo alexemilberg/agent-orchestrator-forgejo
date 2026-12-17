@@ -708,6 +708,23 @@ async fn session(d: &Daemon, sid: &str) -> Value {
     body["session"].clone()
 }
 
+/// An ended chat, once the daemon has dealt with its worktree, which it does
+/// after answering (10 s at most).
+async fn retired(d: &Daemon, sid: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let s = session(d, sid).await;
+        if s["workspace"]["state"] != "ready" {
+            return s;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the worktree of {sid}: {s:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 /// Polls the conversation until `done` holds (10 s at most).
 async fn wait_for(d: &Daemon, sid: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1391,6 +1408,53 @@ async fn send(d: &Daemon, sid: &str, text: &str) -> StatusCode {
 }
 
 #[tokio::test]
+async fn marking_a_chat_done_and_reopening_it() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "finishing").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    let done = format!("/sessions/{sid}/done");
+
+    let (status, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "done");
+    assert_eq!(body["session"]["displayStatus"], "Done");
+    let at = body["session"]["doneAt"].clone();
+    assert!(at.is_string(), "{body}");
+    // Marking it again keeps the first mark.
+    let (_, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert_eq!(body["session"]["doneAt"], at);
+
+    // Reopening by hand.
+    let (status, body) = d.json(reqwest::Method::DELETE, &done, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "idle");
+    assert!(body["session"].get("doneAt").is_none(), "{body}");
+
+    // A message reopens it too.
+    d.json(reqwest::Method::POST, &done, None).await;
+    send(&d, &sid, "one more thing").await;
+    assert!(session(&d, &sid).await.get("doneAt").is_none());
+    wait_for(&d, &sid, "the second turn", |c| all_done(c, 2)).await;
+    assert_eq!(session(&d, &sid).await["status"], "idle");
+
+    // An ended chat cannot be marked done.
+    d.json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    let (status, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SESSION_TERMINATED"))
+    );
+    let (status, body) = d
+        .json(reqwest::Method::POST, "/sessions/nope-1/done", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn a_restart_hibernates_chats_and_a_message_resumes_them() {
     let (d, project_id, sid, _home, _work) = restarted_chat("restarty", |_| {}).await;
 
@@ -1485,9 +1549,9 @@ async fn a_chat_works_on_its_own_branch() {
         .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
         .await;
     assert_eq!(status, StatusCode::OK);
+    let ended = retired(&d, &sid).await;
     assert!(wt.join("draft.txt").is_file(), "the draft survives");
     assert!(branch_exists(&dir, &branch));
-    let ended = session(&d, &sid).await;
     assert_eq!(ended["workspace"]["state"], "kept");
     assert_eq!(ended["workspace"]["note"], "uncommitted changes");
 
@@ -1508,6 +1572,7 @@ async fn a_chat_works_on_its_own_branch() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
+    retired(&d, &committed).await;
     assert!(!committed_wt.exists(), "a clean worktree is removed");
     assert!(
         branch_exists(&dir, &committed_branch),
@@ -1536,9 +1601,9 @@ async fn a_chat_works_on_its_own_branch() {
         .json(reqwest::Method::DELETE, format!("/sessions/{clean}"), None)
         .await;
     assert_eq!(status, StatusCode::OK);
+    let ended = retired(&d, &clean).await;
     assert!(!clean_wt.exists());
     assert!(!branch_exists(&dir, &clean_branch));
-    let ended = session(&d, &clean).await;
     assert_eq!(ended["workspace"]["state"], "removed");
     assert!(ended["workspace"].get("note").is_none(), "{ended}");
     assert_eq!(

@@ -78,6 +78,7 @@ are listed in this file.
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
+| `POST /api/v1/sessions/{id}/done`, `DELETE .../done` | token | Rust-only: marks the chat done or reopens it → `{session}`. Only a label: the agent keeps running, and a message reopens the chat. While set the view has `doneAt`, and `status` is `done` unless the agent is working or asking. An ended chat cannot be marked done (409 `SESSION_TERMINATED`) |
 | `GET /api/v1/sessions/{id}/conversation` | token | `ConversationSnapshotResponse`: turns, messages, activities (the whole conversation; no paging yet) |
 | `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]` |
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
@@ -386,13 +387,18 @@ reports `workspace.kind` `project`.
 Sending a message after the worktree folder was deleted checks the branch out
 again. Ending a chat removes the worktree and stores the result on
 `workspace`: `state` `removed`, or `kept` with note `uncommitted changes` when
-modified or untracked files were left. The branch is deleted only when it
-still points at `diffBaseSha`; commits on it stay, and the note is then "The
-branch was kept". The slim app shows the branch beside the chat title, and
-after a chat ends it says whether the worktree was removed or kept, with an
-Open folder button when the folder is still there. A worktree that cannot be
-created leaves the chat exited, with the git error in `provisionError` and
-`workspace.note`, and the spawn answers `WORKTREE_CREATE_FAILED`.
+modified or untracked files were left (a submodule's own changes count too).
+The removal runs after `DELETE` has answered, since build output can take
+minutes to delete; `workspace.state` stays `ready` until it is done, and a
+`session_updated` event follows. An ended chat still `ready` at start-up (the
+daemon stopped mid-removal, or it failed) is tried again. The branch is
+deleted only when it still points at `diffBaseSha`; commits on it stay, and
+the note is then "The branch was kept". The slim app shows the branch beside
+the chat title, and after a chat ends it says whether the worktree was removed
+or kept, with an Open folder button when the folder is still there. A worktree
+that cannot be created leaves the chat exited, with the git error in
+`provisionError` and `workspace.note`, and the spawn answers
+`WORKTREE_CREATE_FAILED`.
 
 ## Running it
 

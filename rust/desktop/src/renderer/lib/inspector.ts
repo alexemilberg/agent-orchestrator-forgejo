@@ -85,6 +85,7 @@ export function chatStatus(session: SessionView, conversation: ConversationSnaps
 	}
 	const controller = conversation?.controller ?? "connecting";
 	if (controller === "busy" || conversation?.turns.some((t) => t.state === "running")) return { tone: "working", label: "Working" };
+	if (session.doneAt) return { tone: "idle", label: "Done", hint: "A message reopens it." };
 	if (controller === "connecting") return { tone: "starting", label: "Starting" };
 	if (controller === "hibernated" || controller === "stopped") {
 		return { tone: "asleep", label: "Not running", hint: "A message starts the agent again and resumes the chat." };

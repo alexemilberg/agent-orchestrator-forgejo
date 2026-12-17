@@ -543,6 +543,7 @@ mod tests {
             updated_at: now,
             last_activity_at: now,
             hibernated_at: None,
+            done_at: None,
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),

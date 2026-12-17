@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus, Settings } from "lucide-react";
+import { ChevronRight, CircleCheck, CircleStop, Folder, FolderX, LoaderCircle, Plus, RotateCcw, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
@@ -9,7 +9,7 @@ import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
-import { ChatContextMenu } from "./ChatContextMenu";
+import { ChatContextMenu, setChatDone } from "./ChatContextMenu";
 import { UpdateControl } from "./UpdateControl";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { openSettings } from "./SettingsDialog";
@@ -43,7 +43,7 @@ export function Sidebar({
 	selectedId: string | null;
 	/** The project of the page on screen (its own page or one of its chats); it opens when it changes. */
 	activeProjectId: string | null;
-	/** Every project's chats, the one with the latest message first. Ended ones are hidden but for the one on screen. */
+	/** Every project's chats, the one with the latest message first. Ended and done ones are hidden but for the one on screen. */
 	sessions: SessionView[];
 	/** Chats whose turn ended while they were not open (see useUnseenChats). */
 	unseenChats: ReadonlySet<string>;
@@ -123,7 +123,7 @@ export function Sidebar({
 								const selected = project.id === selectedId;
 								const open = expanded.has(project.id);
 								const chats = shownByProject.get(project.id) ?? [];
-								const hasEnded = (sessionsByProject.get(project.id)?.length ?? 0) > chats.length;
+								const hasHidden = (sessionsByProject.get(project.id)?.length ?? 0) > chats.length;
 								const Icon = project.folderMissing ? FolderX : Folder;
 								return (
 									<li key={project.id}>
@@ -189,19 +189,31 @@ export function Sidebar({
 																		className={cn(
 																			"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
 																			"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
-																			!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
+																			!s.isTerminated && "group-hover/chat:pr-14 group-has-[:focus-visible]/chat:pr-14",
 																			current
 																				? "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active"
 																				: (tint?.row ?? "hover:bg-interactive-hover group-hover/chat:bg-interactive-hover"),
 																		)}
 																	>
 																		{/* On a coloured row the glyph takes the text colour; its own would vanish into the fill. */}
-																		<SessionGlyph session={s}className={tint ? "text-current" : undefined} />
+																		<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
 																		<span className="truncate">{title}</span>
 																	</button>
 																	{!s.isTerminated ? (
 																		// Row actions show under the pointer or keyboard focus, as in the main app.
 																		<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
+																			{/* A done chat shows here only while it is on screen; this reopens it. */}
+																			<Button
+																				variant="quiet"
+																				size="icon-xs"
+																				aria-label={s.doneAt ? `Reopen ${title}` : `Mark ${title} as done`}
+																				title={s.doneAt ? "Reopen" : "Mark as done"}
+																				onClick={() => void setChatDone(s, !s.doneAt)}
+																				// On a coloured row it takes the row's text colour, as End chat does.
+																				className={tint?.text}
+																			>
+																				{s.doneAt ? <RotateCcw /> : <CircleCheck />}
+																			</Button>
 																			<Button
 																				variant="quiet"
 																				size="icon-xs"
@@ -221,7 +233,7 @@ export function Sidebar({
 													})}
 												</ul>
 											) : (
-												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">{hasEnded ? "No open chats" : "No chats yet"}</p>
+												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">{hasHidden ? "No open chats" : "No chats yet"}</p>
 											)
 										) : null}
 									</li>

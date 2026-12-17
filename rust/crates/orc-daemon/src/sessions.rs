@@ -253,6 +253,21 @@ impl Sessions {
                 "marked chats from before the restart as exited"
             );
         }
+        // An ended chat whose worktree is still in place: the daemon stopped
+        // before removing it, or the removal failed. Try again.
+        let leftovers = self
+            .store
+            .read(|c| sessions::list(c, None))
+            .await?
+            .into_iter()
+            .filter(|s| {
+                s.is_terminated
+                    && s.workspace_kind == workspace::KIND_WORKTREE
+                    && s.workspace_state == workspace::READY
+            });
+        for session in leftovers {
+            self.retire_worktree_later(session);
+        }
         Ok(())
     }
 
@@ -432,6 +447,7 @@ impl Sessions {
                     updated_at: now,
                     last_activity_at: now,
                     hibernated_at: None,
+                    done_at: None,
                     model: wanted.model.unwrap_or_default(),
                     permission_mode: wanted.mode.unwrap_or_default(),
                     config_options: String::new(),
@@ -550,13 +566,15 @@ impl Sessions {
     }
 
     /// Ends a chat: stops its agent, cancels what is open, marks it terminated.
+    /// Answers once the chat is ended; its worktree is removed afterwards
+    /// (see [`Self::retire_worktree_later`]).
     pub async fn terminate(&self, id: &str) -> Result<(), ApiError> {
         let session = self.load(id).await?;
         if let Some(sender) = self.sender(id) {
             let (reply, done) = oneshot::channel();
             if sender.send(Command::Terminate { reply }).is_ok() {
                 let _ = done.await;
-                self.retire_worktree(&session).await;
+                self.retire_worktree_later(session);
                 return Ok(());
             }
         }
@@ -579,8 +597,36 @@ impl Sessions {
                 .await
                 .map_err(internal)?;
         }
-        self.retire_worktree(&session).await;
+        self.retire_worktree_later(session);
         Ok(())
+    }
+
+    /// Marks a chat done, or reopens it. Only the label changes: a running
+    /// agent keeps running, and a message reopens the chat. An ended chat
+    /// cannot be marked done; it can still be reopened.
+    pub async fn set_done(&self, id: &str, done: bool) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        if done && session.is_terminated {
+            return Err(terminated());
+        }
+        if session.done_at.is_some() == done {
+            return Ok(session_view(&session));
+        }
+        let sid = id.to_string();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                let patch = SessionPatch {
+                    done: Some(done),
+                    ..Default::default()
+                };
+                let session = sessions::update(c, &sid, &patch, Utc::now())?
+                    .ok_or_else(|| anyhow::anyhow!("session vanished"))?;
+                Ok((session, updated_event(c, &sid)?))
+            })
+            .await
+            .map_err(internal)?;
+        Ok(session_view(&session))
     }
 
     /// Ends every chat of a removed project.
@@ -734,16 +780,19 @@ impl Sessions {
                 .collect(),
         };
         let (sid, turn, cid) = (id.to_string(), turn_id.clone(), client_id);
+        // A message reopens a chat that was marked done.
+        let reopen = session.done_at.is_some();
         let (prompt, _) = self
             .store
             .write(move |c| {
                 add_user_turn(c, &sid, &turn, &prompt.text, &cid, &prompt.images)?;
-                if restart {
+                if restart || reopen {
                     sessions::update(
                         c,
                         &sid,
                         &SessionPatch {
-                            activity_state: Some(activity::STARTING.into()),
+                            activity_state: restart.then(|| activity::STARTING.into()),
+                            done: reopen.then_some(false),
                             ..Default::default()
                         },
                         Utc::now(),
@@ -1067,6 +1116,16 @@ impl Sessions {
 
     /// Removes the chat's worktree once its agent has stopped. A worktree with
     /// uncommitted changes is kept, and so is a branch that has commits.
+    /// Removes an ended chat's worktree in the background. A worktree full of
+    /// build output can take a long while to delete, and nothing waits on it:
+    /// the session event that records the outcome updates the views.
+    fn retire_worktree_later(&self, session: SessionRecord) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move { me.retire_worktree(&session).await });
+    }
+
     async fn retire_worktree(&self, session: &SessionRecord) {
         let path = PathBuf::from(&session.workspace_path);
         if !self.worktrees.manages(&path) {
@@ -1209,6 +1268,8 @@ pub fn session_view(s: &SessionRecord) -> Value {
         match s.activity_state.as_str() {
             activity::WAITING_INPUT => ("needs_input", "Needs input"),
             activity::ACTIVE | activity::STARTING => ("working", "Working"),
+            // Marked done: says so once the agent is not busy or asking.
+            _ if s.done_at.is_some() => ("done", "Done"),
             activity::EXITED => ("exited", "Exited"),
             _ => ("idle", "Idle"),
         }
@@ -1258,6 +1319,9 @@ pub fn session_view(s: &SessionRecord) -> Value {
     }
     if let Some(at) = s.hibernated_at {
         view["hibernatedAt"] = json!(at);
+    }
+    if let Some(at) = s.done_at {
+        view["doneAt"] = json!(at);
     }
     if !s.branch.is_empty() {
         view["branch"] = json!(s.branch);
@@ -1458,6 +1522,22 @@ pub async fn delete_handler(
     Ok(Json(json!({ "ok": true, "sessionId": id })))
 }
 
+/// `POST /api/v1/sessions/{id}/done`: marks the chat done → `{session}`.
+pub async fn mark_done_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "session": s.set_done(&id, true).await? })))
+}
+
+/// `DELETE /api/v1/sessions/{id}/done`: reopens the chat → `{session}`.
+pub async fn reopen_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "session": s.set_done(&id, false).await? })))
+}
+
 pub async fn conversation_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
@@ -1603,6 +1683,7 @@ mod tests {
             updated_at: now,
             last_activity_at: now,
             hibernated_at: None,
+            done_at: None,
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),

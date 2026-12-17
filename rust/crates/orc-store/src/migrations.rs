@@ -181,6 +181,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     CREATE INDEX sessions_by_commands ON sessions (harness, commands_at);
     "#,
+    // 12: when the user marked the chat done; NULL while it is open.
+    r#"
+    ALTER TABLE sessions ADD COLUMN done_at TEXT;
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -224,7 +228,7 @@ mod tests {
         assert_eq!(version, LATEST);
         conn.execute(
             "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
-                 model, permission_mode, config_options, context_used, context_window, commands, commands_at
+                 model, permission_mode, config_options, context_used, context_window, commands, commands_at, done_at
              FROM sessions",
             [],
         )
