@@ -1,6 +1,6 @@
 import type { ChatWindowTarget } from "./chat-window";
 import type { OpenInResult, OpenTargets } from "./open-in";
-import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
+import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 import type { WindowTheme } from "./window-theme";
 
 // The contract between the main process and the renderer.
@@ -95,7 +95,7 @@ export interface SessionView {
 	displayName: string;
 	mode: string;
 	harness: string;
-	/** `working`, `needs_input`, `idle`, `exited` or `terminated`. */
+	/** `working`, `needs_input`, `done`, `idle`, `exited` or `terminated`. */
 	status: string;
 	displayStatus: string;
 	activity: { state: string; lastActivityAt: string };
@@ -105,6 +105,8 @@ export interface SessionView {
 	lastTurnError?: string;
 	/** Set while the agent is stopped but the conversation can be resumed (after a restart). */
 	hibernatedAt?: string;
+	/** Rust-only. Set while the user has marked the chat done; a message reopens it. */
+	doneAt?: string;
 	/** `orchestrator/<session id>`, once the worktree's branch exists. */
 	branch?: string;
 	workspacePath?: string;
@@ -186,6 +188,14 @@ export interface ConversationMessage {
 	createdAt: string;
 	turnId?: string;
 	clientMessageId?: string;
+	/** The images a user's message carries, in order; absent without one. */
+	content?: { type: "image"; mimeType: string }[];
+}
+
+/** An image as the daemon sends and takes it: base64 data. */
+export interface ImageContent {
+	mimeType: string;
+	data: string;
 }
 
 export interface ApprovalOption {
@@ -268,6 +278,31 @@ export interface PermissionModeChoice {
 	description?: string;
 }
 
+/**
+ * A slash command the agent accepts (`ConversationSkillResponse`): a built-in,
+ * or a skill or custom command it reports the same way. Run by sending
+ * `/name args` as an ordinary message.
+ */
+export interface ConversationSkill {
+	name: string;
+	displayName: string;
+	description?: string;
+	/** What to type after the name (`<instructions>`), when it takes input. */
+	inputHint?: string;
+	/** Always `agent` here: ACP does not say which kind a command is. */
+	source?: string;
+}
+
+/** `GET .../conversation/skills` and `GET /api/v1/agents/{agent}/skills`. */
+export interface ConversationSkillsResponse {
+	skills: ConversationSkill[];
+	/**
+	 * Rust-only: the list was reported in another project's chat (none in
+	 * this one has yet), so its project skills may not exist here.
+	 */
+	fromOtherProject?: boolean;
+}
+
 /** `GET .../conversation/models` and `GET /api/v1/agents/{agent}/models`. */
 export interface ModelsResponse {
 	models: ChatModel[];
@@ -341,6 +376,8 @@ export interface OrcBridge {
 	getWindowBounds(): Promise<WindowBounds>;
 	/** Moves or resizes the window. False when the bounds were rejected. */
 	setWindowBounds(bounds: WindowBounds): Promise<boolean>;
+	/** Where the pointer is in the page's coordinates, even outside the page or over a drag region. Null without a window. */
+	getCursorPoint(): Promise<CursorPoint | null>;
 	/** Opens a chat in a window of its own, or brings its window forward. False when refused. */
 	openChatWindow(target: ChatWindowTarget): Promise<boolean>;
 	getUpdateState(): Promise<UpdateState>;
@@ -372,6 +409,7 @@ export const IPC = {
 	windowControl: "orc:window:control",
 	windowGetBounds: "orc:window:get-bounds",
 	windowSetBounds: "orc:window:set-bounds",
+	windowCursorPoint: "orc:window:cursor-point",
 	windowOpenChat: "orc:window:open-chat",
 	updateGetState: "orc:update:get-state",
 	updateState: "orc:update:state",

@@ -86,7 +86,11 @@ pub enum SessionUpdate {
         used: u64,
         size: u64,
     },
-    /// Any other update (`user_message_chunk`, `available_commands_update`, ...).
+    /// The slash commands the agent accepts, in full
+    /// (`available_commands_update`). They are run by sending `/name args`
+    /// as an ordinary prompt.
+    AvailableCommands(Vec<AvailableCommand>),
+    /// Any other update (`user_message_chunk`, ...).
     Other {
         kind: String,
     },
@@ -130,11 +134,54 @@ impl SessionUpdate {
                 used: update["used"].as_u64().unwrap_or(0),
                 size: update["size"].as_u64().unwrap_or(0),
             },
+            "available_commands_update" => {
+                Self::AvailableCommands(parse_available_commands(&update["availableCommands"]))
+            }
             other => Self::Other {
                 kind: other.to_string(),
             },
         }
     }
+}
+
+/// A slash command the agent offers (a built-in, or a skill or custom
+/// command it reports the same way).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableCommand {
+    /// Typed after the slash, without it.
+    pub name: String,
+    pub description: String,
+    /// What to type after the name (`<instructions>`), when it takes input.
+    pub hint: Option<String>,
+}
+
+/// `availableCommands`, leniently: nameless entries are skipped, and a name
+/// listed twice (a built-in and a skill of that name) is one command, the
+/// first listed, as both run as `/name`.
+pub fn parse_available_commands(commands: &Value) -> Vec<AvailableCommand> {
+    let mut out: Vec<AvailableCommand> = Vec::new();
+    for c in commands.as_array().into_iter().flatten() {
+        let Some(name) = c["name"]
+            .as_str()
+            .map(|n| n.trim().trim_start_matches('/'))
+            .filter(|n| !n.is_empty())
+        else {
+            continue;
+        };
+        if out.iter().any(|known| known.name == name) {
+            continue;
+        }
+        out.push(AvailableCommand {
+            name: name.to_string(),
+            description: c["description"].as_str().unwrap_or("").trim().to_string(),
+            hint: c["input"]["hint"]
+                .as_str()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_string),
+        });
+    }
+    out
 }
 
 /// One session setting the agent offers in `configOptions`: a choice from a
@@ -259,6 +306,46 @@ pub fn parse_config_options(container: &Value) -> Vec<ConfigOption> {
         .flatten()
         .filter_map(ConfigOption::from_wire)
         .collect()
+}
+
+/// What the user sends for one turn: text and any images.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<PromptImage>,
+}
+
+/// An image in a prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptImage {
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub mime_type: String,
+    /// The image, base64-encoded.
+    pub data: String,
+}
+
+impl Prompt {
+    /// A prompt of text alone.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// The prompt's ACP content blocks: the images, then the text (left out
+    /// when empty and there are images).
+    pub fn to_wire(&self) -> Value {
+        let mut blocks: Vec<Value> = self
+            .images
+            .iter()
+            .map(|i| json!({ "type": "image", "mimeType": i.mime_type, "data": i.data }))
+            .collect();
+        if !self.text.is_empty() || blocks.is_empty() {
+            blocks.push(json!({ "type": "text", "text": self.text }));
+        }
+        Value::Array(blocks)
+    }
 }
 
 /// What `session/new` answered.

@@ -1024,6 +1024,23 @@ body {
 	background: var(--color-bg-primary);
 }
 
+/* A page's top bar moves the window too: its background is a drag region,
+   its tabs and controls are not. The page sees no pointer moves over a drag
+   region; EdgePeek asks the window where the pointer is instead. */
+.page-drag {
+	-webkit-app-region: drag;
+}
+
+.page-drag :is(button, a, input, select, textarea, [role="button"], [role="tablist"] > *) {
+	-webkit-app-region: no-drag;
+}
+
+/* A drag region wins over whatever is drawn above it, so while a peeking
+   sidebar, a dialog or a menu may cover the bar, the bar gives it up. */
+:root:has(.peek-shown, [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]:not(:has([role="tooltip"]))) .page-drag {
+	-webkit-app-region: no-drag;
+}
+
 .window-frame__resize {
 	position: absolute;
 	z-index: 30;

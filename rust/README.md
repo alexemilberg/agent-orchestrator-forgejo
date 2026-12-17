@@ -78,8 +78,10 @@ are listed in this file.
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
+| `POST /api/v1/sessions/{id}/done`, `DELETE .../done` | token | Rust-only: marks the chat done or reopens it → `{session}`. Only a label: the agent keeps running, and a message reopens the chat. While set the view has `doneAt`, and `status` is `done` unless the agent is working or asking. An ended chat cannot be marked done (409 `SESSION_TERMINATED`) |
 | `GET /api/v1/sessions/{id}/conversation` | token | `ConversationSnapshotResponse`: turns, messages, activities (the whole conversation; no paging yet) |
-| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice |
+| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]` |
+| `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
 |latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
@@ -250,7 +252,9 @@ Error codes as in Go: `PROJECT_ID_REQUIRED`, `PROJECT_NOT_FOUND`,
 `UNKNOWN_HARNESS`, `SESSION_NOT_FOUND`, `SESSION_TERMINATED`,
 `CHAT_MESSAGE_EMPTY`, `CHAT_NO_ACTIVE_TURN`, `CHAT_DECISION_REQUIRED`,
 `CHAT_DECISION_NOT_OFFERED`, `CHAT_REQUEST_NOT_PENDING`,
-`CHAT_DRIVER_UNAVAILABLE` (the agent is not running); plus Rust-only
+`CHAT_DRIVER_UNAVAILABLE` (the agent is not running), `TOO_MANY_ATTACHMENTS`,
+`UNSUPPORTED_ATTACHMENT_TYPE`, `INVALID_ATTACHMENT_DATA`, `ATTACHMENT_TOO_LARGE`;
+plus Rust-only `ATTACHMENT_NOT_FOUND`,
 `MODE_NOT_SUPPORTED` (only `chat`) and `PROJECT_FOLDER_MISSING`. Creating a
 chat fails with `WORKTREE_CREATE_FAILED` when its worktree cannot be made;
 resuming one whose folder and branch are both gone fails with
@@ -300,6 +304,30 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
 - The conversation snapshot carries `settings` and `usage` (`contextUsed`,
   `contextWindow`; null until reported). The agent changing mode on its own
   (`current_mode_update`, leaving plan mode) is recorded.
+
+### Slash commands and skills
+
+Agents report the slash commands they accept, skills and custom commands
+included, in ACP `available_commands_update`, and run one when a prompt
+starts with `/name`. The daemon stores each chat's latest list and when it
+was reported (migrations 8, 9 and 11) and serves it in the Go shape,
+`{skills: [{name, displayName, description, inputHint?, source: "agent"}]}`,
+plus, Rust-only, `fromOtherProject`:
+
+- `GET /api/v1/sessions/{id}/conversation/skills`: the chat's list; before
+  its agent has reported one, what the same agent last reported in the
+  chat's project, else in any project (then `fromOtherProject: true`, and
+  the menu says some may not apply: project skills differ).
+- `GET /api/v1/agents/{agent}/skills?projectId=` (for a new chat): the same
+  fallback.
+
+There is no endpoint to run one: the composer offers the list when a
+message starts with `/`, and the text goes to the agent as typed, except
+that a leading command typed in another case (`/Review`) is sent as the
+chat's agent lists it (`/review`), from the chat's own list or one reported
+in the same project. Agents match command names exactly. Claude
+Code's commands that only work in its terminal are left out of the list
+(`orc-claude`).
 
 Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
 `bypassPermissions` and `plan`; its `dontAsk` has no Go name and is not
@@ -359,13 +387,18 @@ reports `workspace.kind` `project`.
 Sending a message after the worktree folder was deleted checks the branch out
 again. Ending a chat removes the worktree and stores the result on
 `workspace`: `state` `removed`, or `kept` with note `uncommitted changes` when
-modified or untracked files were left. The branch is deleted only when it
-still points at `diffBaseSha`; commits on it stay, and the note is then "The
-branch was kept". The slim app shows the branch beside the chat title, and
-after a chat ends it says whether the worktree was removed or kept, with an
-Open folder button when the folder is still there. A worktree that cannot be
-created leaves the chat exited, with the git error in `provisionError` and
-`workspace.note`, and the spawn answers `WORKTREE_CREATE_FAILED`.
+modified or untracked files were left (a submodule's own changes count too).
+The removal runs after `DELETE` has answered, since build output can take
+minutes to delete; `workspace.state` stays `ready` until it is done, and a
+`session_updated` event follows. An ended chat still `ready` at start-up (the
+daemon stopped mid-removal, or it failed) is tried again. The branch is
+deleted only when it still points at `diffBaseSha`; commits on it stay, and
+the note is then "The branch was kept". The slim app shows the branch beside
+the chat title, and after a chat ends it says whether the worktree was removed
+or kept, with an Open folder button when the folder is still there. A worktree
+that cannot be created leaves the chat exited, with the git error in
+`provisionError` and `workspace.note`, and the spawn answers
+`WORKTREE_CREATE_FAILED`.
 
 ## Running it
 

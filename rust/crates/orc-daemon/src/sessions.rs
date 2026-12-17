@@ -5,7 +5,8 @@
 //! - `GET /api/v1/sessions/{id}/conversation`
 //! - `GET /api/v1/sessions/{id}/conversation/file-diff?path=&turnId=` (see
 //!   [`crate::file_diff`])
-//! - `POST /api/v1/sessions/{id}/conversation/messages`
+//! - `POST /api/v1/sessions/{id}/conversation/messages` (text and images)
+//! - `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}`
 //! - `POST /api/v1/sessions/{id}/conversation/interrupt`
 //! - `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve`
 //! - `GET /api/v1/sessions/{id}/conversation/models`,
@@ -29,6 +30,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use chrono::Utc;
+use orc_acp::{Prompt, PromptImage};
 use orc_store::conversation::{self, NewMessage};
 use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
 use orc_store::{NewEvent, Store};
@@ -38,6 +40,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::{self, AgentSettings, Harness};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
+use crate::commands;
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
 use crate::settings::{self, SettingsInput};
@@ -102,6 +105,78 @@ pub struct SendInput {
     pub text: String,
     #[serde(default)]
     pub client_message_id: Option<String>,
+    /// Images sent with the text (`ConversationImageContentRequest`).
+    #[serde(default)]
+    pub attachments: Vec<ImageInput>,
+}
+
+/// One image: its MIME type and base64 data.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageInput {
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub data: String,
+}
+
+/// The images a message may carry: how many, and how big each may be as
+/// base64 (the size Claude's API counts against its 5 MiB limit).
+pub const MAX_ATTACHMENTS: usize = 10;
+pub const MAX_ATTACHMENT_BASE64: usize = 5 * 1024 * 1024;
+/// The image types agents take.
+const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// The largest send request: every image at its limit, plus the text.
+pub const MAX_SEND_BODY: usize = MAX_ATTACHMENTS * MAX_ATTACHMENT_BASE64 + 1024 * 1024;
+
+/// Refuses images an agent would not take (the Go daemon's error codes).
+fn check_attachments(images: &[ImageInput]) -> Result<(), ApiError> {
+    if images.len() > MAX_ATTACHMENTS {
+        return Err(ApiError::bad_request(
+            "TOO_MANY_ATTACHMENTS",
+            format!("A message can carry at most {MAX_ATTACHMENTS} images."),
+        ));
+    }
+    for image in images {
+        if !IMAGE_TYPES.contains(&image.mime_type.as_str()) {
+            return Err(ApiError::bad_request(
+                "UNSUPPORTED_ATTACHMENT_TYPE",
+                "Images must be PNG, JPEG, GIF or WebP.",
+            ));
+        }
+        if image.data.is_empty() {
+            return Err(ApiError::bad_request(
+                "INVALID_ATTACHMENT_DATA",
+                "An image is empty.",
+            ));
+        }
+        if !is_base64(&image.data) {
+            return Err(ApiError::bad_request(
+                "INVALID_ATTACHMENT_DATA",
+                "An image's data is not valid base64.",
+            ));
+        }
+        if image.data.len() > MAX_ATTACHMENT_BASE64 {
+            return Err(ApiError::bad_request(
+                "ATTACHMENT_TOO_LARGE",
+                "An image is larger than 5 MiB.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Standard base64 with padding, as agents expect it.
+fn is_base64(data: &str) -> bool {
+    let bytes = data.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return false;
+    }
+    let body = data.trim_end_matches('=');
+    bytes.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -130,6 +205,12 @@ fn unknown_harness(id: &str, in_path: bool) -> ApiError {
 
 fn terminated() -> ApiError {
     ApiError::conflict("SESSION_TERMINATED", "This chat has ended.")
+}
+
+/// Whether a chat's stored commands are a list to use: an agent that
+/// reported none (`[]`) is treated like one that has not reported yet.
+fn has_commands(stored: &str) -> bool {
+    !stored.is_empty() && stored != "[]"
 }
 
 fn internal(e: anyhow::Error) -> ApiError {
@@ -172,6 +253,21 @@ impl Sessions {
                 "marked chats from before the restart as exited"
             );
         }
+        // An ended chat whose worktree is still in place: the daemon stopped
+        // before removing it, or the removal failed. Try again.
+        let leftovers = self
+            .store
+            .read(|c| sessions::list(c, None))
+            .await?
+            .into_iter()
+            .filter(|s| {
+                s.is_terminated
+                    && s.workspace_kind == workspace::KIND_WORKTREE
+                    && s.workspace_state == workspace::READY
+            });
+        for session in leftovers {
+            self.retire_worktree_later(session);
+        }
         Ok(())
     }
 
@@ -202,7 +298,7 @@ impl Sessions {
         live: &mut HashMap<String, (u64, mpsc::UnboundedSender<Command>)>,
         session: &SessionRecord,
         resume: Option<String>,
-        first_turn: Option<(String, String)>,
+        first_turn: Option<(String, Prompt)>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
@@ -278,7 +374,13 @@ impl Sessions {
                 format!("Display name must be {MAX_DISPLAY_NAME_LEN} characters or fewer"),
             ));
         }
-        let prompt = input.prompt.filter(|p| !p.trim().is_empty());
+        let prompt = match input.prompt.filter(|p| !p.trim().is_empty()) {
+            Some(prompt) => Some(
+                self.canonical_text(prompt, harness.id(), &project_id, "")
+                    .await?,
+            ),
+            None => None,
+        };
         // Checked against what the agent last offered; applied when it starts.
         let wanted = settings::resolve(
             harness,
@@ -345,9 +447,11 @@ impl Sessions {
                     updated_at: now,
                     last_activity_at: now,
                     hibernated_at: None,
+                    done_at: None,
                     model: wanted.model.unwrap_or_default(),
                     permission_mode: wanted.mode.unwrap_or_default(),
                     config_options: String::new(),
+                    commands: String::new(),
                     context_used: 0,
                     context_window: 0,
                 };
@@ -427,7 +531,7 @@ impl Sessions {
                     Utc::now(),
                 )?;
                 if let Some((turn, prompt)) = &turn_for_write {
-                    add_user_turn(c, &id_for_write, turn, prompt, "")?;
+                    add_user_turn(c, &id_for_write, turn, prompt, "", &[])?;
                 }
                 let session = sessions::get(c, &id_for_write)?.expect("just inserted");
                 Ok((session, updated_event(c, &id_for_write)?))
@@ -437,7 +541,12 @@ impl Sessions {
 
         {
             let mut live = self.live.lock().expect("live lock");
-            self.start_agent(&mut live, &session, None, first_turn);
+            self.start_agent(
+                &mut live,
+                &session,
+                None,
+                first_turn.map(|(t, p)| (t, Prompt::text(p))),
+            );
         }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
@@ -457,13 +566,15 @@ impl Sessions {
     }
 
     /// Ends a chat: stops its agent, cancels what is open, marks it terminated.
+    /// Answers once the chat is ended; its worktree is removed afterwards
+    /// (see [`Self::retire_worktree_later`]).
     pub async fn terminate(&self, id: &str) -> Result<(), ApiError> {
         let session = self.load(id).await?;
         if let Some(sender) = self.sender(id) {
             let (reply, done) = oneshot::channel();
             if sender.send(Command::Terminate { reply }).is_ok() {
                 let _ = done.await;
-                self.retire_worktree(&session).await;
+                self.retire_worktree_later(session);
                 return Ok(());
             }
         }
@@ -486,8 +597,36 @@ impl Sessions {
                 .await
                 .map_err(internal)?;
         }
-        self.retire_worktree(&session).await;
+        self.retire_worktree_later(session);
         Ok(())
+    }
+
+    /// Marks a chat done, or reopens it. Only the label changes: a running
+    /// agent keeps running, and a message reopens the chat. An ended chat
+    /// cannot be marked done; it can still be reopened.
+    pub async fn set_done(&self, id: &str, done: bool) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        if done && session.is_terminated {
+            return Err(terminated());
+        }
+        if session.done_at.is_some() == done {
+            return Ok(session_view(&session));
+        }
+        let sid = id.to_string();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                let patch = SessionPatch {
+                    done: Some(done),
+                    ..Default::default()
+                };
+                let session = sessions::update(c, &sid, &patch, Utc::now())?
+                    .ok_or_else(|| anyhow::anyhow!("session vanished"))?;
+                Ok((session, updated_event(c, &sid)?))
+            })
+            .await
+            .map_err(internal)?;
+        Ok(session_view(&session))
     }
 
     /// Ends every chat of a removed project.
@@ -551,17 +690,47 @@ impl Sessions {
         Ok(out)
     }
 
+    /// `GET .../conversation/messages/{messageId}/images/{index}` (Rust-only):
+    /// one image a message carries, as `{mimeType, data}` (base64).
+    pub async fn message_image(
+        &self,
+        id: &str,
+        message: &str,
+        index: i64,
+    ) -> Result<Value, ApiError> {
+        let (id, message) = (id.to_string(), message.to_string());
+        let image = self
+            .store
+            .read(move |c| conversation::get_attachment(c, &id, &message, index))
+            .await
+            .map_err(internal)?;
+        let (mime_type, data) = image.ok_or_else(|| {
+            ApiError::not_found("ATTACHMENT_NOT_FOUND", "This message has no such image.")
+        })?;
+        Ok(json!({ "mimeType": mime_type, "data": data }))
+    }
+
     pub async fn send(&self, id: &str, input: SendInput) -> Result<Value, ApiError> {
-        if input.text.trim().is_empty() {
+        if input.text.trim().is_empty() && input.attachments.is_empty() {
             return Err(ApiError::bad_request(
                 "CHAT_MESSAGE_EMPTY",
                 "The message is empty.",
             ));
         }
+        check_attachments(&input.attachments)?;
         let session = self.load(id).await?;
         if session.is_terminated {
             return Err(terminated());
         }
+        let mut input = input;
+        input.text = self
+            .canonical_text(
+                input.text,
+                Harness::of_record(&session.harness).id(),
+                &session.project_id,
+                &session.commands,
+            )
+            .await?;
         let client_id = input
             .client_message_id
             .unwrap_or_default()
@@ -599,27 +768,37 @@ impl Sessions {
             self.prepare_workspace(&session).await?;
         }
         let turn_id = new_id("turn");
-        let (sid, turn, text, cid) = (
-            id.to_string(),
-            turn_id.clone(),
-            input.text.clone(),
-            client_id,
-        );
-        self.store
+        let prompt = Prompt {
+            text: input.text,
+            images: input
+                .attachments
+                .into_iter()
+                .map(|i| PromptImage {
+                    mime_type: i.mime_type,
+                    data: i.data,
+                })
+                .collect(),
+        };
+        let (sid, turn, cid) = (id.to_string(), turn_id.clone(), client_id);
+        // A message reopens a chat that was marked done.
+        let reopen = session.done_at.is_some();
+        let (prompt, _) = self
+            .store
             .write(move |c| {
-                add_user_turn(c, &sid, &turn, &text, &cid)?;
-                if restart {
+                add_user_turn(c, &sid, &turn, &prompt.text, &cid, &prompt.images)?;
+                if restart || reopen {
                     sessions::update(
                         c,
                         &sid,
                         &SessionPatch {
-                            activity_state: Some(activity::STARTING.into()),
+                            activity_state: restart.then(|| activity::STARTING.into()),
+                            done: reopen.then_some(false),
                             ..Default::default()
                         },
                         Utc::now(),
                     )?;
                 }
-                Ok(((), updated_event(c, &sid)?))
+                Ok((prompt, updated_event(c, &sid)?))
             })
             .await
             .map_err(internal)?;
@@ -627,22 +806,22 @@ impl Sessions {
         // Hand the turn to the running agent, or start one with it. Checked
         // again under the lock: another message may have started it meanwhile.
         let mut live = self.live.lock().expect("live lock");
-        let running = live.get(id).map(|(_, sender)| sender.clone());
-        let delivered = running.is_some_and(|sender| {
-            sender
-                .send(Command::Enqueue {
-                    turn_id: turn_id.clone(),
-                    prompt: input.text.clone(),
-                })
-                .is_ok()
-        });
-        if !delivered {
+        let command = Command::Enqueue {
+            turn_id: turn_id.clone(),
+            prompt,
+        };
+        // A send to an agent that is gone hands the command back.
+        let undelivered = match live.get(id) {
+            Some((_, sender)) => sender.send(command).err().map(|e| e.0),
+            None => Some(command),
+        };
+        if let Some(Command::Enqueue { turn_id, prompt }) = undelivered {
             live.remove(id);
             self.start_agent(
                 &mut live,
                 &session,
                 Some(session.provider_session_id.clone()),
-                Some((turn_id.clone(), input.text)),
+                Some((turn_id, prompt)),
             );
         }
         Ok(json!({ "duplicate": false, "turnId": turn_id, "state": "queued" }))
@@ -729,6 +908,77 @@ impl Sessions {
             &session.model,
             &session.permission_mode,
         ))
+    }
+
+    /// `GET .../conversation/skills`: the slash commands (and skills) the
+    /// chat's agent accepts. Its own list once its agent has reported one;
+    /// before that, what the same agent last reported (see `commands`).
+    /// Always 200: no list is an empty one, so `/` reads as nothing to offer.
+    pub async fn skills(&self, id: &str) -> Result<Value, ApiError> {
+        let session = self.load(id).await?;
+        if has_commands(&session.commands) {
+            return Ok(commands::skills_view(
+                &commands::parse_stored(&session.commands),
+                false,
+            ));
+        }
+        let harness = Harness::of_record(&session.harness).id();
+        self.agent_commands(harness, &session.project_id).await
+    }
+
+    /// `text` with a leading command spelled as the agent lists it (see
+    /// `commands::canonical`), against the chat's own list, else one its
+    /// agent reported in the same project; never another project's, whose
+    /// project commands may be spelled otherwise.
+    async fn canonical_text(
+        &self,
+        text: String,
+        harness: &str,
+        project_id: &str,
+        own: &str,
+    ) -> Result<String, ApiError> {
+        if !text.starts_with('/') {
+            return Ok(text);
+        }
+        let stored = if has_commands(own) {
+            own.to_string()
+        } else {
+            let (harness, project) = (harness.to_string(), project_id.to_string());
+            self.store
+                .read(move |c| sessions::latest_commands(c, &harness, &project))
+                .await
+                .map_err(internal)?
+                .filter(|latest| latest.project_id == project_id)
+                .map(|latest| latest.commands)
+                .unwrap_or_default()
+        };
+        Ok(commands::canonical(&text, &commands::parse_stored(&stored)))
+    }
+
+    /// `GET /api/v1/agents/{agent}/skills?projectId=`: what a new chat with
+    /// `agent` in that project will most likely be offered.
+    pub async fn agent_skills(&self, agent: &str, project_id: &str) -> Result<Value, ApiError> {
+        Harness::parse(agent).ok_or_else(|| unknown_harness(agent, true))?;
+        self.agent_commands(agent, project_id).await
+    }
+
+    /// The slash commands `harness` last reported, preferring `project_id`,
+    /// as `skills_view`; marked when they come from another project's chat.
+    async fn agent_commands(&self, harness: &str, project_id: &str) -> Result<Value, ApiError> {
+        let (harness, project) = (harness.to_string(), project_id.to_string());
+        let latest = self
+            .store
+            .read(move |c| sessions::latest_commands(c, &harness, &project))
+            .await
+            .map_err(internal)?;
+        Ok(match latest {
+            Some(latest) => commands::skills_view(
+                &commands::parse_stored(&latest.commands),
+                // Without a project asked about, there is no other one.
+                !project_id.is_empty() && latest.project_id != project_id,
+            ),
+            None => commands::skills_view(&[], false),
+        })
     }
 
     /// `GET /api/v1/agents/{agent}/models`: what a new chat can start with,
@@ -866,6 +1116,16 @@ impl Sessions {
 
     /// Removes the chat's worktree once its agent has stopped. A worktree with
     /// uncommitted changes is kept, and so is a branch that has commits.
+    /// Removes an ended chat's worktree in the background. A worktree full of
+    /// build output can take a long while to delete, and nothing waits on it:
+    /// the session event that records the outcome updates the views.
+    fn retire_worktree_later(&self, session: SessionRecord) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move { me.retire_worktree(&session).await });
+    }
+
     async fn retire_worktree(&self, session: &SessionRecord) {
         let path = PathBuf::from(&session.workspace_path);
         if !self.worktrees.manages(&path) {
@@ -962,20 +1222,26 @@ fn workspace_view(s: &SessionRecord) -> Option<Value> {
     Some(view)
 }
 
-/// A queued turn and the user's message that asked for it.
+/// A queued turn and the user's message that asked for it, with its images.
 fn add_user_turn(
     c: &rusqlite::Connection,
     session: &str,
     turn: &str,
     text: &str,
     client_message_id: &str,
+    images: &[PromptImage],
 ) -> anyhow::Result<()> {
     let now = Utc::now();
+    let message = new_id("msg");
     conversation::insert_turn(c, session, turn, text, now)?;
+    let images: Vec<(&str, &str)> = images
+        .iter()
+        .map(|i| (i.mime_type.as_str(), i.data.as_str()))
+        .collect();
     conversation::insert_message(
         c,
         NewMessage {
-            id: &new_id("msg"),
+            id: &message,
             session_id: session,
             turn_id: Some(turn),
             role: "user",
@@ -986,6 +1252,7 @@ fn add_user_turn(
         },
         now,
     )?;
+    conversation::insert_attachments(c, session, &message, &images)?;
     Ok(())
 }
 
@@ -1001,6 +1268,8 @@ pub fn session_view(s: &SessionRecord) -> Value {
         match s.activity_state.as_str() {
             activity::WAITING_INPUT => ("needs_input", "Needs input"),
             activity::ACTIVE | activity::STARTING => ("working", "Working"),
+            // Marked done: says so once the agent is not busy or asking.
+            _ if s.done_at.is_some() => ("done", "Done"),
             activity::EXITED => ("exited", "Exited"),
             _ => ("idle", "Idle"),
         }
@@ -1050,6 +1319,9 @@ pub fn session_view(s: &SessionRecord) -> Value {
     }
     if let Some(at) = s.hibernated_at {
         view["hibernatedAt"] = json!(at);
+    }
+    if let Some(at) = s.done_at {
+        view["doneAt"] = json!(at);
     }
     if !s.branch.is_empty() {
         view["branch"] = json!(s.branch);
@@ -1134,6 +1406,14 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
             });
             if let Some(t) = &m.turn_id { v["turnId"] = json!(t); }
             if let Some(c) = some(&m.client_message_id) { v["clientMessageId"] = json!(c); }
+            // Its images, in order; one's data is at `.../messages/{id}/images/{index}`.
+            let images: Vec<Value> = conv
+                .attachments
+                .iter()
+                .filter(|a| a.message_id == m.id)
+                .map(|a| json!({ "type": "image", "mimeType": a.mime_type }))
+                .collect();
+            if !images.is_empty() { v["content"] = json!(images); }
             v
         })
         .collect();
@@ -1242,6 +1522,22 @@ pub async fn delete_handler(
     Ok(Json(json!({ "ok": true, "sessionId": id })))
 }
 
+/// `POST /api/v1/sessions/{id}/done`: marks the chat done → `{session}`.
+pub async fn mark_done_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "session": s.set_done(&id, true).await? })))
+}
+
+/// `DELETE /api/v1/sessions/{id}/done`: reopens the chat → `{session}`.
+pub async fn reopen_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "session": s.set_done(&id, false).await? })))
+}
+
 pub async fn conversation_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
@@ -1277,6 +1573,13 @@ pub async fn send_handler(
     ))
 }
 
+pub async fn message_image_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath((id, message, index)): UrlPath<(String, String, i64)>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.message_image(&id, &message, index).await?))
+}
+
 pub async fn interrupt_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
@@ -1299,6 +1602,28 @@ pub async fn models_handler(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(s.models(&id).await?))
+}
+
+pub async fn skills_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.skills(&id).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSkillsQuery {
+    #[serde(default)]
+    pub project_id: String,
+}
+
+pub async fn agent_skills_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(agent): UrlPath<String>,
+    Query(query): Query<AgentSkillsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(s.agent_skills(&agent, &query.project_id).await?))
 }
 
 pub async fn settings_handler(
@@ -1358,9 +1683,11 @@ mod tests {
             updated_at: now,
             last_activity_at: now,
             hibernated_at: None,
+            done_at: None,
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),
+            commands: String::new(),
             context_used: 0,
             context_window: 0,
         }

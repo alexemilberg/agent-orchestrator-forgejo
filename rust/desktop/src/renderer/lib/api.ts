@@ -1,4 +1,16 @@
-import type { AgentAccount, ApiErrorBody, ConversationSnapshot, FileDiffResponse, ModelsResponse, Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
+import type {
+	AgentAccount,
+	ApiErrorBody,
+	ConversationSkillsResponse,
+	ConversationSnapshot,
+	FileDiffResponse,
+	ImageContent,
+	ModelsResponse,
+	Project,
+	ProjectSummary,
+	SessionView,
+	TurnSettings,
+} from "../../shared/bridge";
 import { getBridge } from "../bridge";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -39,14 +51,23 @@ export const api = {
 	listAgentAccounts: (refresh = false) => call<{ accounts: AgentAccount[] }>("GET", `/api/v1/agents/accounts${refresh ? "?refresh=true" : ""}`),
 	getAgentModels: (agent: string) => call<ModelsResponse>("GET", `/api/v1/agents/${encodeURIComponent(agent)}/models`),
 	getSessionModels: (id: string) => call<ModelsResponse>("GET", `${sessionPath(id)}/conversation/models`),
+	/** The slash commands a new chat with `agent` in the project will likely be offered. */
+	getAgentSkills: (agent: string, projectId: string) =>
+		call<ConversationSkillsResponse>("GET", `/api/v1/agents/${encodeURIComponent(agent)}/skills?projectId=${encodeURIComponent(projectId)}`),
+	getSessionSkills: (id: string) => call<ConversationSkillsResponse>("GET", `${sessionPath(id)}/conversation/skills`),
 	setSessionSettings: (id: string, settings: TurnSettings) => call<TurnSettings>("PATCH", `${sessionPath(id)}/conversation/settings`, settings),
+	/** Marks the chat done (`true`) or reopens it. */
+	setDone: (id: string, done: boolean) => call<{ session: SessionView }>(done ? "POST" : "DELETE", `${sessionPath(id)}/done`),
 	endSession: (id: string) => call<{ ok: boolean; sessionId: string }>("DELETE", sessionPath(id)),
 	getConversation: (id: string) => call<ConversationSnapshot>("GET", `${sessionPath(id)}/conversation`),
 	/** One file's edits; `turnId` limits them to that turn. */
 	getFileDiff: (id: string, path: string, turnId?: string) =>
 		call<FileDiffResponse>("GET", `${sessionPath(id)}/conversation/file-diff?path=${encodeURIComponent(path)}${turnId ? `&turnId=${encodeURIComponent(turnId)}` : ""}`),
-	sendMessage: (id: string, text: string, clientMessageId: string) =>
-		call<{ duplicate: boolean; turnId: string; state: string }>("POST", `${sessionPath(id)}/conversation/messages`, { text, clientMessageId }),
+	sendMessage: (id: string, text: string, clientMessageId: string, attachments: ImageContent[] = []) =>
+		call<{ duplicate: boolean; turnId: string; state: string }>("POST", `${sessionPath(id)}/conversation/messages`, { text, clientMessageId, attachments }),
+	/** One image a message carries (`index` from 0). */
+	getMessageImage: (id: string, messageId: string, index: number) =>
+		call<ImageContent>("GET", `${sessionPath(id)}/conversation/messages/${encodeURIComponent(messageId)}/images/${index}`),
 	interrupt: (id: string) => call<unknown>("POST", `${sessionPath(id)}/conversation/interrupt`),
 	resolveApproval: (id: string, requestId: string, decisionId: string) =>
 		call<unknown>("POST", `${sessionPath(id)}/conversation/approvals/${encodeURIComponent(requestId)}/resolve`, { decisionId }),

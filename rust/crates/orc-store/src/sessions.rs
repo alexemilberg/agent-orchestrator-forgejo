@@ -55,6 +55,9 @@ pub struct SessionRecord {
     /// Set while the chat's agent is stopped but the conversation can be
     /// resumed (after a daemon restart).
     pub hibernated_at: Option<DateTime<Utc>>,
+    /// Set while the user has marked the chat done. Sending it a message
+    /// clears it again.
+    pub done_at: Option<DateTime<Utc>>,
     /// The model the chat runs with, as the agent names it (`opus`, ...);
     /// empty for the agent's default. Chosen by the user, or what the agent
     /// last reported.
@@ -68,6 +71,9 @@ pub struct SessionRecord {
     /// Tokens in the context window, and its size, as last reported (0: unknown).
     pub context_used: i64,
     pub context_window: i64,
+    /// The slash commands the agent offers (normalized ACP
+    /// `availableCommands`, JSON), as last reported; empty until it has.
+    pub commands: String,
 }
 
 /// Fields to change; `None` leaves a field as it is.
@@ -81,6 +87,9 @@ pub struct SessionPatch {
     pub last_turn_error: Option<String>,
     /// `Some(true)` marks the chat hibernated now, `Some(false)` clears it.
     pub hibernated: Option<bool>,
+    /// `Some(true)` marks the chat done (an earlier mark keeps its time),
+    /// `Some(false)` reopens it.
+    pub done: Option<bool>,
     pub workspace_path: Option<String>,
     pub branch: Option<String>,
     pub base_ref: Option<String>,
@@ -101,9 +110,10 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
              workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
              workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
              last_turn_error, latest_sequence, created_at, updated_at, last_activity_at,
-             model, permission_mode, config_options, context_used, context_window)
+             model, permission_mode, config_options, context_used, context_window, commands, commands_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
+             CASE WHEN ?28 = '' THEN '' ELSE ?21 END)",
         params![
             s.id,
             s.project_id,
@@ -132,6 +142,7 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
             s.config_options,
             s.context_used,
             s.context_window,
+            s.commands,
         ],
     )
     .context("insert session")?;
@@ -154,11 +165,18 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<SessionRecord>> {
         .context("get session")
 }
 
-/// Sessions, newest first; all of them or one project's.
+/// Sessions, the one with the latest message first (a chat with no message
+/// yet counts from when it was created); all of them or one project's.
 pub fn list(conn: &Connection, project_id: Option<&str>) -> Result<Vec<SessionRecord>> {
     let mut stmt = conn.prepare(
         "SELECT * FROM sessions WHERE (?1 IS NULL OR project_id = ?1)
-         ORDER BY created_at DESC, number DESC",
+         ORDER BY COALESCE(
+                      (SELECT m.created_at FROM conversation_messages m
+                        WHERE m.session_id = sessions.id
+                        ORDER BY m.sequence DESC LIMIT 1),
+                      created_at
+                  ) DESC,
+                  created_at DESC, number DESC",
     )?;
     let rows = stmt.query_map([project_id], from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -195,6 +213,7 @@ pub fn update(
              config_options      = COALESCE(?19, config_options),
              context_used        = COALESCE(?20, context_used),
              context_window      = COALESCE(?21, context_window),
+             done_at             = CASE WHEN ?22 IS NULL THEN done_at WHEN ?22 THEN COALESCE(done_at, ?8) ELSE NULL END,
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -220,6 +239,7 @@ pub fn update(
             patch.config_options,
             patch.context_used,
             patch.context_window,
+            patch.done,
         ],
     )
     .context("update session")?;
@@ -237,6 +257,51 @@ pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<
     )
     .optional()
     .context("latest config options")
+}
+
+/// Records the slash commands the chat's agent reported, and when. Not
+/// activity: `updated_at` stays, as nothing the chat shows changed.
+pub fn set_commands(conn: &Connection, id: &str, commands: &str, now: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET commands = ?2, commands_at = ?3 WHERE id = ?1",
+        params![id, commands, format_time(now)],
+    )
+    .context("set session commands")?;
+    Ok(())
+}
+
+/// The slash commands a `harness` agent reported most recently (JSON, as
+/// stored), preferring a chat in `project_id`, whose project skills match;
+/// `None` before any chat with it has reported some. Ordered by when the
+/// list was reported (`commands_at`), not by other activity in the chat.
+/// Rows from before harnesses were recorded (`''`) count as `claude-code`.
+pub fn latest_commands(
+    conn: &Connection,
+    harness: &str,
+    project_id: &str,
+) -> Result<Option<LatestCommands>> {
+    conn.query_row(LATEST_COMMANDS_SQL, [harness, project_id], |r| {
+        Ok(LatestCommands {
+            commands: r.get(0)?,
+            project_id: r.get(1)?,
+        })
+    })
+    .optional()
+    .context("latest commands")
+}
+
+/// `latest_commands`' query. The harness test is an `IN` list (not an `OR`)
+/// so SQLite can look the rows up in `sessions_by_commands` (migration 11).
+pub(crate) const LATEST_COMMANDS_SQL: &str = "SELECT commands, project_id FROM sessions
+     WHERE harness IN (?1, CASE WHEN ?1 = 'claude-code' THEN '' END)
+       AND commands != '' AND commands != '[]'
+     ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1";
+
+/// A list `latest_commands` found, and the project of the chat that reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestCommands {
+    pub commands: String,
+    pub project_id: String,
 }
 
 /// Reserves the session's next conversation sequence number.
@@ -324,10 +389,16 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
             .as_deref()
             .map(parse_time)
             .transpose()?,
+        done_at: row
+            .get::<_, Option<String>>("done_at")?
+            .as_deref()
+            .map(parse_time)
+            .transpose()?,
         model: row.get("model")?,
         permission_mode: row.get("permission_mode")?,
         config_options: row.get("config_options")?,
         context_used: row.get("context_used")?,
         context_window: row.get("context_window")?,
+        commands: row.get("commands")?,
     })
 }

@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Project, ProjectSummary, SessionView, TurnSettings } from "../../shared/bridge";
 import { api } from "../lib/api";
-import { splitEnded } from "../lib/ended-chats";
+import { splitChats } from "../lib/ended-chats";
 import { useDaemonEvents, useModels } from "../hooks";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { useSlashMenu } from "./SlashCommandMenu";
 
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code" };
 
@@ -165,7 +166,10 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 		setSettings({});
 	};
 	const agentName = harnessName(harness);
-	const { open, ended } = useMemo(() => splitEnded(sessions), [sessions]);
+	// What this agent last offered in the project: a new chat's agent has not reported its own yet.
+	const area = useRef<HTMLTextAreaElement>(null);
+	const slash = useSlashMenu({ text: prompt, setText: setPrompt, area, source: { agent: harness, projectId }, enabled: !disabled, placement: "below" });
+	const { open, done, ended } = useMemo(() => splitChats(sessions), [sessions]);
 
 	const start = async () => {
 		const text = prompt.trim();
@@ -187,13 +191,20 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 			<h2 id="chats-heading" className="m-0 text-subtitle font-semibold">
 				Chats
 			</h2>
-			<div className="flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+			<div className="relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+				{slash.menu}
 				<textarea
+					ref={area}
 					rows={2}
 					value={prompt}
 					disabled={disabled}
-					onChange={(e) => setPrompt(e.target.value)}
+					onChange={(e) => {
+						setPrompt(e.target.value);
+						slash.noteCaret();
+					}}
+					{...slash.textareaProps}
 					onKeyDown={(e) => {
+						if (slash.onKeyDown(e)) return;
 						if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 							e.preventDefault();
 							void start();
@@ -230,9 +241,10 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 			{open.length > 0 ? (
 				<ChatList sessions={open} onOpen={onOpen} />
 			) : (
-				<p className="m-0 text-label text-muted-foreground">{ended.length > 0 ? "No open chats." : "No chats yet."}</p>
+				<p className="m-0 text-label text-muted-foreground">{done.length + ended.length > 0 ? "No open chats." : "No chats yet."}</p>
 			)}
-			{ended.length > 0 ? <EndedChats sessions={ended} onOpen={onOpen} /> : null}
+			{done.length > 0 ? <FoldedChats label="Done" sessions={done} onOpen={onOpen} /> : null}
+			{ended.length > 0 ? <FoldedChats label="Ended" sessions={ended} onOpen={onOpen} /> : null}
 		</section>
 	);
 }
@@ -259,8 +271,8 @@ function ChatList({ sessions, onOpen, id }: { sessions: SessionView[]; onOpen: (
 	);
 }
 
-/** Ended chats, which the sidebar hides; folded away until asked for. */
-function EndedChats({ sessions, onOpen }: { sessions: SessionView[]; onOpen: (id: string) => void }) {
+/** Done or ended chats, which the sidebar hides; folded away until asked for. */
+function FoldedChats({ label, sessions, onOpen }: { label: string; sessions: SessionView[]; onOpen: (id: string) => void }) {
 	const [shown, setShown] = useState(false);
 	const listId = useId();
 	return (
@@ -277,7 +289,7 @@ function EndedChats({ sessions, onOpen }: { sessions: SessionView[]; onOpen: (id
 					size={14}
 					className={cn("transition-[rotate] duration-150 ease-out motion-reduce:transition-none", shown && "rotate-90")}
 				/>
-				Ended ({sessions.length})
+				{label} ({sessions.length})
 			</button>
 			{shown ? <ChatList id={listId} sessions={sessions} onOpen={onOpen} /> : null}
 		</div>

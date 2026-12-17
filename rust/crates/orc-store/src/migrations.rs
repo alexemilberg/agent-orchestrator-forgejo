@@ -151,6 +151,40 @@ const MIGRATIONS: &[&str] = &[
             '"ao-bypass"', '"orc-bypass"')
     WHERE harness = 'opencode';
     "#,
+    // 8: the slash commands (and skills) the chat's agent offers, as it last
+    // reported them (ACP availableCommands, normalized, as JSON).
+    r#"
+    ALTER TABLE sessions ADD COLUMN commands TEXT NOT NULL DEFAULT '';
+    "#,
+    // 9: when the chat's agent last reported its slash commands, so a new
+    // chat is offered the newest list rather than the most active chat's.
+    r#"
+    ALTER TABLE sessions ADD COLUMN commands_at TEXT NOT NULL DEFAULT '';
+    UPDATE sessions SET commands_at = updated_at WHERE commands != '';
+    "#,
+    // 10: the images a user's message carries (pasted screenshots), in order.
+    // `data` is the image, base64-encoded, as the agent is sent it.
+    r#"
+    CREATE TABLE conversation_attachments (
+        message_id  TEXT NOT NULL REFERENCES conversation_messages (id),
+        position    INTEGER NOT NULL,
+        session_id  TEXT NOT NULL REFERENCES sessions (id),
+        mime_type   TEXT NOT NULL,
+        data        TEXT NOT NULL,
+        PRIMARY KEY (message_id, position)
+    );
+    CREATE INDEX conversation_attachments_by_session ON conversation_attachments (session_id);
+    "#,
+    // 11: `latest_commands` looks up only the agent's own chats, not every
+    // chat there is (it still sorts those, same project first); a test
+    // checks SQLite's plan uses it.
+    r#"
+    CREATE INDEX sessions_by_commands ON sessions (harness, commands_at);
+    "#,
+    // 12: when the user marked the chat done; NULL while it is open.
+    r#"
+    ALTER TABLE sessions ADD COLUMN done_at TEXT;
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -194,11 +228,37 @@ mod tests {
         assert_eq!(version, LATEST);
         conn.execute(
             "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
-                 model, permission_mode, config_options, context_used, context_window
+                 model, permission_mode, config_options, context_used, context_window, commands, commands_at, done_at
              FROM sessions",
             [],
         )
         .unwrap();
+        conn.execute(
+            "SELECT message_id, position, session_id, mime_type, data FROM conversation_attachments",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn latest_commands_uses_its_index() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run(&mut conn).unwrap();
+        let mut plan = conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                crate::sessions::LATEST_COMMANDS_SQL
+            ))
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map(["claude-code", "p"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            steps.iter().any(|s| s.contains("sessions_by_commands")),
+            "{steps:?}"
+        );
     }
 
     #[test]

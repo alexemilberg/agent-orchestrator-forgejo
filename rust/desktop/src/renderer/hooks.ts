@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentAccount, ChangeEvent, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
+import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { api } from "./lib/api";
 import { getBridge } from "./bridge";
 
@@ -21,6 +21,43 @@ export function useModels(sessionId: string | null, key: string, enabled: boolea
 		};
 	}, [sessionId, key, enabled, agent]);
 	return models;
+}
+
+const NO_SKILLS: ConversationSkillsResponse = { skills: [], fromOtherProject: false };
+
+/** Where a composer's slash commands come from: its chat, or a new chat's agent and project. */
+export type SlashCommandSource = { sessionId: string } | { agent: string; projectId: string };
+
+/** One read of a composer's slash commands; null when the daemon could not answer. */
+export async function fetchSlashCommands(source: SlashCommandSource): Promise<ConversationSkillsResponse | null> {
+	const res = "sessionId" in source ? await api.getSessionSkills(source.sessionId) : await api.getAgentSkills(source.agent, source.projectId);
+	return res.ok ? { skills: res.data.skills ?? [], fromOtherProject: res.data.fromOtherProject === true } : null;
+}
+
+/**
+ * The slash commands to offer in a composer's `/` menu. Loaded whenever
+ * `key` changes from 0 (the composer bumps it each time the menu opens, so
+ * skills added meanwhile show up), not before: a composer never given a `/`
+ * asks for nothing. The last list stays while a new one loads, and on failure.
+ */
+export function useSlashCommands(source: SlashCommandSource, key: number, enabled: boolean): ConversationSkillsResponse {
+	const [commands, setCommands] = useState<ConversationSkillsResponse>(NO_SKILLS);
+	const sessionId = "sessionId" in source ? source.sessionId : null;
+	const agent = "agent" in source ? source.agent : null;
+	const projectId = "projectId" in source ? source.projectId : null;
+	// Another chat or agent: its own list, not the last one's.
+	useEffect(() => setCommands(NO_SKILLS), [sessionId, agent, projectId]);
+	useEffect(() => {
+		if (!enabled || key === 0) return;
+		let current = true;
+		void fetchSlashCommands(source).then((list) => {
+			if (current && list) setCommands(list);
+		});
+		return () => {
+			current = false;
+		};
+	}, [sessionId, agent, projectId, key, enabled]);
+	return commands;
 }
 
 /** How often the sidebar asks for Claude's limits; the daemon keeps a reading as long. */
@@ -223,7 +260,7 @@ export function useCoalescedLoader(load: () => Promise<void>, minGapMs: number):
 	}, [minGapMs]);
 }
 
-/** One project's chats, newest first, kept current by session events. */
+/** One project's chats, the one with the latest message first, kept current by session events. */
 export function useSessions(projectId: string | null, daemon: DaemonState): { sessions: SessionView[]; loaded: boolean; refresh: () => void } {
 	const [sessions, setSessions] = useState<SessionView[]>([]);
 	const [loaded, setLoaded] = useState(false);
@@ -253,7 +290,7 @@ export function useSessions(projectId: string | null, daemon: DaemonState): { se
 	return { sessions, loaded, refresh };
 }
 
-/** Every project's chats, newest first, kept current by session events (for the sidebar). */
+/** Every project's chats, the one with the latest message first, kept current by session events (for the sidebar). */
 export function useAllSessions(daemon: DaemonState): SessionView[] {
 	const [sessions, setSessions] = useState<SessionView[]>([]);
 	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;

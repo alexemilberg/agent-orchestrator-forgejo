@@ -30,7 +30,7 @@ use std::time::Duration;
 use chrono::Utc;
 use orc_acp::{
     AcpError, AgentProcess, Client, ConfigOption, Incoming, LaunchSpec, PermissionOutcome,
-    PermissionResponder, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    PermissionResponder, Prompt, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
 };
 use orc_store::conversation::{self, ActivityPatch, NewActivity, NewMessage};
 use orc_store::sessions::{self, SessionPatch, activity};
@@ -39,7 +39,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{diff_stats, file_diff};
+use crate::{commands, diff_stats, file_diff};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::agent::Harness;
@@ -51,7 +51,7 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 pub enum Command {
     Enqueue {
         turn_id: String,
-        prompt: String,
+        prompt: Prompt,
     },
     Interrupt {
         reply: oneshot::Sender<Result<(), ApiError>>,
@@ -127,7 +127,7 @@ pub fn spawn(
     store: Store,
     agent: AgentLaunch,
     resume: Option<String>,
-    first_turn: Option<(String, String)>,
+    first_turn: Option<(String, Prompt)>,
     commands: mpsc::UnboundedReceiver<Command>,
     on_exit: Box<dyn FnOnce() + Send>,
 ) {
@@ -178,7 +178,7 @@ struct Actor {
     /// The chat's permission mode, for agents whose modes are the daemon's
     /// (see `settings`); others keep theirs in the catalog.
     mode: String,
-    queue: VecDeque<(String, String)>,
+    queue: VecDeque<(String, Prompt)>,
     /// The earlier conversation to reopen when the agent starts.
     resume: Option<String>,
     client: Option<Client>,
@@ -1080,6 +1080,25 @@ impl Actor {
                 self.save_settings().await;
                 return;
             }
+            SessionUpdate::AvailableCommands(list) => {
+                // Written on every report, unchanged or not: `commands_at`
+                // says how fresh the list is (see `commands`). Not activity,
+                // and nothing a client shows, so no event; a failed write is
+                // simply tried again on the agent's next report.
+                let stored = commands::to_stored(&list);
+                let id = self.session_id.clone();
+                if let Err(err) = self
+                    .store
+                    .write(move |c| {
+                        sessions::set_commands(c, &id, &stored, Utc::now())
+                            .map(|()| ((), Vec::new()))
+                    })
+                    .await
+                {
+                    tracing::error!(session = %self.session_id, error = %format!("{err:#}"), "could not record the agent's commands");
+                }
+                return;
+            }
             SessionUpdate::Usage { used, size } => {
                 let id = self.session_id.clone();
                 let (used, size) = (
@@ -1274,6 +1293,7 @@ impl Actor {
             | SessionUpdate::ConfigOptions(_)
             | SessionUpdate::CurrentMode { .. }
             | SessionUpdate::Usage { .. }
+            | SessionUpdate::AvailableCommands(_)
             | SessionUpdate::Other { .. } => {}
         }
     }

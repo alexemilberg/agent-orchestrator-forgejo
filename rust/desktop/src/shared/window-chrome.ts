@@ -21,6 +21,13 @@ export interface DesktopWindowState {
 	fullScreen: boolean;
 }
 
+/** The pointer in the page's coordinates, and whether the user is moving the window. */
+export interface CursorPoint {
+	x: number;
+	y: number;
+	moving: boolean;
+}
+
 export interface WindowBounds {
 	x: number;
 	y: number;

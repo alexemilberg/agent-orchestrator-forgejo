@@ -12,7 +12,7 @@ import { readNativeAppIcon } from "./main/native-app-icon";
 import { createOpenIn } from "./main/open-in";
 import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatWindowTarget } from "./shared/chat-window";
 import { DEFAULT_WINDOW_THEME, validateWindowTheme, type WindowTheme } from "./shared/window-theme";
-import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
+import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type CursorPoint, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
 import { AppUpdater } from "./main/updater";
@@ -351,6 +351,26 @@ ipcMain.handle(IPC.windowSetBounds, (event, raw: unknown) => {
 	return true;
 });
 
+/** Windows the user is moving right now (see createAppWindow). */
+const movingWindows = new WeakSet<BrowserWindow>();
+
+/**
+ * Wayland gives an app neither its window's place on screen nor the pointer
+ * outside it, so a cursor point there would be made up.
+ */
+const cursorPointKnown = !(process.platform === "linux" && (process.env.XDG_SESSION_TYPE === "wayland" || process.env.WAYLAND_DISPLAY));
+
+// The pointer relative to the page, for the peeks: over a drag region the
+// page gets no pointer events, so it cannot see it there.
+ipcMain.handle(IPC.windowCursorPoint, (event): CursorPoint | null => {
+	if (!cursorPointKnown) return null;
+	const win = senderWindow(event);
+	const cursor = screen.getCursorScreenPoint();
+	const content = win.getContentBounds();
+	const zoom = event.sender.getZoomFactor();
+	return { x: (cursor.x - content.x) / zoom, y: (cursor.y - content.y) / zoom, moving: movingWindows.has(win) };
+});
+
 ipcMain.handle(IPC.windowOpenChat, (event, raw: unknown) => {
 	const from = senderWindow(event);
 	const target = validateChatWindowTarget(raw);
@@ -419,6 +439,10 @@ function createAppWindow(options: { bounds: { x?: number; y?: number; width: num
 	win.on("leave-full-screen", publishState);
 	if (process.platform !== "darwin") win.setMenuBarVisibility(false);
 	win.on("closed", () => appWindows.delete(win));
+	// A move by the user (a drag by a drag region, Windows and macOS) runs
+	// from `will-move` to `moved`; the title bar's peek holds off meanwhile.
+	win.on("will-move", () => movingWindows.add(win));
+	win.on("moved", () => movingWindows.delete(win));
 
 	// The window shows only the app. Links to the web open in the browser.
 	win.webContents.setWindowOpenHandler(({ url }) => {

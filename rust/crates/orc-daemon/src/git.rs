@@ -30,6 +30,8 @@ pub async fn run<S: AsRef<OsStr>>(
         .stderr(Stdio::piped())
         // Never wait on a credential or editor prompt.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // The repository's hooks run with git's environment.
+        .env_remove(orc_acp::TOKEN_ENV)
         .kill_on_drop(true);
     #[cfg(windows)]
     {

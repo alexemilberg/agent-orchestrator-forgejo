@@ -3,6 +3,7 @@ import { getBridge } from "./bridge";
 import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
+import { onChatClosed } from "./lib/closed-chats";
 import { ChatPage } from "./components/ChatPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
@@ -53,6 +54,15 @@ export function App() {
 	versionRef.current = version;
 	const openProject = (id: string) => setView({ kind: "project", id, since: versionRef.current });
 	const openSession = (projectId: string, id: string) => setView({ kind: "session", projectId, id, since: versionRef.current });
+
+	// Marking the chat on screen done, or ending it, leaves it for its project page.
+	useEffect(
+		() =>
+			onChatClosed((id) =>
+				setView((v) => (v.kind === "session" && v.id === id ? { kind: "project", id: v.projectId, since: versionRef.current } : v)),
+			),
+		[],
+	);
 
 	const go = (next: () => void) => {
 		setNotice(null);

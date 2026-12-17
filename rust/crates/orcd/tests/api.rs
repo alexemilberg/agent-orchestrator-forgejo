@@ -708,6 +708,23 @@ async fn session(d: &Daemon, sid: &str) -> Value {
     body["session"].clone()
 }
 
+/// An ended chat, once the daemon has dealt with its worktree, which it does
+/// after answering (10 s at most).
+async fn retired(d: &Daemon, sid: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let s = session(d, sid).await;
+        if s["workspace"]["state"] != "ready" {
+            return s;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the worktree of {sid}: {s:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 /// Polls the conversation until `done` holds (10 s at most).
 async fn wait_for(d: &Daemon, sid: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -906,6 +923,95 @@ async fn chat_round_trip() {
     assert!(update["payload"]["activity"].is_string());
     assert_eq!(update["payload"]["isTerminated"], false);
     drop(stream);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_carries_pasted_images() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "pics").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+
+    let post = |body: Value| {
+        d.json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(body),
+        )
+    };
+    // A screenshot alone is a message; the agent gets it as an image block.
+    let png = json!({ "mimeType": "image/png", "data": "iVBORw0KGgo=" });
+    let (status, body) = post(json!({ "text": "", "attachments": [png] })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, _) = post(json!({
+        "text": "and these",
+        "attachments": [{ "mimeType": "image/jpeg", "data": "/9j/" }, png],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the image turns", |c| all_done(c, 3)).await;
+    let replies = texts(&conv, "assistant");
+    assert_eq!(replies[1], "You said:  [image/png].");
+    assert_eq!(replies[2], "You said: and these [image/jpeg] [image/png].");
+
+    // The conversation names each message's images; their data comes on its own.
+    let users: Vec<&Value> = conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .collect();
+    assert!(users[0].get("content").is_none(), "no images, no content");
+    assert_eq!(
+        users[2]["content"],
+        json!([{ "type": "image", "mimeType": "image/jpeg" }, { "type": "image", "mimeType": "image/png" }])
+    );
+    let mid = users[2]["id"].as_str().unwrap();
+    let image = |i: u32| {
+        d.json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/messages/{mid}/images/{i}"),
+            None,
+        )
+    };
+    let (status, body) = image(0).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "mimeType": "image/jpeg", "data": "/9j/" }));
+    let (status, body) = image(2).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("ATTACHMENT_NOT_FOUND"))
+    );
+
+    // What an agent would not take is refused before a turn is queued.
+    for (attachments, code) in [
+        (
+            json!([{ "mimeType": "image/tiff", "data": "AAAA" }]),
+            "UNSUPPORTED_ATTACHMENT_TYPE",
+        ),
+        (
+            json!([{ "mimeType": "image/png", "data": "" }]),
+            "INVALID_ATTACHMENT_DATA",
+        ),
+        (
+            json!([{ "mimeType": "image/png", "data": "not base64!" }]),
+            "INVALID_ATTACHMENT_DATA",
+        ),
+        (json!(vec![png.clone(); 11]), "TOO_MANY_ATTACHMENTS"),
+        (
+            json!([{ "mimeType": "image/png", "data": "A".repeat(5 * 1024 * 1024 + 4) }]),
+            "ATTACHMENT_TOO_LARGE",
+        ),
+    ] {
+        let (status, body) = post(json!({ "text": "x", "attachments": attachments })).await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(code))
+        );
+    }
+    assert_eq!(turn_states(&conversation(&d, &sid).await).len(), 3);
     d.stop().await;
 }
 
@@ -1302,6 +1408,53 @@ async fn send(d: &Daemon, sid: &str, text: &str) -> StatusCode {
 }
 
 #[tokio::test]
+async fn marking_a_chat_done_and_reopening_it() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "finishing").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    let done = format!("/sessions/{sid}/done");
+
+    let (status, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "done");
+    assert_eq!(body["session"]["displayStatus"], "Done");
+    let at = body["session"]["doneAt"].clone();
+    assert!(at.is_string(), "{body}");
+    // Marking it again keeps the first mark.
+    let (_, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert_eq!(body["session"]["doneAt"], at);
+
+    // Reopening by hand.
+    let (status, body) = d.json(reqwest::Method::DELETE, &done, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "idle");
+    assert!(body["session"].get("doneAt").is_none(), "{body}");
+
+    // A message reopens it too.
+    d.json(reqwest::Method::POST, &done, None).await;
+    send(&d, &sid, "one more thing").await;
+    assert!(session(&d, &sid).await.get("doneAt").is_none());
+    wait_for(&d, &sid, "the second turn", |c| all_done(c, 2)).await;
+    assert_eq!(session(&d, &sid).await["status"], "idle");
+
+    // An ended chat cannot be marked done.
+    d.json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    let (status, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SESSION_TERMINATED"))
+    );
+    let (status, body) = d
+        .json(reqwest::Method::POST, "/sessions/nope-1/done", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn a_restart_hibernates_chats_and_a_message_resumes_them() {
     let (d, project_id, sid, _home, _work) = restarted_chat("restarty", |_| {}).await;
 
@@ -1396,9 +1549,9 @@ async fn a_chat_works_on_its_own_branch() {
         .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
         .await;
     assert_eq!(status, StatusCode::OK);
+    let ended = retired(&d, &sid).await;
     assert!(wt.join("draft.txt").is_file(), "the draft survives");
     assert!(branch_exists(&dir, &branch));
-    let ended = session(&d, &sid).await;
     assert_eq!(ended["workspace"]["state"], "kept");
     assert_eq!(ended["workspace"]["note"], "uncommitted changes");
 
@@ -1419,6 +1572,7 @@ async fn a_chat_works_on_its_own_branch() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
+    retired(&d, &committed).await;
     assert!(!committed_wt.exists(), "a clean worktree is removed");
     assert!(
         branch_exists(&dir, &committed_branch),
@@ -1447,9 +1601,9 @@ async fn a_chat_works_on_its_own_branch() {
         .json(reqwest::Method::DELETE, format!("/sessions/{clean}"), None)
         .await;
     assert_eq!(status, StatusCode::OK);
+    let ended = retired(&d, &clean).await;
     assert!(!clean_wt.exists());
     assert!(!branch_exists(&dir, &clean_branch));
-    let ended = session(&d, &clean).await;
     assert_eq!(ended["workspace"]["state"], "removed");
     assert!(ended["workspace"].get("note").is_none(), "{ended}");
     assert_eq!(
@@ -1650,6 +1804,98 @@ async fn a_killed_daemon_takes_its_agents_with_it() {
     );
 }
 
+/// The real `orcd` binary, given its token in `ORC_TOKEN` as the desktop app
+/// does: the agents it starts must not inherit it, or an agent could call the
+/// API and approve its own permission prompts.
+#[tokio::test]
+async fn agents_do_not_inherit_the_daemon_token() {
+    use tokio::io::AsyncBufReadExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+        .args(["serve", "--port", "0", "--exit-on-stdin-close"])
+        .env("ORC_HOME", home.path().join("orcd"))
+        .env("ORC_TOKEN", TOKEN)
+        .env(
+            "ORC_CLAUDE_ACP_COMMAND",
+            env!("CARGO_BIN_EXE_fake-acp-agent"),
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("orcd starts");
+    let mut stdout = tokio::io::BufReader::new(daemon.stdout.take().unwrap()).lines();
+    let ready: Value =
+        serde_json::from_str(&stdout.next_line().await.unwrap().expect("ready line")).unwrap();
+    let base = format!("http://127.0.0.1:{}/api/v1", ready["port"]);
+    let client = reqwest::Client::new();
+    let post = |path: &str, body: Value| {
+        client
+            .post(format!("{base}{path}"))
+            .bearer_auth(TOKEN)
+            .json(&body)
+            .send()
+    };
+
+    let dir = repo(work.path(), "envy", false);
+    let project: Value = post("/projects", json!({ "path": p(&dir) }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project_id = project["project"]["id"].as_str().unwrap().to_string();
+    let session: Value = post(
+        "/sessions",
+        json!({ "projectId": project_id, "prompt": "envcheck" }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let sid = session["session"]["id"].as_str().unwrap().to_string();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let conv = loop {
+        let conv: Value = client
+            .get(format!("{base}/sessions/{sid}/conversation"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if all_done(&conv, 1) {
+            break conv;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no reply: {conv:#}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        texts(&conv, "assistant"),
+        vec!["ORC_TOKEN set: false".to_string()],
+        "the agent saw the daemon's token"
+    );
+
+    // The token still works: the daemon kept it, only its children lost it.
+    let status = client
+        .get(format!("{base}/daemon"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::OK);
+
+    drop(daemon.stdin.take()); // --exit-on-stdin-close: a clean stop
+    let _ = tokio::time::timeout(Duration::from_secs(10), daemon.wait()).await;
+}
+
 async fn patch_settings(d: &Daemon, sid: &str, body: Value) -> (StatusCode, Value) {
     d.json(
         reqwest::Method::PATCH,
@@ -1666,6 +1912,101 @@ fn model_ids(models: &Value) -> Vec<String> {
         .iter()
         .map(|m| m["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+#[tokio::test]
+async fn chat_offers_its_agents_slash_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let project_id = project(&d, work.path(), "commands").await;
+    let new_chat = format!("/agents/claude-code/skills?projectId={project_id}");
+
+    // Before any chat has run: nothing known, still a list.
+    let (status, skills) = d.json(reqwest::Method::GET, &new_chat, None).await;
+    assert_eq!(status, StatusCode::OK, "{skills}");
+    assert_eq!(skills, json!({ "fromOtherProject": false, "skills": [] }));
+    let (status, _) = d
+        .json(reqwest::Method::GET, "/agents/codex/skills", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+
+    let (status, skills) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/skills"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{skills}");
+    assert_eq!(
+        skills,
+        json!({ "fromOtherProject": false, "skills": [
+            { "name": "compact", "displayName": "compact", "description": "Clear history but keep a summary",
+              "source": "agent", "inputHint": "<instructions>" },
+            { "name": "review", "displayName": "review", "description": "Review the branch",
+              "source": "agent" },
+        ] })
+    );
+    // A new chat is offered what that agent reported.
+    let (_, offered) = d.json(reqwest::Method::GET, &new_chat, None).await;
+    assert_eq!(offered, skills);
+    // In another project too, marked as from elsewhere: its project skills
+    // may not exist there.
+    let (_, elsewhere) = d
+        .json(
+            reqwest::Method::GET,
+            "/agents/claude-code/skills?projectId=other",
+            None,
+        )
+        .await;
+    assert_eq!(elsewhere["fromOtherProject"], true);
+    assert_eq!(elsewhere["skills"], skills["skills"]);
+    // No project asked about: nothing to be from another one than.
+    let (_, any) = d
+        .json(reqwest::Method::GET, "/agents/claude-code/skills", None)
+        .await;
+    assert_eq!(any["fromOtherProject"], false);
+    assert_eq!(any["skills"], skills["skills"]);
+
+    // A command typed in another case reaches the agent as it lists it;
+    // anything else goes as typed.
+    for text in ["/Review the tests", "/Unknown thing"] {
+        let (status, body) = d
+            .json(
+                reqwest::Method::POST,
+                format!("/sessions/{sid}/conversation/messages"),
+                Some(json!({ "text": text })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    let conv = wait_for(&d, &sid, "the command turns", |c| all_done(c, 3)).await;
+    assert_eq!(
+        texts(&conv, "user"),
+        ["hello", "/review the tests", "/Unknown thing"]
+    );
+    assert_eq!(texts(&conv, "assistant")[1], "You said: /review the tests.");
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            "/sessions/nope/conversation/skills",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
 #[tokio::test]

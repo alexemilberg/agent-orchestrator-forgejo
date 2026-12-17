@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.15.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.14.1...orc-v0.15.0) (2026-12-17)
+
+
+### Features
+
+* **rust:** sort sidebar chats by their latest message ([400e2bc](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/400e2bc624c619e5b1d9d5b7cf3a43f5c3260a74))
+* **rust:** sort sidebar chats by their latest message ([9549fda](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/9549fda5d6d5eac685da1dd680fa4c6237fc7b12))
+
+## [0.14.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.14.0...orc-v0.14.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **rust:** polish the slash command menu ([1fb9a80](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/1fb9a80c3a00e9cb85f4244193ddd93694af0de9))
+
+## [0.14.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.13.0...orc-v0.14.0) (2026-12-17)
+
+
+### Features
+
+* **rust:** paste screenshots into the chat composer ([75474e2](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/75474e26a562829e7932bc332d7e4b3e9db25479))
+
+## [0.13.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.2...orc-v0.13.0) (2026-12-16)
+
+
+### Features
+
+* **rust:** offer the agent's slash commands and skills in the composer ([5a2b009](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/5a2b00901b5b230aee1db6ce9e8a30700ca9f843))
+
+
+### Bug Fixes
+
+* **rust:** rank a fully typed command first and keep the list fresh ([042750f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/042750f90355602f1ea87d87baddf920410c8aa6))
+* **rust:** second review of the slash command menu ([0a42d40](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/0a42d4082aaa3dfab71b4a7474500d36637ff5c3))
+* **rust:** store the agent's commands without marking the chat active ([44c3018](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/44c301803ccfdf5fc90a72a0be48204878241133))
+
+## [0.12.2](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.1...orc-v0.12.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **rust:** keep the daemon token out of the processes orcd starts ([2f76174](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/2f7617410767925349174e51a87e6f672561ae44))
+* **rust:** keep the daemon token out of the processes orcd starts ([f9e4ca6](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/f9e4ca6b0478b082b5cd6fe30f3756bb2d901ea5))
+
+## [0.12.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.0...orc-v0.12.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **rust:** address review on the out-of-window peek hide ([7976922](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/79769220061d7dd361216358439a9d9d69d4f420))
+* **rust:** hide peeked panels 1.5 s after the pointer leaves the window ([7bcc935](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/7bcc93522b885f7543548c26e4b1845ca1bf9113))
+* **rust:** hide peeked panels after the pointer stays out of the window ([dfeac7e](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/dfeac7eb05bb7b57bd8a2851afc92cd43218f93b))
+* **rust:** hide peeked panels after the pointer stays out of the window ([eb7b668](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/eb7b6689fad3e05d0ea18824d3c3ea7d7ff325ef))
+
+## [0.12.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.11.0...orc-v0.12.0) (2026-12-14)
+
+
+### Features
+
+* **rust:** move the window by dragging the tab header ([22565ee](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/22565eef27544b3884a8ccc95a71ed6352cc2b9e))
+* **rust:** move the window by dragging the tab header ([8302f67](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/8302f67c6300e5b32b6103a89a11663227e91a92))
+
 ## [0.11.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.10.0...orc-v0.11.0) (2026-12-12)
 
 

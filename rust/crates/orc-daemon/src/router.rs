@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{FromRef, State};
+use axum::extract::{DefaultBodyLimit, FromRef, State};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
@@ -136,6 +136,10 @@ pub fn build(
             get(sessions::get_handler).delete(sessions::delete_handler),
         )
         .route(
+            "/sessions/{id}/done",
+            post(sessions::mark_done_handler).delete(sessions::reopen_handler),
+        )
+        .route(
             "/sessions/{id}/conversation",
             get(sessions::conversation_handler),
         )
@@ -145,7 +149,12 @@ pub fn build(
         )
         .route(
             "/sessions/{id}/conversation/messages",
-            post(sessions::send_handler),
+            // A message may carry screenshots, well past axum's 2 MB default.
+            post(sessions::send_handler).layer(DefaultBodyLimit::max(sessions::MAX_SEND_BODY)),
+        )
+        .route(
+            "/sessions/{id}/conversation/messages/{message_id}/images/{index}",
+            get(sessions::message_image_handler),
         )
         .route(
             "/sessions/{id}/conversation/interrupt",
@@ -160,6 +169,10 @@ pub fn build(
             get(sessions::models_handler),
         )
         .route(
+            "/sessions/{id}/conversation/skills",
+            get(sessions::skills_handler),
+        )
+        .route(
             "/sessions/{id}/conversation/settings",
             patch(sessions::settings_handler),
         )
@@ -167,6 +180,10 @@ pub fn build(
         .route(
             "/agents/{agent}/models",
             get(sessions::agent_models_handler),
+        )
+        .route(
+            "/agents/{agent}/skills",
+            get(sessions::agent_skills_handler),
         )
         .route("/events", get(events::stream_handler))
         .fallback(|| async { ApiError::route_not_found() })
