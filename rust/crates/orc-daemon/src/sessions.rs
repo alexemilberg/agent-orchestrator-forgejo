@@ -207,6 +207,12 @@ fn terminated() -> ApiError {
     ApiError::conflict("SESSION_TERMINATED", "This chat has ended.")
 }
 
+/// Whether a chat's stored commands are a list to use: an agent that
+/// reported none (`[]`) is treated like one that has not reported yet.
+fn has_commands(stored: &str) -> bool {
+    !stored.is_empty() && stored != "[]"
+}
+
 fn internal(e: anyhow::Error) -> ApiError {
     ApiError::internal_cause(
         "SESSION_STORE_FAILED",
@@ -353,7 +359,13 @@ impl Sessions {
                 format!("Display name must be {MAX_DISPLAY_NAME_LEN} characters or fewer"),
             ));
         }
-        let prompt = input.prompt.filter(|p| !p.trim().is_empty());
+        let prompt = match input.prompt.filter(|p| !p.trim().is_empty()) {
+            Some(prompt) => Some(
+                self.canonical_text(prompt, harness.id(), &project_id, "")
+                    .await?,
+            ),
+            None => None,
+        };
         // Checked against what the agent last offered; applied when it starts.
         let wanted = settings::resolve(
             harness,
@@ -664,6 +676,15 @@ impl Sessions {
         if session.is_terminated {
             return Err(terminated());
         }
+        let mut input = input;
+        input.text = self
+            .canonical_text(
+                input.text,
+                Harness::of_record(&session.harness).id(),
+                &session.project_id,
+                &session.commands,
+            )
+            .await?;
         let client_id = input
             .client_message_id
             .unwrap_or_default()
@@ -846,32 +867,69 @@ impl Sessions {
     /// Always 200: no list is an empty one, so `/` reads as nothing to offer.
     pub async fn skills(&self, id: &str) -> Result<Value, ApiError> {
         let session = self.load(id).await?;
-        let stored = if session.commands.is_empty() {
-            let harness = Harness::of_record(&session.harness).id();
-            self.agent_commands(harness, &session.project_id).await?
+        if has_commands(&session.commands) {
+            return Ok(commands::skills_view(
+                &commands::parse_stored(&session.commands),
+                false,
+            ));
+        }
+        let harness = Harness::of_record(&session.harness).id();
+        self.agent_commands(harness, &session.project_id).await
+    }
+
+    /// `text` with a leading command spelled as the agent lists it (see
+    /// `commands::canonical`), against the chat's own list, else one its
+    /// agent reported in the same project; never another project's, whose
+    /// project commands may be spelled otherwise.
+    async fn canonical_text(
+        &self,
+        text: String,
+        harness: &str,
+        project_id: &str,
+        own: &str,
+    ) -> Result<String, ApiError> {
+        if !text.starts_with('/') {
+            return Ok(text);
+        }
+        let stored = if has_commands(own) {
+            own.to_string()
         } else {
-            session.commands
+            let (harness, project) = (harness.to_string(), project_id.to_string());
+            self.store
+                .read(move |c| sessions::latest_commands(c, &harness, &project))
+                .await
+                .map_err(internal)?
+                .filter(|latest| latest.project_id == project_id)
+                .map(|latest| latest.commands)
+                .unwrap_or_default()
         };
-        Ok(commands::skills_view(&commands::parse_stored(&stored)))
+        Ok(commands::canonical(&text, &commands::parse_stored(&stored)))
     }
 
     /// `GET /api/v1/agents/{agent}/skills?projectId=`: what a new chat with
     /// `agent` in that project will most likely be offered.
     pub async fn agent_skills(&self, agent: &str, project_id: &str) -> Result<Value, ApiError> {
         Harness::parse(agent).ok_or_else(|| unknown_harness(agent, true))?;
-        let stored = self.agent_commands(agent, project_id).await?;
-        Ok(commands::skills_view(&commands::parse_stored(&stored)))
+        self.agent_commands(agent, project_id).await
     }
 
-    /// The slash commands `harness` last reported, preferring `project_id`.
-    async fn agent_commands(&self, harness: &str, project_id: &str) -> Result<String, ApiError> {
+    /// The slash commands `harness` last reported, preferring `project_id`,
+    /// as `skills_view`; marked when they come from another project's chat.
+    async fn agent_commands(&self, harness: &str, project_id: &str) -> Result<Value, ApiError> {
         let (harness, project) = (harness.to_string(), project_id.to_string());
-        Ok(self
+        let latest = self
             .store
             .read(move |c| sessions::latest_commands(c, &harness, &project))
             .await
-            .map_err(internal)?
-            .unwrap_or_default())
+            .map_err(internal)?;
+        Ok(match latest {
+            Some(latest) => commands::skills_view(
+                &commands::parse_stored(&latest.commands),
+                // Without a project asked about, there is no other one.
+                !project_id.is_empty() && latest.project_id != project_id,
+            ),
+            None => commands::skills_view(&[], false),
+        })
     }
 
     /// `GET /api/v1/agents/{agent}/models`: what a new chat can start with,

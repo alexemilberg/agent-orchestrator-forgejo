@@ -309,17 +309,22 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
 Agents report the slash commands they accept, skills and custom commands
 included, in ACP `available_commands_update`, and run one when a prompt
 starts with `/name`. The daemon stores each chat's latest list and when it
-was reported (migrations 8 and 9) and serves it in the Go shape,
-`{skills: [{name, displayName, description, inputHint?, source: "agent"}]}`:
+was reported (migrations 8, 9 and 11) and serves it in the Go shape,
+`{skills: [{name, displayName, description, inputHint?, source: "agent"}]}`,
+plus, Rust-only, `fromOtherProject`:
 
 - `GET /api/v1/sessions/{id}/conversation/skills`: the chat's list; before
   its agent has reported one, what the same agent last reported in the
-  chat's project, else in any project.
+  chat's project, else in any project (then `fromOtherProject: true`, and
+  the menu says some may not apply: project skills differ).
 - `GET /api/v1/agents/{agent}/skills?projectId=` (for a new chat): the same
   fallback.
 
 There is no endpoint to run one: the composer offers the list when a
-message starts with `/`, and the text goes to the agent as typed. Claude
+message starts with `/`, and the text goes to the agent as typed, except
+that a leading command typed in another case (`/Review`) is sent as the
+chat's agent lists it (`/review`), from the chat's own list or one reported
+in the same project. Agents match command names exactly. Claude
 Code's commands that only work in its terminal are left out of the list
 (`orc-claude`).
 

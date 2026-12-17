@@ -51,9 +51,12 @@ export function matchCommands(commands: readonly ConversationSkill[], query: str
  * (Tab always completes.)
  */
 export function enterPicks(query: string, name: string): boolean {
-	const q = query.toLowerCase();
-	const n = name.toLowerCase();
-	return n !== q && n.includes(q);
+	return !isFullName(query, name) && name.toLowerCase().includes(query.toLowerCase());
+}
+
+/** Whether `query` is `name` written out in full (case aside). */
+export function isFullName(query: string, name: string): boolean {
+	return query.toLowerCase() === name.toLowerCase();
 }
 
 /**
