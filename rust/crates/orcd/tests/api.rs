@@ -1826,6 +1826,25 @@ async fn chat_offers_its_agents_slash_commands() {
     assert_eq!(any["fromOtherProject"], false);
     assert_eq!(any["skills"], skills["skills"]);
 
+    // A command typed in another case reaches the agent as it lists it;
+    // anything else goes as typed.
+    for text in ["/Review the tests", "/Unknown thing"] {
+        let (status, body) = d
+            .json(
+                reqwest::Method::POST,
+                format!("/sessions/{sid}/conversation/messages"),
+                Some(json!({ "text": text })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    let conv = wait_for(&d, &sid, "the command turns", |c| all_done(c, 3)).await;
+    assert_eq!(
+        texts(&conv, "user"),
+        ["hello", "/review the tests", "/Unknown thing"]
+    );
+    assert_eq!(texts(&conv, "assistant")[1], "You said: /review the tests.");
+
     let (status, body) = d
         .json(
             reqwest::Method::GET,

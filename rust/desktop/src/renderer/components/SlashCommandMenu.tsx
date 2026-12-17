@@ -12,7 +12,7 @@ import { CornerDownLeft } from "lucide-react";
 
 import type { ConversationSkill } from "../../shared/bridge";
 import { useSlashCommands, type SlashCommandSource } from "../hooks";
-import { applyCommand, canonicalCommand, enterPicks, matchCommands, slashQuery } from "../lib/slash-commands";
+import { applyCommand, enterPicks, matchCommands, slashQuery } from "../lib/slash-commands";
 import { cn } from "../lib/utils";
 import { OPTION_MENU_ROW } from "./ui/option-menu";
 
@@ -32,12 +32,6 @@ export interface SlashMenu {
 	};
 	/** Call from the textarea's `onChange`, so the menu follows the caret. */
 	noteCaret: () => void;
-	/**
-	 * The message to send: a command typed in another case, spelled as the
-	 * agent lists it. Uses the list loaded when the box took focus; not one
-	 * from another project, whose commands may be spelled otherwise here.
-	 */
-	normalize: (message: string) => string;
 }
 
 /**
@@ -86,11 +80,6 @@ export function useSlashMenu({
 	}, [enabled, area]);
 	const query = enabled && focused && dismissed !== text ? slashQuery(text, caret) : null;
 	const isOpen = query !== null;
-	// Loaded when the box takes focus (so a command sent straight away can
-	// still be spelled right) and again each time the menu opens.
-	useEffect(() => {
-		if (focused) setOpens((n) => n + 1);
-	}, [focused]);
 	useEffect(() => {
 		if (isOpen) setOpens((n) => n + 1);
 	}, [isOpen]);
@@ -146,8 +135,8 @@ export function useSlashMenu({
 				const target = items[highlighted];
 				// Enter sends what was typed unless it is the start of the highlighted name.
 				if (e.key === "Enter" && !enterPicks(query ?? "", target.name)) return false;
-				// Tab completes (fixing the case); on a name already written out
-				// exactly it moves focus on as usual.
+				// Tab completes (in the agent's case); on a name already written
+				// out exactly it moves focus on as usual.
 				if (e.key === "Tab" && query === target.name) return false;
 				pick(target);
 				break;
@@ -180,7 +169,6 @@ export function useSlashMenu({
 		) : null,
 		onKeyDown,
 		noteCaret,
-		normalize: (message) => (fromOtherProject ? message : canonicalCommand(message, commands)),
 		textareaProps: {
 			onSelect: noteCaret,
 			onFocus: () => setFocused(true),

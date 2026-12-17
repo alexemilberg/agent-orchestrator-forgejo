@@ -318,7 +318,10 @@ plus, Rust-only, `fromOtherProject`:
   fallback.
 
 There is no endpoint to run one: the composer offers the list when a
-message starts with `/`, and the text goes to the agent as typed. Claude
+message starts with `/`, and the text goes to the agent as typed, except
+that a leading command typed in another case (`/Review`) is sent as the
+chat's agent lists it (`/review`), from the chat's own list or one reported
+in the same project. Agents match command names exactly. Claude
 Code's commands that only work in its terminal are left out of the list
 (`orc-claude`).
 

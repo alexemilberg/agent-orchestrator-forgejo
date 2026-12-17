@@ -60,20 +60,6 @@ export function isFullName(query: string, name: string): boolean {
 }
 
 /**
- * The message as the agent spells its command: a leading `/word` that names
- * one of `commands` in another case (`/Review`) is written as listed
- * (`/review`), since agents match names exactly. Anything else is unchanged.
- */
-export function canonicalCommand(text: string, commands: readonly ConversationSkill[]): string {
-	const word = /^\/(\S+)/.exec(text)?.[1];
-	// A name the agent lists exactly as typed is that command, even when
-	// another differs from it only in case.
-	if (!word || commands.some((c) => c.name === word)) return text;
-	const known = commands.find((c) => isFullName(word, c.name));
-	return known && known.name !== word ? `/${known.name}${text.slice(1 + word.length)}` : text;
-}
-
-/**
  * The message with its leading `/word` replaced by `/name ` (keeping what
  * follows it), and where the caret goes: just after the inserted space.
  */
