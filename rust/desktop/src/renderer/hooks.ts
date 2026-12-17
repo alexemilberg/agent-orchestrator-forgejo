@@ -260,7 +260,7 @@ export function useCoalescedLoader(load: () => Promise<void>, minGapMs: number):
 	}, [minGapMs]);
 }
 
-/** One project's chats, newest first, kept current by session events. */
+/** One project's chats, the one with the latest message first, kept current by session events. */
 export function useSessions(projectId: string | null, daemon: DaemonState): { sessions: SessionView[]; loaded: boolean; refresh: () => void } {
 	const [sessions, setSessions] = useState<SessionView[]>([]);
 	const [loaded, setLoaded] = useState(false);
@@ -290,7 +290,7 @@ export function useSessions(projectId: string | null, daemon: DaemonState): { se
 	return { sessions, loaded, refresh };
 }
 
-/** Every project's chats, newest first, kept current by session events (for the sidebar). */
+/** Every project's chats, the one with the latest message first, kept current by session events (for the sidebar). */
 export function useAllSessions(daemon: DaemonState): SessionView[] {
 	const [sessions, setSessions] = useState<SessionView[]>([]);
 	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;

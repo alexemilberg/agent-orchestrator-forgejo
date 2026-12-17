@@ -43,7 +43,7 @@ export function Sidebar({
 	selectedId: string | null;
 	/** The project of the page on screen (its own page or one of its chats); it opens when it changes. */
 	activeProjectId: string | null;
-	/** Every project's chats, newest first. Ended ones are hidden but for the one on screen. */
+	/** Every project's chats, the one with the latest message first. Ended ones are hidden but for the one on screen. */
 	sessions: SessionView[];
 	/** Chats whose turn ended while they were not open (see useUnseenChats). */
 	unseenChats: ReadonlySet<string>;

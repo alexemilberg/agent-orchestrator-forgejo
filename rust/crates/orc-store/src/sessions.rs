@@ -159,11 +159,18 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<SessionRecord>> {
         .context("get session")
 }
 
-/// Sessions, newest first; all of them or one project's.
+/// Sessions, the one with the latest message first (a chat with no message
+/// yet counts from when it was created); all of them or one project's.
 pub fn list(conn: &Connection, project_id: Option<&str>) -> Result<Vec<SessionRecord>> {
     let mut stmt = conn.prepare(
         "SELECT * FROM sessions WHERE (?1 IS NULL OR project_id = ?1)
-         ORDER BY created_at DESC, number DESC",
+         ORDER BY COALESCE(
+                      (SELECT m.created_at FROM conversation_messages m
+                        WHERE m.session_id = sessions.id
+                        ORDER BY m.sequence DESC LIMIT 1),
+                      created_at
+                  ) DESC,
+                  created_at DESC, number DESC",
     )?;
     let rows = stmt.query_map([project_id], from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
