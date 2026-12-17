@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.14.1...orc-v0.15.0) (2026-12-17)
+
+
+### Features
+
+* **rust:** sort sidebar chats by their latest message ([400e2bc](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/400e2bc624c619e5b1d9d5b7cf3a43f5c3260a74))
+* **rust:** sort sidebar chats by their latest message ([9549fda](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/9549fda5d6d5eac685da1dd680fa4c6237fc7b12))
+
 ## [0.14.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.14.0...orc-v0.14.1) (2026-12-17)
 
 
