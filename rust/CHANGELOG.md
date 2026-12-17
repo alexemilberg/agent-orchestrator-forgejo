@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.15.0...orc-v0.16.0) (2026-12-17)
+
+
+### Features
+
+* **rust:** mark chats done, and end chats without waiting ([3aa1cfb](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/3aa1cfb3d6b58a4f188a68070bdd10f9913ec22c))
+
 ## [0.15.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.14.1...orc-v0.15.0) (2026-12-17)
 
 
