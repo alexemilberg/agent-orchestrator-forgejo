@@ -1,8 +1,8 @@
 import type { ProjectSummary, SessionView } from "../../shared/bridge";
 
 /**
- * The command palette's rows: chats that match the query first, then one
- * "new chat" row per project, the current project's first. With a query the
+ * The command palette's rows: one "new chat" row per project, the current
+ * project's first, then the chats that match the query. With a query the
  * new-chat rows start a chat with it as the first message; without one they
  * open the project's page.
  */
@@ -57,5 +57,5 @@ export function paletteItems(
 	const ordered = current ? [current, ...startable.filter((p) => p !== current)] : startable;
 	const news = ordered.map((project): PaletteItem => ({ kind: "new", project }));
 
-	return [...chats, ...news];
+	return [...news, ...chats];
 }

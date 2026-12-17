@@ -23,9 +23,9 @@ describe("paletteItems", () => {
 		chat("3", "w", "Old login thing", { isTerminated: true }),
 	];
 
-	it("lists open chats then a new-chat row per project, current project first, skipping missing folders", () => {
+	it("lists a new-chat row per project, current project first and skipping missing folders, then open chats", () => {
 		const items = paletteItems("", projects, sessions, "w", title);
-		expect(items.map((i) => (i.kind === "chat" ? i.session.id : `new:${i.project.id}`))).toEqual(["2", "1", "new:w", "new:a"]);
+		expect(items.map((i) => (i.kind === "chat" ? i.session.id : `new:${i.project.id}`))).toEqual(["new:w", "new:a", "2", "1"]);
 	});
 
 	it("finds ended chats when searching, after open ones", () => {

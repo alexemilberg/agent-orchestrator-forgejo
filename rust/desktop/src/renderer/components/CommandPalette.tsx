@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import type { ProjectSummary, SessionView } from "../../shared/bridge";
 import { api } from "../lib/api";
 import { paletteItems, type PaletteItem } from "../lib/palette";
-import { isMac, isPaletteShortcut } from "../lib/shortcuts";
+import { isPaletteShortcut } from "../lib/shortcuts";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 
 /** Ctrl+K: find a chat, or start one with what was typed as its first message. */
@@ -50,7 +50,7 @@ export function CommandPalette({
 	};
 
 	const items = useMemo(() => paletteItems(query, projects, sessions, currentProjectId, sessionTitle), [query, projects, sessions, currentProjectId]);
-	const firstNew = items.findIndex((i) => i.kind === "new");
+	const firstChat = items.findIndex((i) => i.kind === "chat");
 	const prompt = query.trim();
 
 	useEffect(() => setActive(0), [query]);
@@ -90,9 +90,7 @@ export function CommandPalette({
 			setActive((a) => (items.length ? (a + step + items.length) % items.length : 0));
 		} else if (e.key === "Enter") {
 			e.preventDefault();
-			// Ctrl/Cmd+Enter always starts a chat, in the first project offered.
-			const mod = isMac ? e.metaKey : e.ctrlKey;
-			void run(mod && firstNew >= 0 ? items[firstNew] : items[active]);
+			void run(items[active]);
 		}
 	};
 
@@ -123,7 +121,7 @@ export function CommandPalette({
 				<div ref={listRef} id={listId} role="listbox" aria-label="Results" className="max-h-[min(24rem,60vh)] overflow-y-auto p-1.5">
 					{items.map((item, i) => {
 						const header =
-							i === 0 && item.kind === "chat" ? (query.trim() ? "Chats" : "Recent chats") : i === firstNew ? "New chat" : null;
+							i === 0 && item.kind === "new" ? "New chat" : i === firstChat ? (prompt ? "Chats" : "Recent chats") : null;
 						return (
 							<div key={item.kind === "chat" ? item.session.id : `new:${item.project.id}`}>
 								{header ? <div className="px-2 pt-2 pb-1 text-caption text-muted-foreground">{header}</div> : null}
@@ -180,7 +178,7 @@ export function CommandPalette({
 							Starting the chat…
 						</span>
 					) : (
-						<span className="flex-1">↑↓ to move · Enter to open · {isMac ? "⌘" : "Ctrl+"}Enter to start a new chat</span>
+						<span className="flex-1">↑↓ to move · Enter to select</span>
 					)}
 				</div>
 			</DialogContent>
