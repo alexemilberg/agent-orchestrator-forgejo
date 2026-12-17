@@ -79,7 +79,8 @@ are listed in this file.
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
 | `GET /api/v1/sessions/{id}/conversation` | token | `ConversationSnapshotResponse`: turns, messages, activities (the whole conversation; no paging yet) |
-| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice |
+| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]` |
+| `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
 |latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
@@ -250,7 +251,9 @@ Error codes as in Go: `PROJECT_ID_REQUIRED`, `PROJECT_NOT_FOUND`,
 `UNKNOWN_HARNESS`, `SESSION_NOT_FOUND`, `SESSION_TERMINATED`,
 `CHAT_MESSAGE_EMPTY`, `CHAT_NO_ACTIVE_TURN`, `CHAT_DECISION_REQUIRED`,
 `CHAT_DECISION_NOT_OFFERED`, `CHAT_REQUEST_NOT_PENDING`,
-`CHAT_DRIVER_UNAVAILABLE` (the agent is not running); plus Rust-only
+`CHAT_DRIVER_UNAVAILABLE` (the agent is not running), `TOO_MANY_ATTACHMENTS`,
+`UNSUPPORTED_ATTACHMENT_TYPE`, `INVALID_ATTACHMENT_DATA`, `ATTACHMENT_TOO_LARGE`;
+plus Rust-only `ATTACHMENT_NOT_FOUND`,
 `MODE_NOT_SUPPORTED` (only `chat`) and `PROJECT_FOLDER_MISSING`. Creating a
 chat fails with `WORKTREE_CREATE_FAILED` when its worktree cannot be made;
 resuming one whose folder and branch are both gone fails with
