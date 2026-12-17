@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.14.0...orc-v0.14.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **rust:** polish the slash command menu ([1fb9a80](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/1fb9a80c3a00e9cb85f4244193ddd93694af0de9))
+
+## [0.14.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.13.0...orc-v0.14.0) (2026-12-17)
+
+
+### Features
+
+* **rust:** paste screenshots into the chat composer ([75474e2](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/75474e26a562829e7932bc332d7e4b3e9db25479))
+
 ## [0.13.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.12.2...orc-v0.13.0) (2026-12-16)
 
 

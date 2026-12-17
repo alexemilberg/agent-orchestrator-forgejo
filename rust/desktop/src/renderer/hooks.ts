@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentAccount, ChangeEvent, ConversationSkill, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
+import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { api } from "./lib/api";
 import { getBridge } from "./bridge";
 
@@ -23,8 +23,16 @@ export function useModels(sessionId: string | null, key: string, enabled: boolea
 	return models;
 }
 
+const NO_SKILLS: ConversationSkillsResponse = { skills: [], fromOtherProject: false };
+
 /** Where a composer's slash commands come from: its chat, or a new chat's agent and project. */
 export type SlashCommandSource = { sessionId: string } | { agent: string; projectId: string };
+
+/** One read of a composer's slash commands; null when the daemon could not answer. */
+export async function fetchSlashCommands(source: SlashCommandSource): Promise<ConversationSkillsResponse | null> {
+	const res = "sessionId" in source ? await api.getSessionSkills(source.sessionId) : await api.getAgentSkills(source.agent, source.projectId);
+	return res.ok ? { skills: res.data.skills ?? [], fromOtherProject: res.data.fromOtherProject === true } : null;
+}
 
 /**
  * The slash commands to offer in a composer's `/` menu. Loaded whenever
@@ -32,19 +40,18 @@ export type SlashCommandSource = { sessionId: string } | { agent: string; projec
  * skills added meanwhile show up), not before: a composer never given a `/`
  * asks for nothing. The last list stays while a new one loads, and on failure.
  */
-export function useSlashCommands(source: SlashCommandSource, key: number, enabled: boolean): ConversationSkill[] {
-	const [commands, setCommands] = useState<ConversationSkill[]>([]);
+export function useSlashCommands(source: SlashCommandSource, key: number, enabled: boolean): ConversationSkillsResponse {
+	const [commands, setCommands] = useState<ConversationSkillsResponse>(NO_SKILLS);
 	const sessionId = "sessionId" in source ? source.sessionId : null;
 	const agent = "agent" in source ? source.agent : null;
 	const projectId = "projectId" in source ? source.projectId : null;
 	// Another chat or agent: its own list, not the last one's.
-	useEffect(() => setCommands([]), [sessionId, agent, projectId]);
+	useEffect(() => setCommands(NO_SKILLS), [sessionId, agent, projectId]);
 	useEffect(() => {
 		if (!enabled || key === 0) return;
 		let current = true;
-		const request = sessionId ? api.getSessionSkills(sessionId) : api.getAgentSkills(agent ?? "", projectId ?? "");
-		void request.then((res) => {
-			if (current && res.ok) setCommands(res.data.skills ?? []);
+		void fetchSlashCommands(source).then((list) => {
+			if (current && list) setCommands(list);
 		});
 		return () => {
 			current = false;

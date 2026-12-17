@@ -61,12 +61,24 @@ pub struct ActivityRecord {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Everything in one session's conversation, each list in `sequence` order.
+/// An image a user's message carries; its data is read on its own
+/// ([`get_attachment`]), so a conversation loads without the images.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentRecord {
+    pub message_id: String,
+    /// Its place among the message's attachments, from 0.
+    pub position: i64,
+    pub mime_type: String,
+}
+
+/// Everything in one session's conversation, each list in `sequence` order
+/// (attachments by message, then position).
 #[derive(Debug, Clone, Default)]
 pub struct Conversation {
     pub turns: Vec<TurnRecord>,
     pub messages: Vec<MessageRecord>,
     pub activities: Vec<ActivityRecord>,
+    pub attachments: Vec<AttachmentRecord>,
 }
 
 // ── Turns ───────────────────────────────────────────────────────────────────
@@ -206,6 +218,43 @@ pub fn find_by_client_message_id(
     )
     .optional()
     .context("find message by client id")
+}
+
+// ── Attachments ─────────────────────────────────────────────────────────────
+
+/// Stores a message's images, in order; `data` is base64.
+pub fn insert_attachments(
+    conn: &Connection,
+    session_id: &str,
+    message_id: &str,
+    images: &[(&str, &str)],
+) -> Result<()> {
+    for (position, (mime_type, data)) in images.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO conversation_attachments (message_id, position, session_id, mime_type, data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![message_id, position as i64, session_id, mime_type, data],
+        )
+        .context("insert attachment")?;
+    }
+    Ok(())
+}
+
+/// One image of a session's message: its MIME type and base64 data.
+pub fn get_attachment(
+    conn: &Connection,
+    session_id: &str,
+    message_id: &str,
+    position: i64,
+) -> Result<Option<(String, String)>> {
+    conn.query_row(
+        "SELECT mime_type, data FROM conversation_attachments
+         WHERE session_id = ?1 AND message_id = ?2 AND position = ?3",
+        params![session_id, message_id, position],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .context("get attachment")
 }
 
 // ── Activities ──────────────────────────────────────────────────────────────
@@ -366,10 +415,24 @@ pub fn load(conn: &Connection, session_id: &str) -> Result<Conversation> {
         session_id,
         activity_from_row,
     )?;
+    let attachments = query(
+        conn,
+        "SELECT message_id, position, mime_type FROM conversation_attachments
+         WHERE session_id = ?1 ORDER BY message_id, position",
+        session_id,
+        |row| {
+            Ok(AttachmentRecord {
+                message_id: row.get(0)?,
+                position: row.get(1)?,
+                mime_type: row.get(2)?,
+            })
+        },
+    )?;
     Ok(Conversation {
         turns,
         messages,
         activities,
+        attachments,
     })
 }
 
@@ -543,6 +606,11 @@ mod tests {
             .unwrap();
     }
 
+    /// Just the list `latest_commands` finds.
+    fn latest_list(c: &Connection, harness: &str, project: &str) -> anyhow::Result<Option<String>> {
+        Ok(sessions::latest_commands(c, harness, project)?.map(|l| l.commands))
+    }
+
     #[tokio::test]
     async fn latest_commands_prefer_the_same_project() {
         let store = Store::open_in_memory().unwrap();
@@ -550,7 +618,7 @@ mod tests {
             .write(|c| {
                 sessions::insert(c, &session("p-1", "p", 1))?;
                 sessions::insert(c, &session("q-1", "q", 1))?;
-                assert_eq!(sessions::latest_commands(c, "claude-code", "p")?, None);
+                assert_eq!(latest_list(c, "claude-code", "p")?, None);
                 let before = sessions::get(c, "p-1")?.unwrap().updated_at;
                 sessions::set_commands(c, "p-1", r#"[{"name":"p"}]"#, Utc::now())?;
                 let got = sessions::get(c, "p-1")?.unwrap();
@@ -559,14 +627,19 @@ mod tests {
                 let later = Utc::now() + chrono::Duration::seconds(5);
                 sessions::set_commands(c, "q-1", r#"[{"name":"q"}]"#, later)?;
                 assert_eq!(
-                    sessions::latest_commands(c, "claude-code", "p")?.as_deref(),
+                    latest_list(c, "claude-code", "p")?.as_deref(),
                     Some(r#"[{"name":"p"}]"#),
                     "the project's own, though older"
                 );
                 assert_eq!(
-                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    latest_list(c, "claude-code", "other")?.as_deref(),
                     Some(r#"[{"name":"q"}]"#),
                     "else the newest"
+                );
+                assert_eq!(
+                    sessions::latest_commands(c, "claude-code", "other")?.map(|l| l.project_id),
+                    Some("q".to_string()),
+                    "and which project it came from"
                 );
                 // Other activity later in p-1 does not make its list the newer one.
                 let rename = SessionPatch {
@@ -576,17 +649,17 @@ mod tests {
                 let latest = Utc::now() + chrono::Duration::seconds(10);
                 sessions::update(c, "p-1", &rename, latest)?;
                 assert_eq!(
-                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    latest_list(c, "claude-code", "other")?.as_deref(),
                     Some(r#"[{"name":"q"}]"#),
                     "ordered by when the list was reported"
                 );
                 // An empty list is never the one offered.
                 sessions::set_commands(c, "q-1", "[]", latest)?;
                 assert_eq!(
-                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    latest_list(c, "claude-code", "other")?.as_deref(),
                     Some(r#"[{"name":"p"}]"#)
                 );
-                assert_eq!(sessions::latest_commands(c, "cursor", "p")?, None);
+                assert_eq!(latest_list(c, "cursor", "p")?, None);
                 // A row from before harnesses were recorded is Claude Code's.
                 let mut old = session("r-1", "r", 1);
                 old.harness = String::new();
@@ -594,15 +667,15 @@ mod tests {
                 old.updated_at = latest + chrono::Duration::seconds(5);
                 sessions::insert(c, &old)?;
                 assert_eq!(
-                    sessions::latest_commands(c, "claude-code", "r")?.as_deref(),
+                    latest_list(c, "claude-code", "r")?.as_deref(),
                     Some(r#"[{"name":"old"}]"#)
                 );
                 // Inserted with a list, it is dated like one reported then.
                 assert_eq!(
-                    sessions::latest_commands(c, "claude-code", "other")?.as_deref(),
+                    latest_list(c, "claude-code", "other")?.as_deref(),
                     Some(r#"[{"name":"old"}]"#)
                 );
-                assert_eq!(sessions::latest_commands(c, "cursor", "r")?, None);
+                assert_eq!(latest_list(c, "cursor", "r")?, None);
                 Ok(((), Vec::<NewEvent>::new()))
             })
             .await
@@ -636,6 +709,22 @@ mod tests {
                     },
                     now,
                 )?;
+                insert_attachments(
+                    c,
+                    "p-1",
+                    "m1",
+                    &[("image/png", "iVBORw0="), ("image/jpeg", "/9j/")],
+                )?;
+                assert_eq!(
+                    get_attachment(c, "p-1", "m1", 1)?,
+                    Some(("image/jpeg".to_string(), "/9j/".to_string()))
+                );
+                assert_eq!(
+                    get_attachment(c, "other", "m1", 0)?,
+                    None,
+                    "another chat's message"
+                );
+                assert_eq!(get_attachment(c, "p-1", "m1", 2)?, None);
                 start_turn(c, "t1", now)?;
                 let reply = insert_message(
                     c,
@@ -740,6 +829,15 @@ mod tests {
             "an unanswered approval is cancelled"
         );
         assert_eq!(conv.activities[1].detail, json!({"options": []}));
+        let attachments: Vec<(&str, i64, &str)> = conv
+            .attachments
+            .iter()
+            .map(|a| (a.message_id.as_str(), a.position, a.mime_type.as_str()))
+            .collect();
+        assert_eq!(
+            attachments,
+            vec![("m1", 0, "image/png"), ("m1", 1, "image/jpeg")]
+        );
     }
 
     #[tokio::test]
