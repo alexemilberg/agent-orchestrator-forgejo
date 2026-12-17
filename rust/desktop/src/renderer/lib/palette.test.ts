@@ -32,4 +32,11 @@ describe("paletteItems", () => {
 		const items = paletteItems("login", projects, sessions, null, title);
 		expect(items.filter((i) => i.kind === "chat").map((i) => i.kind === "chat" && i.session.id)).toEqual(["2", "1", "3"]);
 	});
+
+	it("leaves done chats out of recent chats, and finds them between open and ended ones", () => {
+		const withDone = [...sessions, chat("4", "a", "Login done", { status: "done" })];
+		const ids = (q: string) => paletteItems(q, projects, withDone, null, title).flatMap((i) => (i.kind === "chat" ? [i.session.id] : []));
+		expect(ids("")).toEqual(["2", "1"]);
+		expect(ids("login")).toEqual(["2", "1", "4", "3"]);
+	});
 });

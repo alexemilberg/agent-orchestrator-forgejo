@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { cn } from "@/lib/utils";
 import type { ProjectSummary, SessionView } from "../../shared/bridge";
 import { api } from "../lib/api";
+import { isDone } from "../lib/ended-chats";
 import { paletteItems, type PaletteItem } from "../lib/palette";
 import { isPaletteShortcut } from "../lib/shortcuts";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
@@ -143,7 +144,7 @@ export function CommandPalette({
 											<span className="min-w-0 flex-1 truncate">{sessionTitle(item.session)}</span>
 											<span className="shrink-0 truncate text-caption text-muted-foreground">
 												{item.project?.name}
-												{item.session.isTerminated ? " · Ended" : ""}
+												{item.session.isTerminated ? " · Ended" : isDone(item.session) ? " · Done" : ""}
 											</span>
 										</>
 									) : (

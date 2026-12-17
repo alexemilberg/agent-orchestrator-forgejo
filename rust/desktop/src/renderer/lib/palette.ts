@@ -1,4 +1,5 @@
 import type { ProjectSummary, SessionView } from "../../shared/bridge";
+import { isDone } from "./ended-chats";
 
 /**
  * The command palette's rows: one "new chat" row per project, the current
@@ -44,11 +45,13 @@ export function paletteItems(
 	const chats = sessions
 		.map((session) => {
 			const project = byId.get(session.projectId);
-			const score = words.length === 0 ? (session.isTerminated ? null : 0) : matchScore(titleOf(session), [project?.name ?? "", session.branch ?? ""], words);
-			return { session, project, score };
+			// Like the sidebar, done and ended chats only turn up when searched for, after open ones.
+			const rank = session.isTerminated ? 2 : isDone(session) ? 1 : 0;
+			const score = words.length === 0 ? (rank > 0 ? null : 0) : matchScore(titleOf(session), [project?.name ?? "", session.branch ?? ""], words);
+			return { session, project, score, rank };
 		})
 		.filter((c): c is typeof c & { score: number } => c.score !== null)
-		.sort((a, b) => Number(a.session.isTerminated) - Number(b.session.isTerminated) || b.score - a.score || lastActive(b.session) - lastActive(a.session))
+		.sort((a, b) => a.rank - b.rank || b.score - a.score || lastActive(b.session) - lastActive(a.session))
 		.slice(0, CHAT_LIMIT)
 		.map(({ session, project }): PaletteItem => ({ kind: "chat", session, project }));
 
