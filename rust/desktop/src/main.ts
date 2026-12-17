@@ -6,13 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import { APP_ID } from "./shared/app-id";
 import { IPC, type ChangeEvent, type DaemonState, type SessionView } from "./shared/bridge";
-import { validateOpenInRequest, type OpenInResult } from "./shared/open-in";
+import { validateOpenInRequest, validateTargetId, type OpenInResult } from "./shared/open-in";
 import { launchCommand } from "./main/launch-command";
 import { readNativeAppIcon } from "./main/native-app-icon";
 import { createOpenIn } from "./main/open-in";
 import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatWindowTarget } from "./shared/chat-window";
 import { DEFAULT_WINDOW_THEME, validateWindowTheme, type WindowTheme } from "./shared/window-theme";
-import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type DesktopWindowState } from "./shared/window-chrome";
+import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type CursorPoint, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
 import { EventStream } from "./main/event-stream";
 import { AppUpdater } from "./main/updater";
@@ -184,17 +184,10 @@ const openIn = createOpenIn({
 		const error = await shell.openPath(dir);
 		if (error) throw new Error(error);
 	},
-	readPreference: async () => {
-		try {
-			const raw = JSON.parse(await readFile(openInSettingsFile(), "utf8")) as { preferredId?: unknown };
-			return typeof raw.preferredId === "string" ? raw.preferredId : null;
-		} catch {
-			return null;
-		}
-	},
-	writePreference: async (id) => {
-		await writeFile(openInSettingsFile(), `${JSON.stringify({ preferredId: id }, null, 2)}\n`);
-	},
+	readPreference: async () => (await readOpenInSettings()).preferredId ?? null,
+	writePreference: (id) => updateOpenInSettings({ preferredId: id }),
+	readTerminalPreference: async () => (await readOpenInSettings()).terminalId ?? null,
+	writeTerminalPreference: (id) => updateOpenInSettings({ terminalId: id }),
 	readIcon: (appPath) =>
 		readNativeAppIcon(appPath, {
 			platform: process.platform,
@@ -243,6 +236,28 @@ function openInSettingsFile(): string {
 	return path.join(app.getPath("userData"), "open-in.json");
 }
 
+interface OpenInSettings {
+	preferredId?: string;
+	terminalId?: string;
+}
+
+async function readOpenInSettings(): Promise<OpenInSettings> {
+	try {
+		const raw = JSON.parse(await readFile(openInSettingsFile(), "utf8")) as Record<string, unknown>;
+		const settings: OpenInSettings = {};
+		if (typeof raw.preferredId === "string") settings.preferredId = raw.preferredId;
+		if (typeof raw.terminalId === "string") settings.terminalId = raw.terminalId;
+		return settings;
+	} catch {
+		return {};
+	}
+}
+
+async function updateOpenInSettings(change: OpenInSettings): Promise<void> {
+	const next = { ...(await readOpenInSettings()), ...change };
+	await writeFile(openInSettingsFile(), `${JSON.stringify(next, null, 2)}\n`);
+}
+
 function launchEnv(): NodeJS.ProcessEnv {
 	const env = { ...process.env };
 	delete env.ELECTRON_RUN_AS_NODE;
@@ -280,6 +295,24 @@ ipcMain.handle(IPC.openSessionIn, async (event, raw: unknown): Promise<OpenInRes
 	}
 });
 
+/** The two "Open in" choices Settings makes: the button's app and the terminal editors' terminal. */
+for (const [channel, apply] of [
+	[IPC.openInTerminal, (id: string) => openIn.setTerminal(id)],
+	[IPC.openInDefault, (id: string) => openIn.setPreferred(id)],
+] as const) {
+	ipcMain.handle(channel, async (event, raw: unknown): Promise<{ ok: true } | { ok: false; message: string }> => {
+		senderWindow(event);
+		const id = validateTargetId(raw);
+		if (!id) return { ok: false, message: "app id is invalid" };
+		try {
+			await apply(id);
+			return { ok: true };
+		} catch (error) {
+			return { ok: false, message: error instanceof Error ? error.message : String(error) };
+		}
+	});
+}
+
 // The native clipboard, not `navigator.clipboard`: that needs the document
 // focused and a permission the renderer cannot prompt for.
 ipcMain.handle(IPC.copyText, (event, raw: unknown) => {
@@ -316,6 +349,26 @@ ipcMain.handle(IPC.windowSetBounds, (event, raw: unknown) => {
 	if (!bounds) return false;
 	win.setBounds(bounds);
 	return true;
+});
+
+/** Windows the user is moving right now (see createAppWindow). */
+const movingWindows = new WeakSet<BrowserWindow>();
+
+/**
+ * Wayland gives an app neither its window's place on screen nor the pointer
+ * outside it, so a cursor point there would be made up.
+ */
+const cursorPointKnown = !(process.platform === "linux" && (process.env.XDG_SESSION_TYPE === "wayland" || process.env.WAYLAND_DISPLAY));
+
+// The pointer relative to the page, for the peeks: over a drag region the
+// page gets no pointer events, so it cannot see it there.
+ipcMain.handle(IPC.windowCursorPoint, (event): CursorPoint | null => {
+	if (!cursorPointKnown) return null;
+	const win = senderWindow(event);
+	const cursor = screen.getCursorScreenPoint();
+	const content = win.getContentBounds();
+	const zoom = event.sender.getZoomFactor();
+	return { x: (cursor.x - content.x) / zoom, y: (cursor.y - content.y) / zoom, moving: movingWindows.has(win) };
 });
 
 ipcMain.handle(IPC.windowOpenChat, (event, raw: unknown) => {
@@ -386,6 +439,10 @@ function createAppWindow(options: { bounds: { x?: number; y?: number; width: num
 	win.on("leave-full-screen", publishState);
 	if (process.platform !== "darwin") win.setMenuBarVisibility(false);
 	win.on("closed", () => appWindows.delete(win));
+	// A move by the user (a drag by a drag region, Windows and macOS) runs
+	// from `will-move` to `moved`; the title bar's peek holds off meanwhile.
+	win.on("will-move", () => movingWindows.add(win));
+	win.on("moved", () => movingWindows.delete(win));
 
 	// The window shows only the app. Links to the web open in the browser.
 	win.webContents.setWindowOpenHandler(({ url }) => {

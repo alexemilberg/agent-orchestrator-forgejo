@@ -1,6 +1,6 @@
 import type { ChatWindowTarget } from "./chat-window";
 import type { OpenInResult, OpenTargets } from "./open-in";
-import type { DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
+import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 import type { WindowTheme } from "./window-theme";
 
 // The contract between the main process and the renderer.
@@ -276,6 +276,26 @@ export interface PermissionModeChoice {
 	description?: string;
 }
 
+/**
+ * A slash command the agent accepts (`ConversationSkillResponse`): a built-in,
+ * or a skill or custom command it reports the same way. Run by sending
+ * `/name args` as an ordinary message.
+ */
+export interface ConversationSkill {
+	name: string;
+	displayName: string;
+	description?: string;
+	/** What to type after the name (`<instructions>`), when it takes input. */
+	inputHint?: string;
+	/** Always `agent` here: ACP does not say which kind a command is. */
+	source?: string;
+}
+
+/** `GET .../conversation/skills` and `GET /api/v1/agents/{agent}/skills`. */
+export interface ConversationSkillsResponse {
+	skills: ConversationSkill[];
+}
+
 /** `GET .../conversation/models` and `GET /api/v1/agents/{agent}/models`. */
 export interface ModelsResponse {
 	models: ChatModel[];
@@ -335,6 +355,10 @@ export interface OrcBridge {
 	getOpenTargets(): Promise<OpenTargets>;
 	/** Opens a chat's worktree in `targetId`, or in the app used last. */
 	openSessionIn(sessionId: string, targetId?: string): Promise<OpenInResult>;
+	/** Makes an app the "Open in" button's default without opening anything. */
+	setOpenInDefault(targetId: string): Promise<{ ok: true } | { ok: false; message: string }>;
+	/** Picks the terminal Neovim and other terminal editors open in. */
+	setOpenInTerminal(terminalId: string): Promise<{ ok: true } | { ok: false; message: string }>;
 	/** `process.platform`, or the browser's platform string in the preview. */
 	platform: string;
 	getWindowState(): Promise<DesktopWindowState>;
@@ -345,6 +369,8 @@ export interface OrcBridge {
 	getWindowBounds(): Promise<WindowBounds>;
 	/** Moves or resizes the window. False when the bounds were rejected. */
 	setWindowBounds(bounds: WindowBounds): Promise<boolean>;
+	/** Where the pointer is in the page's coordinates, even outside the page or over a drag region. Null without a window. */
+	getCursorPoint(): Promise<CursorPoint | null>;
 	/** Opens a chat in a window of its own, or brings its window forward. False when refused. */
 	openChatWindow(target: ChatWindowTarget): Promise<boolean>;
 	getUpdateState(): Promise<UpdateState>;
@@ -369,11 +395,14 @@ export const IPC = {
 	copyText: "orc:clipboard:write-text",
 	openTargets: "orc:open-in:targets",
 	openSessionIn: "orc:open-in:open",
+	openInTerminal: "orc:open-in:terminal",
+	openInDefault: "orc:open-in:default",
 	windowGetState: "orc:window:get-state",
 	windowState: "orc:window:state",
 	windowControl: "orc:window:control",
 	windowGetBounds: "orc:window:get-bounds",
 	windowSetBounds: "orc:window:set-bounds",
+	windowCursorPoint: "orc:window:cursor-point",
 	windowOpenChat: "orc:window:open-chat",
 	updateGetState: "orc:update:get-state",
 	updateState: "orc:update:state",

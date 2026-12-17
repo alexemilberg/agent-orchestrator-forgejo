@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-pub use process::{AgentProcess, LaunchSpec, spawn};
+pub use process::{AgentProcess, LaunchSpec, TOKEN_ENV, spawn};
 pub use types::*;
 
 /// The ACP protocol version this client speaks.

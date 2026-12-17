@@ -1739,6 +1739,98 @@ async fn a_killed_daemon_takes_its_agents_with_it() {
     );
 }
 
+/// The real `orcd` binary, given its token in `ORC_TOKEN` as the desktop app
+/// does: the agents it starts must not inherit it, or an agent could call the
+/// API and approve its own permission prompts.
+#[tokio::test]
+async fn agents_do_not_inherit_the_daemon_token() {
+    use tokio::io::AsyncBufReadExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+        .args(["serve", "--port", "0", "--exit-on-stdin-close"])
+        .env("ORC_HOME", home.path().join("orcd"))
+        .env("ORC_TOKEN", TOKEN)
+        .env(
+            "ORC_CLAUDE_ACP_COMMAND",
+            env!("CARGO_BIN_EXE_fake-acp-agent"),
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("orcd starts");
+    let mut stdout = tokio::io::BufReader::new(daemon.stdout.take().unwrap()).lines();
+    let ready: Value =
+        serde_json::from_str(&stdout.next_line().await.unwrap().expect("ready line")).unwrap();
+    let base = format!("http://127.0.0.1:{}/api/v1", ready["port"]);
+    let client = reqwest::Client::new();
+    let post = |path: &str, body: Value| {
+        client
+            .post(format!("{base}{path}"))
+            .bearer_auth(TOKEN)
+            .json(&body)
+            .send()
+    };
+
+    let dir = repo(work.path(), "envy", false);
+    let project: Value = post("/projects", json!({ "path": p(&dir) }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project_id = project["project"]["id"].as_str().unwrap().to_string();
+    let session: Value = post(
+        "/sessions",
+        json!({ "projectId": project_id, "prompt": "envcheck" }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let sid = session["session"]["id"].as_str().unwrap().to_string();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let conv = loop {
+        let conv: Value = client
+            .get(format!("{base}/sessions/{sid}/conversation"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if all_done(&conv, 1) {
+            break conv;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no reply: {conv:#}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        texts(&conv, "assistant"),
+        vec!["ORC_TOKEN set: false".to_string()],
+        "the agent saw the daemon's token"
+    );
+
+    // The token still works: the daemon kept it, only its children lost it.
+    let status = client
+        .get(format!("{base}/daemon"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::OK);
+
+    drop(daemon.stdin.take()); // --exit-on-stdin-close: a clean stop
+    let _ = tokio::time::timeout(Duration::from_secs(10), daemon.wait()).await;
+}
+
 async fn patch_settings(d: &Daemon, sid: &str, body: Value) -> (StatusCode, Value) {
     d.json(
         reqwest::Method::PATCH,
@@ -1755,6 +1847,65 @@ fn model_ids(models: &Value) -> Vec<String> {
         .iter()
         .map(|m| m["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+#[tokio::test]
+async fn chat_offers_its_agents_slash_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let project_id = project(&d, work.path(), "commands").await;
+    let new_chat = format!("/agents/claude-code/skills?projectId={project_id}");
+
+    // Before any chat has run: nothing known, still a list.
+    let (status, skills) = d.json(reqwest::Method::GET, &new_chat, None).await;
+    assert_eq!(status, StatusCode::OK, "{skills}");
+    assert_eq!(skills, json!({ "skills": [] }));
+    let (status, _) = d
+        .json(reqwest::Method::GET, "/agents/codex/skills", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+
+    let (status, skills) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/sessions/{sid}/conversation/skills"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{skills}");
+    assert_eq!(
+        skills,
+        json!({ "skills": [
+            { "name": "compact", "displayName": "compact", "description": "Clear history but keep a summary",
+              "source": "agent", "inputHint": "<instructions>" },
+            { "name": "review", "displayName": "review", "description": "Review the branch",
+              "source": "agent" },
+        ] })
+    );
+    // A new chat is offered what that agent reported.
+    let (_, offered) = d.json(reqwest::Method::GET, &new_chat, None).await;
+    assert_eq!(offered, skills);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            "/sessions/nope/conversation/skills",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
 #[tokio::test]

@@ -68,6 +68,9 @@ pub struct SessionRecord {
     /// Tokens in the context window, and its size, as last reported (0: unknown).
     pub context_used: i64,
     pub context_window: i64,
+    /// The slash commands the agent offers (normalized ACP
+    /// `availableCommands`, JSON), as last reported; empty until it has.
+    pub commands: String,
 }
 
 /// Fields to change; `None` leaves a field as it is.
@@ -101,9 +104,10 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
              workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
              workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
              last_turn_error, latest_sequence, created_at, updated_at, last_activity_at,
-             model, permission_mode, config_options, context_used, context_window)
+             model, permission_mode, config_options, context_used, context_window, commands, commands_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
+             CASE WHEN ?28 = '' THEN '' ELSE ?21 END)",
         params![
             s.id,
             s.project_id,
@@ -132,6 +136,7 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
             s.config_options,
             s.context_used,
             s.context_window,
+            s.commands,
         ],
     )
     .context("insert session")?;
@@ -239,6 +244,39 @@ pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<
     .context("latest config options")
 }
 
+/// Records the slash commands the chat's agent reported, and when. Not
+/// activity: `updated_at` stays, as nothing the chat shows changed.
+pub fn set_commands(conn: &Connection, id: &str, commands: &str, now: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET commands = ?2, commands_at = ?3 WHERE id = ?1",
+        params![id, commands, format_time(now)],
+    )
+    .context("set session commands")?;
+    Ok(())
+}
+
+/// The slash commands a `harness` agent reported most recently (JSON, as
+/// stored), preferring a chat in `project_id`, whose project skills match;
+/// `None` before any chat with it has reported some. Ordered by when the
+/// list was reported (`commands_at`), not by other activity in the chat.
+/// Rows from before harnesses were recorded (`''`) count as `claude-code`.
+pub fn latest_commands(
+    conn: &Connection,
+    harness: &str,
+    project_id: &str,
+) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT commands FROM sessions
+         WHERE (harness = ?1 OR (?1 = 'claude-code' AND harness = ''))
+           AND commands != '' AND commands != '[]'
+         ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1",
+        [harness, project_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("latest commands")
+}
+
 /// Reserves the session's next conversation sequence number.
 pub fn next_sequence(conn: &Connection, id: &str) -> Result<i64> {
     conn.query_row(
@@ -329,5 +367,6 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         config_options: row.get("config_options")?,
         context_used: row.get("context_used")?,
         context_window: row.get("context_window")?,
+        commands: row.get("commands")?,
     })
 }

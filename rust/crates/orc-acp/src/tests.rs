@@ -147,7 +147,14 @@ async fn handshake_session_and_a_streamed_turn() {
         .update(json!({ "sessionUpdate": "session_info_update", "title": "Greeting" }))
         .await;
     agent
-        .update(json!({ "sessionUpdate": "available_commands_update", "availableCommands": [] }))
+        .update(
+            json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
+            { "name": "compact", "description": "Compact", "input": { "hint": "<instructions>" } },
+            { "name": "review", "description": "Review", "input": null },
+            { "name": "compact", "description": "A skill named compact" },
+            { "name": "", "description": "nameless" }
+        ] }),
+        )
         .await;
     agent
         .answer(&req, json!({ "stopReason": "end_turn" }))
@@ -199,9 +206,19 @@ async fn handshake_session_and_a_streamed_turn() {
     );
     assert_eq!(
         updates[6],
-        SessionUpdate::Other {
-            kind: "available_commands_update".into()
-        }
+        SessionUpdate::AvailableCommands(vec![
+            AvailableCommand {
+                name: "compact".into(),
+                description: "Compact".into(),
+                hint: Some("<instructions>".into()),
+            },
+            AvailableCommand {
+                name: "review".into(),
+                description: "Review".into(),
+                hint: None,
+            },
+        ]),
+        "duplicates and nameless entries dropped"
     );
 
     assert_eq!(turn.await.unwrap().unwrap(), StopReason::EndTurn);

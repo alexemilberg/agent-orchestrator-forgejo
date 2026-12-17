@@ -1,10 +1,10 @@
 // Trimmed from frontend/src/renderer/components/ui/option-menu.tsx: the menu
 // the main app's composer pickers use. Same panel (`settings-menu-surface`),
-// rows and ghost trigger; without submenus, the steady-height helper and the
+// rows and ghost trigger; without the steady-height helper and the
 // outside-click shield.
 
 import { forwardRef, type ButtonHTMLAttributes } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
@@ -87,5 +87,34 @@ export function OptionMenuItem({
 			className={cn(OPTION_MENU_ROW, className)}
 			{...props}
 		/>
+	);
+}
+
+export const OptionMenuSub = DropdownMenuPrimitive.Sub;
+
+/** A row that opens a submenu; its chevron takes the label's colour. */
+export function OptionMenuSubTrigger({ className, children, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger>) {
+	return (
+		<DropdownMenuPrimitive.SubTrigger className={cn(OPTION_MENU_ROW, "data-[state=open]:before:bg-interactive-hover data-[state=open]:text-foreground", className)} {...props}>
+			{children}
+			<ChevronRight aria-hidden className="ml-auto size-icon-sm shrink-0" />
+		</DropdownMenuPrimitive.SubTrigger>
+	);
+}
+
+export function OptionMenuSubContent({ className, sideOffset = 4, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
+	return (
+		<DropdownMenuPrimitive.Portal>
+			<DropdownMenuPrimitive.SubContent
+				sideOffset={sideOffset}
+				collisionPadding={16}
+				className={cn(
+					"z-overlay settings-menu-surface text-xs!",
+					"origin-(--radix-dropdown-menu-content-transform-origin) data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out",
+					className,
+				)}
+				{...props}
+			/>
+		</DropdownMenuPrimitive.Portal>
 	);
 }

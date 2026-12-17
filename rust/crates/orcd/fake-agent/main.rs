@@ -16,6 +16,9 @@
 //! - anything else: a thought, a file read, then streamed text echoing the
 //!   prompt, and a `usage_update` (12,000 more tokens of a 200,000 window).
 //!
+//! Once a session is open it reports two slash commands, `compact` and
+//! `review` (`available_commands_update`).
+//!
 //! Like Claude Code it offers `mode` and `model` settings (`configOptions` on
 //! `session/new`, `session/resume` and `session/load`), changed with
 //! `session/set_config_option`; an unknown option or value is an error.
@@ -182,6 +185,15 @@ fn choices(list: &[(String, String)]) -> Value {
         .collect()
 }
 
+/// The slash commands it offers, sent once a session is open, as Claude
+/// Code's adapter does: a built-in taking input, and a skill.
+fn commands_update() -> Value {
+    json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
+        { "name": "compact", "description": "Clear history but keep a summary", "input": { "hint": "<instructions>" } },
+        { "name": "review", "description": "Review the branch", "input": null },
+    ] })
+}
+
 /// The `configOptions` for a session's settings.
 fn catalog(s: &Settings) -> Value {
     let p = persona();
@@ -266,6 +278,18 @@ impl Agent {
                 &session,
                 "agent_message_chunk",
                 &format!("flags: {} auto: {auto}", args.join(" ")),
+            )
+            .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("envcheck") {
+            // Whether the daemon's bearer token leaked into the agent.
+            let token = std::env::var_os("ORC_TOKEN").is_some();
+            self.text(
+                &session,
+                "agent_message_chunk",
+                &format!("ORC_TOKEN set: {token}"),
             )
             .await;
             self.answer(&id, json!({ "stopReason": "end_turn" })).await;
@@ -597,6 +621,7 @@ async fn serve() {
                         json!({ "sessionId": session, "configOptions": options }),
                     )
                     .await;
+                agent.update(&session, commands_update()).await;
             }
             (Some(method @ ("session/resume" | "session/load")), Some(id)) => {
                 let session = message["params"]["sessionId"]
@@ -627,6 +652,7 @@ async fn serve() {
                         })
                         .await;
                     agent.answer(&id, json!({ "configOptions": options })).await;
+                    agent.update(&session, commands_update()).await;
                 }
             }
             (Some("session/prompt"), Some(id)) => {

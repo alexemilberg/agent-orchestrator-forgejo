@@ -1,0 +1,29 @@
+{
+	"$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+	"pull-request-title-pattern": "chore(rust): release${component} ${version}",
+	"pull-request-header": ":robot: Merging this pull request releases orc: `.github/workflows/rust-release.yml` builds and publishes it once the `Rust port` workflow passes on main.",
+	"packages": {
+		"rust": {
+			"release-type": "simple",
+			"component": "orc",
+			"package-name": "orc",
+			"include-component-in-tag": true,
+			"include-v-in-tag": true,
+			"bump-minor-pre-major": true,
+			"bump-patch-for-minor-pre-major": false,
+			"skip-github-release": true,
+			"changelog-path": "CHANGELOG.md",
+			"extra-files": [
+				{ "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" },
+				{
+					"type": "toml",
+					"path": "Cargo.lock",
+					"jsonpath": "$.package[?(@.name.value == 'orcd' || @.name.value == 'orc-acp' || @.name.value == 'orc-claude' || @.name.value == 'orc-daemon' || @.name.value == 'orc-store')].version"
+				},
+				{ "type": "json", "path": "desktop/package.json", "jsonpath": "$.version" },
+				{ "type": "json", "path": "desktop/package-lock.json", "jsonpath": "$.version" },
+				{ "type": "json", "path": "desktop/package-lock.json", "jsonpath": "$.packages[''].version" }
+			]
+		}
+	}
+}

@@ -151,7 +151,18 @@ const MIGRATIONS: &[&str] = &[
             '"ao-bypass"', '"orc-bypass"')
     WHERE harness = 'opencode';
     "#,
-    // 8: the images a user's message carries (pasted screenshots), in order.
+    // 8: the slash commands (and skills) the chat's agent offers, as it last
+    // reported them (ACP availableCommands, normalized, as JSON).
+    r#"
+    ALTER TABLE sessions ADD COLUMN commands TEXT NOT NULL DEFAULT '';
+    "#,
+    // 9: when the chat's agent last reported its slash commands, so a new
+    // chat is offered the newest list rather than the most active chat's.
+    r#"
+    ALTER TABLE sessions ADD COLUMN commands_at TEXT NOT NULL DEFAULT '';
+    UPDATE sessions SET commands_at = updated_at WHERE commands != '';
+    "#,
+    // 10: the images a user's message carries (pasted screenshots), in order.
     // `data` is the image, base64-encoded, as the agent is sent it.
     r#"
     CREATE TABLE conversation_attachments (
@@ -207,7 +218,7 @@ mod tests {
         assert_eq!(version, LATEST);
         conn.execute(
             "SELECT branch, base_ref, base_sha, workspace_kind, workspace_state, workspace_note,
-                 model, permission_mode, config_options, context_used, context_window
+                 model, permission_mode, config_options, context_used, context_window, commands, commands_at
              FROM sessions",
             [],
         )

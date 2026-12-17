@@ -2,7 +2,13 @@
 // system title bar. These helpers stay free of Electron so the renderer and
 // the main process share one decision.
 
-export const WINDOW_MIN = { width: 720, height: 480 } as const;
+/**
+ * Small, so the window can follow a tiling compositor's tile (Hyprland, Sway):
+ * those size the window themselves, and above this floor Electron would keep
+ * drawing at its minimum and the tile would cut the page off. On a floating
+ * desktop it only stops the window being dragged down to a sliver.
+ */
+export const WINDOW_MIN = { width: 400, height: 320 } as const;
 export const WINDOW_DEFAULT = { width: 1100, height: 720 } as const;
 
 /** Top-left of the macOS traffic lights, centred in the 36px header. */
@@ -13,6 +19,13 @@ export const MAC_TRAFFIC_CLEARANCE = 78;
 export interface DesktopWindowState {
 	maximized: boolean;
 	fullScreen: boolean;
+}
+
+/** The pointer in the page's coordinates, and whether the user is moving the window. */
+export interface CursorPoint {
+	x: number;
+	y: number;
+	moving: boolean;
 }
 
 export interface WindowBounds {

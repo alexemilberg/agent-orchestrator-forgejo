@@ -21,6 +21,7 @@ import {
 	CircleAlert,
 	CircleCheck,
 	CircleDot,
+	Clock,
 	FileDiff,
 	FilePen,
 	Info,
@@ -38,9 +39,9 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tab, TabStrip } from "@/components/ui/tab";
 import { cn } from "@/lib/utils";
-import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
+import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
 import { useConversation, useModels } from "../hooks";
-import { buildTimeline, presentTimeline, workLabel, type TimelineItem } from "../lib/timeline";
+import { buildTimeline, presentTimeline, queuedMessages, workLabel, type TimelineItem } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
@@ -49,6 +50,7 @@ import { CHAT_TAB, NO_TABS, closeTab, fileName, openDiff, scopeLabel, selectTab,
 import { displayPath } from "../lib/inspector";
 import { FileDiffView } from "./FileDiffView";
 import { OpenInButton } from "./OpenInButton";
+import { useSlashMenu } from "./SlashCommandMenu";
 import {
 	clampInspectorWidth,
 	loadInspectorPrefs,
@@ -62,6 +64,7 @@ import {
 	type RailView,
 } from "../lib/inspector-prefs";
 import { ChatInspector } from "./ChatInspector";
+import { useEdgePeek } from "./EdgePeek";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { harnessName } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
@@ -81,6 +84,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	const { conversation, error } = useConversation(session.id, daemon);
 	const items = useMemo(() => buildTimeline(conversation), [conversation]);
 	const entries = useMemo(() => presentTimeline(items, conversation?.turns ?? []), [items, conversation?.turns]);
+	const queued = useMemo(() => queuedMessages(conversation), [conversation]);
 	const controller = conversation?.controller ?? "connecting";
 	const busy = controller === "busy";
 	const running = conversation?.turns.some((t) => t.state === "running") ?? false;
@@ -107,6 +111,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			: `Message ${agentName}`;
 
 	const rail = useSessionRail(session.id);
+	const peek = useEdgePeek("right", !rail.open);
 	const headerToggle = useHeaderSidebarToggle();
 	// Why opening the worktree in an app failed; cleared on the next try or another chat.
 	const [openError, setOpenError] = useState<string | null>(null);
@@ -159,9 +164,9 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	};
 
 	return (
-		<div className="flex min-h-0 flex-1">
+		<div ref={peek.anchorRef} className="relative flex min-h-0 flex-1">
 			<div className="flex min-w-0 flex-1 flex-col">
-				<header className={cn("flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-0")}>
+				<header className={cn("page-drag flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border pr-2", headerToggle ? "pl-1.5" : "pl-0")}>
 					<div className="flex h-full min-w-0 flex-1 items-center gap-1">
 						<SidebarToggle when="closed" />
 						<TabStrip label="Chat tabs" className="flex-1">
@@ -238,6 +243,11 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								</AgentName.Provider>
 								{controller === "connecting" && !session.provisionError ? <WorkingRow label={`${hasHistory ? "Resuming" : "Starting"} ${agentName}`} /> : null}
 								{running && !waitingOnApproval && !items.some((i) => i.kind === "message" && i.message.streaming) ? <WorkingRow label="Working" /> : null}
+								{queued.length > 0 ? (
+									<AgentName.Provider value={agentName}>
+										<QueuedMessages messages={queued} behindTurn={running} />
+									</AgentName.Provider>
+								) : null}
 							</div>
 						</ScrollArea>
 
@@ -258,8 +268,11 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					) : null}
 				</div>
 			</div>
-			{rail.open ? (
+			{/* Hidden, the rail mounts once it first peeks from the right edge, then slides out and back. */}
+			{rail.open || peek.mounted ? (
 				<ChatInspector
+					peek={rail.open ? undefined : { shown: peek.shown, ref: peek.panelRef }}
+					onPin={() => rail.setOpen(true)}
 					session={session}
 					conversation={conversation}
 					width={rail.width}
@@ -423,6 +436,29 @@ function WorkingRow({ label }: { label: string }) {
 		<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
 			<LoaderCircle aria-hidden size={14} className="animate-spin text-status-working motion-reduce:animate-none" />
 			{label}
+		</div>
+	);
+}
+
+/**
+ * Messages sent while the agent works. They wait in the daemon and the agent
+ * reads them only when their turn starts, so they do not steer the running
+ * one. Each moves into the timeline as its turn begins.
+ */
+function QueuedMessages({ messages, behindTurn }: { messages: ConversationMessage[]; behindTurn: boolean }) {
+	const agentName = useContext(AgentName);
+	const note = behindTurn ? `${agentName} reads ${messages.length === 1 ? "this" : "these"} after the current turn` : `Waiting for ${agentName}`;
+	return (
+		<div role="status" aria-label="Queued messages" className="flex flex-col items-end gap-1.5">
+			{messages.map((m) => (
+				<div key={m.id} className="max-w-[85%] rounded-lg border border-dashed border-border px-3 py-2 text-body whitespace-pre-wrap text-muted-foreground">
+					{m.text}
+				</div>
+			))}
+			<div className="flex items-center gap-1.5 text-caption text-muted-foreground">
+				<Clock aria-hidden size={12} className="shrink-0" />
+				{messages.length > 1 ? `${messages.length} queued` : "Queued"} · {note}
+			</div>
 		</div>
 	);
 }
@@ -751,7 +787,12 @@ function Composer({
 		if (!res.ok && res.error.code !== "CHAT_NO_ACTIVE_TURN") setError(res.error.message);
 	};
 
+	// A message starting with `/` offers the agent's commands; a busy chat
+	// queues the command like any message, so it runs after the turn.
+	const slash = useSlashMenu({ text, setText, area, source: { sessionId }, enabled: online && disabledReason === null });
+
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (slash.onKeyDown(e)) return;
 		if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 			e.preventDefault();
 			void send();
@@ -759,10 +800,10 @@ function Composer({
 	};
 
 	return (
-		<div className="shrink-0 border-t border-border px-6 py-3">
+		<div className="shrink-0 px-6 py-3">
 			<div className="mx-auto flex w-full max-w-[720px] flex-col gap-1.5">
 				<div
-					className={cn("flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring", dragging && "ring-2 ring-ring")}
+					className={cn("relative flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring", dragging && "ring-2 ring-ring")}
 					onDragOver={(e) => {
 						if (!acceptsDrop(e)) return;
 						e.preventDefault();
@@ -780,13 +821,18 @@ function Composer({
 						area.current?.focus();
 					}}
 				>
+					{slash.menu}
 					<ComposerImages images={images} disabled={sending} onRemove={(id) => setImages((list) => list.filter((i) => i.id !== id))} />
 					<textarea
 						ref={area}
 						rows={1}
 						value={text}
 						disabled={disabledReason !== null}
-						onChange={(e) => setText(e.target.value)}
+						onChange={(e) => {
+							setText(e.target.value);
+							slash.noteCaret();
+						}}
+						{...slash.textareaProps}
 						onKeyDown={onKeyDown}
 						onPaste={onPaste}
 						aria-label="Message"

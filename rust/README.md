@@ -304,6 +304,25 @@ usage from `usage_update` (migration 6), and answers in the Go shapes:
   `contextWindow`; null until reported). The agent changing mode on its own
   (`current_mode_update`, leaving plan mode) is recorded.
 
+### Slash commands and skills
+
+Agents report the slash commands they accept, skills and custom commands
+included, in ACP `available_commands_update`, and run one when a prompt
+starts with `/name`. The daemon stores each chat's latest list and when it
+was reported (migrations 8 and 9) and serves it in the Go shape,
+`{skills: [{name, displayName, description, inputHint?, source: "agent"}]}`:
+
+- `GET /api/v1/sessions/{id}/conversation/skills`: the chat's list; before
+  its agent has reported one, what the same agent last reported in the
+  chat's project, else in any project.
+- `GET /api/v1/agents/{agent}/skills?projectId=` (for a new chat): the same
+  fallback.
+
+There is no endpoint to run one: the composer offers the list when a
+message starts with `/`, and the text goes to the agent as typed. Claude
+Code's commands that only work in its terminal are left out of the list
+(`orc-claude`).
+
 Go's approval modes map to Claude Code's `default`, `acceptEdits`, `auto`,
 `bypassPermissions` and `plan`; its `dontAsk` has no Go name and is not
 offered. For OpenCode they map to the `orc-*` agents above and its own `plan`
@@ -427,18 +446,47 @@ workspace version in `Cargo.toml` (and its crates in `Cargo.lock`) and
 Releases are GitHub Releases tagged `orc-v<version>`, never `v<version>`, and
 are never marked "Latest", so they stay out of the fork's in-app updater.
 
-To release, bump the version in a PR and merge it:
+Releases are automatic and come from the commit messages, which follow
+[Conventional Commits](https://www.conventionalcommits.org/). On every push to
+main, `.github/workflows/release-please.yml` runs
+[release-please](https://github.com/googleapis/release-please) (configured in
+`release-please-config.json`; the last released version is in
+`.release-please-manifest.json`) over the commits under `rust/` since the last
+release:
+
+- `fix:` (and `perf:`) bumps the patch version: 0.4.1 → 0.4.2.
+- `feat:` bumps the minor version: 0.4.1 → 0.5.0. Before 1.0 a breaking change
+  (`feat!:`, or a `BREAKING CHANGE:` footer) does too.
+- `refactor:`, `docs:`, `test:`, `ci:`, `chore:` and the like release nothing
+  on their own and stay out of the changelog.
+
+When there is something to release, it opens a pull request,
+`chore(rust): release orc <version>`, that bumps the version and adds the
+changes to `CHANGELOG.md`, checks the version files agree, and merges it
+straight away. Label that pull request `autorelease: hold` to keep it open (it
+then collects later changes) and merge it by hand when you want. To pick the
+version, add a `Release-As: 1.0.0` footer to a commit. Do not bump the version
+by hand in a feature PR: release-please would then propose the same version
+again.
 
 ```bash
 node rust/tools/release/version.mjs              # print the version
-node rust/tools/release/version.mjs set 0.2.0    # or 0.2.0-beta.1 for a pre-release
 node rust/tools/release/version.mjs check        # what CI runs
 ```
 
-Once the `Rust port` workflow passes on main, `.github/workflows/rust-release.yml`
-builds the version if `orc-v<version>` does not exist yet and publishes it; a
-push that changes no version releases nothing. It can also be run by hand from
-the Actions tab for any ref whose version has no release.
+Once the `Rust port` workflow passes on the merged version bump,
+`.github/workflows/rust-release.yml` builds the version if `orc-v<version>` does
+not exist yet and publishes it; a push that changes no version releases
+nothing. It can also be run by hand from the Actions tab for any ref whose
+version has no release. The release notes are the version's `CHANGELOG.md`
+section (or GitHub's generated notes when it has none), and the workflow then
+labels the release pull request `autorelease: tagged`, without which
+release-please opens no next one.
+
+All this needs a `RELEASE_PLEASE_TOKEN` secret: a fine-grained token for this
+repository with read and write access to contents and pull requests. GitHub's
+own token may not open pull requests here, and a merge made with it would not
+start the `Rust port` workflow, so no release would follow.
 
 **Windows x64:** an unsigned NSIS installer,
 `orc-<version>-windows-x64-setup.exe` (`desktop/makers/maker-nsis.ts`, a slim

@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus } from "lucide-react";
+import { ChevronRight, CircleStop, Folder, FolderX, LoaderCircle, Plus, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
 import { StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { UpdateControl } from "./UpdateControl";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { openSettings } from "./SettingsDialog";
+import { settingsShortcutLabel } from "../lib/shortcuts";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage } from "../hooks";
+import { sidebarChats } from "../lib/ended-chats";
+import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
 
 export function Sidebar({
 	daemon,
@@ -21,21 +26,27 @@ export function Sidebar({
 	selectedId,
 	activeProjectId,
 	sessions,
+	unseenChats,
 	selectedSessionId,
 	adding,
 	onHome,
 	onSelect,
 	onSelectSession,
 	onAdd,
+	peek,
 }: {
+	/** Set while the sidebar is hidden: it overlays the page and slides in from the edge (see EdgePeek). */
+	peek?: PeekOverlay;
 	daemon: DaemonState;
 	projects: ProjectSummary[];
 	loading: boolean;
 	selectedId: string | null;
 	/** The project of the page on screen (its own page or one of its chats); it opens when it changes. */
 	activeProjectId: string | null;
-	/** Every project's chats, newest first. */
+	/** Every project's chats, newest first. Ended ones are hidden but for the one on screen. */
 	sessions: SessionView[];
+	/** Chats whose turn ended while they were not open (see useUnseenChats). */
+	unseenChats: ReadonlySet<string>;
 	selectedSessionId: string | null;
 	adding: boolean;
 	onHome: () => void;
@@ -56,6 +67,7 @@ export function Sidebar({
 	const [width, setWidth, saveWidth] = useSidebarWidth();
 	/** The chat whose End chat confirmation is open. */
 	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
+
 	useEffect(() => {
 		if (activeProjectId) expand(activeProjectId);
 	}, [activeProjectId, expand]);
@@ -64,12 +76,26 @@ export function Sidebar({
 		for (const s of sessions) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
 		return byProject;
 	}, [sessions]);
+	const shownByProject = useMemo(() => {
+		const shown = new Map<string, SessionView[]>();
+		for (const [id, chats] of sessionsByProject) shown.set(id, sidebarChats(chats, selectedSessionId));
+		return shown;
+	}, [sessionsByProject, selectedSessionId]);
 	return (
-		<aside style={{ width }} className="relative flex max-w-[45%] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
+		<aside
+			ref={peek?.ref}
+			style={{ width }}
+			inert={peek ? !peek.shown : undefined}
+			className={cn(
+				"flex max-w-[45%] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground",
+				peek ? peekOverlayClass("left", peek.shown) : "relative",
+			)}
+		>
 			<SidebarResizeHandle width={width} onResize={(next) => setWidth(next, false)} onResizeEnd={saveWidth} />
 			{/* The toggle leads the row, so it sits where the page header's show button does when the sidebar is hidden. */}
 			<div className="flex h-9 shrink-0 items-center pl-1.5">
-				<SidebarToggle when="open" />
+				{/* While peeking, the button keeps the sidebar open. */}
+				<SidebarToggle when={peek ? "closed" : "open"} />
 				<button
 					type="button"
 					data-sidebar-brand
@@ -96,7 +122,8 @@ export function Sidebar({
 							{projects.map((project) => {
 								const selected = project.id === selectedId;
 								const open = expanded.has(project.id);
-								const chats = sessionsByProject.get(project.id) ?? [];
+								const chats = shownByProject.get(project.id) ?? [];
+								const hasEnded = (sessionsByProject.get(project.id)?.length ?? 0) > chats.length;
 								const Icon = project.folderMissing ? FolderX : Folder;
 								return (
 									<li key={project.id}>
@@ -146,10 +173,11 @@ export function Sidebar({
 										</div>
 										{open ? (
 											chats.length > 0 ? (
-												<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col p-0">
+												<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col gap-[5px] py-1">
 													{chats.map((s) => {
 														const current = s.id === selectedSessionId;
 														const title = sessionTitle(s);
+														const tint = current ? undefined : sessionRowTint(s, unseenChats.has(s.id));
 														return (
 															<ChatContextMenu key={s.id} session={s}>
 																<li className="group/chat relative">
@@ -160,13 +188,15 @@ export function Sidebar({
 																		onClick={() => onSelectSession(project.id, s.id)}
 																		className={cn(
 																			"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
-																			"hover:bg-interactive-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-																			"group-hover/chat:bg-interactive-hover group-hover/chat:text-foreground",
+																			"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
 																			!s.isTerminated && "group-hover/chat:pr-8 group-has-[:focus-visible]/chat:pr-8",
-																			current && "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active",
+																			current
+																				? "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active"
+																				: (tint?.row ?? "hover:bg-interactive-hover group-hover/chat:bg-interactive-hover"),
 																		)}
 																	>
-																		<SessionGlyph session={s} />
+																		{/* On a coloured row the glyph takes the text colour; its own would vanish into the fill. */}
+																		<SessionGlyph session={s}className={tint ? "text-current" : undefined} />
 																		<span className="truncate">{title}</span>
 																	</button>
 																	{!s.isTerminated ? (
@@ -178,7 +208,8 @@ export function Sidebar({
 																				aria-label={`End chat ${title}`}
 																				title="End chat"
 																				onClick={() => setEnding({ id: s.id, title })}
-																				className="hover:text-destructive focus-visible:text-destructive"
+																				// On a coloured row it rests in the row's text colour; muted grey would not read on the fill.
+																				className={tint ? tint.action : "hover:text-destructive focus-visible:text-destructive"}
 																			>
 																				<CircleStop />
 																			</Button>
@@ -190,7 +221,7 @@ export function Sidebar({
 													})}
 												</ul>
 											) : (
-												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">No chats yet</p>
+												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">{hasEnded ? "No open chats" : "No chats yet"}</p>
 											)
 										) : null}
 									</li>
@@ -210,7 +241,18 @@ export function Sidebar({
 				</span>
 				<UpdateControl />
 				<AppearanceMenu />
+				<Button
+					variant="quiet"
+					size="icon-sm"
+					aria-label={`Settings (${settingsShortcutLabel()})`}
+					title={`Settings (${settingsShortcutLabel()})`}
+					onClick={openSettings}
+					className="size-6 shrink-0 rounded-(--radius-control)"
+				>
+					<Settings aria-hidden className="size-3.5" />
+				</Button>
 			</div>
+
 			{ending ? (
 				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
 			) : null}

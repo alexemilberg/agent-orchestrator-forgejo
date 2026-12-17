@@ -11,6 +11,10 @@ export interface OpenTarget {
 	kind: OpenTargetKind;
 	/** The app's own icon as a PNG data URL, when one could be read. */
 	iconDataUrl?: string;
+	/** An editor that runs inside a terminal (Neovim, Vim, Helix). */
+	inTerminal?: boolean;
+	/** A terminal that can run a terminal editor. */
+	runsEditors?: boolean;
 }
 
 export interface OpenTargets {
@@ -18,6 +22,8 @@ export interface OpenTargets {
 	targets: OpenTarget[];
 	/** The app the worktree opened in last; the button's default. */
 	preferredId: string | null;
+	/** The terminal terminal editors open in, when one can. */
+	terminalId: string | null;
 }
 
 export type OpenInResult = { ok: true; target: OpenTarget } | { ok: false; message: string };
@@ -30,6 +36,11 @@ export function validateOpenInRequest(raw: unknown): { ok: true; sessionId: stri
 	if (targetId === undefined) return { ok: true, sessionId };
 	if (typeof targetId !== "string" || !/^[a-z0-9-]{1,64}$/.test(targetId)) return { ok: false, reason: "target id is invalid" };
 	return { ok: true, sessionId, targetId };
+}
+
+/** An app id the renderer may pick in Settings (the default app, the terminal editors' terminal). */
+export function validateTargetId(raw: unknown): string | null {
+	return typeof raw === "string" && /^[a-z0-9-]{1,64}$/.test(raw) ? raw : null;
 }
 
 /** The button's app: the remembered one while it is still installed, else the first editor, else the file manager. */

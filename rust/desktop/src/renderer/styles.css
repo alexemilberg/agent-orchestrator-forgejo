@@ -902,6 +902,29 @@ body {
 	user-select: none;
 }
 
+/* Windows and Linux, title bar not kept open: it sits above the window's top
+   edge and slides down, pushing the page with it, when the pointer reaches
+   that edge (EdgePeek). Hidden, it gives up its drag region so the page
+   header in its place takes clicks. */
+.window-frame[data-titlebar="auto"] .window-frame__header {
+	margin-top: calc(-1 * var(--size-window-titlebar));
+	transition: margin-top var(--duration-panel) var(--ease-out);
+	pointer-events: none;
+	-webkit-app-region: no-drag;
+}
+
+.window-frame[data-titlebar="auto"] .window-frame__header[data-shown] {
+	margin-top: 0;
+	pointer-events: auto;
+	-webkit-app-region: drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.window-frame[data-titlebar="auto"] .window-frame__header {
+		transition: none;
+	}
+}
+
 .window-frame[data-platform="darwin"] .window-frame__header {
 	padding-left: var(--window-traffic-clearance);
 	-webkit-app-region: no-drag;
@@ -1001,6 +1024,23 @@ body {
 	background: var(--color-bg-primary);
 }
 
+/* A page's top bar moves the window too: its background is a drag region,
+   its tabs and controls are not. The page sees no pointer moves over a drag
+   region; EdgePeek asks the window where the pointer is instead. */
+.page-drag {
+	-webkit-app-region: drag;
+}
+
+.page-drag :is(button, a, input, select, textarea, [role="button"], [role="tablist"] > *) {
+	-webkit-app-region: no-drag;
+}
+
+/* A drag region wins over whatever is drawn above it, so while a peeking
+   sidebar, a dialog or a menu may cover the bar, the bar gives it up. */
+:root:has(.peek-shown, [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]:not(:has([role="tooltip"]))) .page-drag {
+	-webkit-app-region: no-drag;
+}
+
 .window-frame__resize {
 	position: absolute;
 	z-index: 30;
@@ -1030,4 +1070,40 @@ body {
 :root[data-theme-transition] *::before,
 :root[data-theme-transition] *::after {
 	transition: none !important;
+}
+
+/* ── Settings rows and cards (copied from frontend/src/renderer/styles.css) ──
+   One card per settings section: no outline, the raised surface one step off
+   the page groups it, and hairline dividers separate the items. Rows fit
+   their content (10px vertical padding), the control vertically centred. */
+/* Direction, alignment and gap are left to the row's own classes, so it can
+   stack in a narrow dialog. */
+@utility settings-row-bar {
+	display: flex;
+	justify-content: space-between;
+	padding-block: var(--space-2_5);
+	padding-inline: var(--settings-row-inset);
+}
+
+.settings-dialog-body {
+	--settings-row-inset: var(--space-4);
+}
+
+.settings-grouped-rows {
+	overflow: hidden;
+	border-radius: var(--radius-md);
+	background-color: var(--color-bg-secondary);
+	padding-block: var(--space-1);
+}
+
+.settings-grouped-rows > * + * {
+	border-top: 1px solid var(--color-border);
+}
+
+html[data-new-desktop-ui] .settings-grouped-rows {
+	border-radius: var(--radius-control);
+}
+
+html[data-new-desktop-ui]:not([data-theme="light"]) .settings-grouped-rows > * + * {
+	border-top-color: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getBridge } from "./bridge";
 import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
+import { useUnseenChats } from "./lib/unseen-chats";
 import { ChatPage } from "./components/ChatPage";
 import { HomePage } from "./components/HomePage";
 import { Page, type Notice } from "./components/PageLayout";
@@ -9,6 +10,7 @@ import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
 import { SidebarProvider, useSidebarState } from "./components/SidebarToggle";
 import { WindowFrame } from "./components/WindowFrame";
+import { useEdgePeek } from "./components/EdgePeek";
 import { LoaderCircle } from "lucide-react";
 
 /**
@@ -24,6 +26,7 @@ type View =
 export function App() {
 	const daemon = useDaemonState();
 	const sidebar = useSidebarState();
+	const peek = useEdgePeek("left", !sidebar.open);
 	const { projects, loading, version, refresh } = useProjects(daemon);
 	const [view, setView] = useState<View>({ kind: "home" });
 	const [adding, setAdding] = useState(false);
@@ -33,6 +36,8 @@ export function App() {
 	const project = projectId ? projects.find((p) => p.id === projectId) : undefined;
 	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemon);
 	const allSessions = useAllSessions(daemon);
+	// Here, not in the sidebar: a hidden sidebar unmounts, and chats still finish meanwhile.
+	const unseenChats = useUnseenChats(allSessions, view.kind === "session" ? view.id : null);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
 	// Leave a page once a list loaded after it opened no longer has its project
@@ -122,15 +127,18 @@ export function App() {
 	return (
 		<SidebarProvider value={sidebar}>
 			<WindowFrame>
-				<div className="flex h-full min-h-0">
-					{sidebar.open ? (
+				<div ref={peek.anchorRef} className="relative flex h-full min-h-0">
+					{/* Hidden, the sidebar mounts once it first peeks from the left edge, then slides out and back. */}
+					{sidebar.open || peek.mounted ? (
 						<Sidebar
+							peek={sidebar.open ? undefined : { shown: peek.shown, ref: peek.panelRef }}
 							daemon={daemon}
 							projects={projects}
 							loading={loading}
 							selectedId={view.kind === "project" ? (project?.id ?? null) : null}
 							activeProjectId={project?.id ?? null}
 							sessions={allSessions}
+							unseenChats={unseenChats}
 							selectedSessionId={view.kind === "session" ? view.id : null}
 							adding={adding}
 							onHome={() => go(() => setView({ kind: "home" }))}

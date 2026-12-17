@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { panelShortcut, shortcutLabel } from "./shortcuts";
+import { isSettingsShortcut, panelShortcut, settingsShortcutLabel, shortcutLabel } from "./shortcuts";
 
 const key = (over: Partial<Parameters<typeof panelShortcut>[0]>) => ({
 	key: "b",
@@ -38,5 +38,18 @@ describe("shortcutLabel", () => {
 		expect(shortcutLabel("details", false)).toBe("Ctrl+Shift+B");
 		expect(shortcutLabel("sidebar", true)).toBe("⌘B");
 		expect(shortcutLabel("details", true)).toBe("⇧⌘B");
+	});
+});
+
+describe("settings shortcut", () => {
+	const comma = (over: Partial<KeyboardEvent>) => ({ key: ",", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, isComposing: false, ...over });
+	it("opens on Ctrl+, off macOS and Cmd+, on it", () => {
+		expect(isSettingsShortcut(comma({ ctrlKey: true }), false)).toBe(true);
+		expect(isSettingsShortcut(comma({ metaKey: true }), false)).toBe(false);
+		expect(isSettingsShortcut(comma({ metaKey: true }), true)).toBe(true);
+		expect(isSettingsShortcut(comma({ ctrlKey: true, shiftKey: true }), false)).toBe(false);
+		expect(isSettingsShortcut(comma({ key: "." , ctrlKey: true }), false)).toBe(false);
+		expect(settingsShortcutLabel(true)).toBe("⌘,");
+		expect(settingsShortcutLabel(false)).toBe("Ctrl+,");
 	});
 });
