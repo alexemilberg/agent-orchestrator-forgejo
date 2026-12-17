@@ -708,6 +708,23 @@ async fn session(d: &Daemon, sid: &str) -> Value {
     body["session"].clone()
 }
 
+/// An ended chat, once the daemon has dealt with its worktree, which it does
+/// after answering (10 s at most).
+async fn retired(d: &Daemon, sid: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let s = session(d, sid).await;
+        if s["workspace"]["state"] != "ready" {
+            return s;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the worktree of {sid}: {s:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 /// Polls the conversation until `done` holds (10 s at most).
 async fn wait_for(d: &Daemon, sid: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1443,9 +1460,9 @@ async fn a_chat_works_on_its_own_branch() {
         .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
         .await;
     assert_eq!(status, StatusCode::OK);
+    let ended = retired(&d, &sid).await;
     assert!(wt.join("draft.txt").is_file(), "the draft survives");
     assert!(branch_exists(&dir, &branch));
-    let ended = session(&d, &sid).await;
     assert_eq!(ended["workspace"]["state"], "kept");
     assert_eq!(ended["workspace"]["note"], "uncommitted changes");
 
@@ -1466,6 +1483,7 @@ async fn a_chat_works_on_its_own_branch() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
+    retired(&d, &committed).await;
     assert!(!committed_wt.exists(), "a clean worktree is removed");
     assert!(
         branch_exists(&dir, &committed_branch),
@@ -1494,9 +1512,9 @@ async fn a_chat_works_on_its_own_branch() {
         .json(reqwest::Method::DELETE, format!("/sessions/{clean}"), None)
         .await;
     assert_eq!(status, StatusCode::OK);
+    let ended = retired(&d, &clean).await;
     assert!(!clean_wt.exists());
     assert!(!branch_exists(&dir, &clean_branch));
-    let ended = session(&d, &clean).await;
     assert_eq!(ended["workspace"]["state"], "removed");
     assert!(ended["workspace"].get("note").is_none(), "{ended}");
     assert_eq!(

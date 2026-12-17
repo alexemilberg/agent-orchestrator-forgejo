@@ -28,6 +28,9 @@ pub const BRANCH_PREFIX: &str = "orchestrator";
 
 /// Local git work (checking out a large repository can take a while).
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Deleting a worktree, build output and all, in the background. Many
+/// gigabytes of small files can take minutes on Windows.
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Asking the remote for its default and fetching it.
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -207,13 +210,25 @@ impl Worktrees {
 
         if path.exists()
             && let Err(err) =
-                git::run(repo, &args([&"worktree", &"remove", &path]), LOCAL_TIMEOUT).await
+                git::run(repo, &args([&"worktree", &"remove", &path]), REMOVE_TIMEOUT).await
         {
             let status = git::run(path, &["status", "--porcelain"], LOCAL_TIMEOUT).await;
-            return match status {
-                Ok(changes) if !changes.is_empty() => Ok(Removal::KeptDirty),
-                _ => Err(format!("Could not remove the worktree: {err}")),
-            };
+            match status {
+                Ok(changes) if !changes.is_empty() => return Ok(Removal::KeptDirty),
+                // Clean, yet refused: git never removes a worktree with an
+                // initialised submodule without --force. Status counts a
+                // submodule's own changes, so nothing uncommitted is lost.
+                Ok(_) => {
+                    git::run(
+                        repo,
+                        &args([&"worktree", &"remove", &"--force", &path]),
+                        REMOVE_TIMEOUT,
+                    )
+                    .await
+                    .map_err(|e| format!("Could not remove the worktree: {e}"))?;
+                }
+                Err(_) => return Err(format!("Could not remove the worktree: {err}")),
+            }
         }
         let _ = git::run(repo, &["worktree", "prune"], LOCAL_TIMEOUT).await;
         if path.exists() {
@@ -530,6 +545,61 @@ mod tests {
         assert_eq!(removal, Removal::KeptDirty);
         assert!(w.path.join("draft.txt").is_file());
         assert!(branch_exists(&repo, &w.branch).await);
+    }
+
+    /// A project with a submodule, and a worktree with it initialised.
+    async fn worktree_with_submodule() -> (tempfile::TempDir, PathBuf, Worktrees, Worktree) {
+        let (tmp, repo, wt) = setup();
+        let lib = super::tests::repo(tmp.path(), "lib");
+        let file = ["-c", "protocol.file.allow=always"];
+        git(
+            &repo,
+            &[
+                file[0],
+                file[1],
+                "submodule",
+                "add",
+                "-q",
+                lib.to_str().unwrap(),
+                "lib",
+            ],
+        );
+        git(&repo, &["commit", "-q", "-m", "lib"]);
+        let w = wt.create(&repo, "app", "app-1").await.unwrap();
+        git(
+            &w.path,
+            &[file[0], file[1], "submodule", "update", "-q", "--init"],
+        );
+        assert!(w.path.join("lib").join("README.md").is_file());
+        (tmp, repo, wt, w)
+    }
+
+    #[tokio::test]
+    async fn a_clean_worktree_with_a_submodule_is_removed() {
+        let (_tmp, repo, wt, w) = worktree_with_submodule().await;
+        let removal = wt
+            .remove(&repo, &w.path, &w.branch, &w.base_sha)
+            .await
+            .unwrap();
+        assert_eq!(
+            removal,
+            Removal::Removed {
+                branch_deleted: true
+            }
+        );
+        assert!(!w.path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_submodule_with_uncommitted_changes_keeps_the_worktree() {
+        let (_tmp, repo, wt, w) = worktree_with_submodule().await;
+        std::fs::write(w.path.join("lib").join("README.md"), "edited").unwrap();
+        let removal = wt
+            .remove(&repo, &w.path, &w.branch, &w.base_sha)
+            .await
+            .unwrap();
+        assert_eq!(removal, Removal::KeptDirty);
+        assert!(w.path.join("lib").join("README.md").is_file());
     }
 
     #[tokio::test]

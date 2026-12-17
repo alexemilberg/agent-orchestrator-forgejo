@@ -379,7 +379,11 @@ reports `workspace.kind` `project`.
 Sending a message after the worktree folder was deleted checks the branch out
 again. Ending a chat removes the worktree and stores the result on
 `workspace`: `state` `removed`, or `kept` with note `uncommitted changes` when
-modified or untracked files were left. The branch is deleted only when it
+modified or untracked files were left (a submodule's own changes count too).
+The removal runs after `DELETE` has answered, since build output can take
+minutes to delete; `workspace.state` stays `ready` until it is done, and a
+`session_updated` event follows. An ended chat still `ready` at start-up (the
+daemon stopped mid-removal, or it failed) is tried again. The branch is deleted only when it
 still points at `diffBaseSha`; commits on it stay, and the note is then "The
 branch was kept". The slim app shows the branch beside the chat title, and
 after a chat ends it says whether the worktree was removed or kept, with an

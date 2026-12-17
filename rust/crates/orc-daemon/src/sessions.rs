@@ -173,6 +173,21 @@ impl Sessions {
                 "marked chats from before the restart as exited"
             );
         }
+        // An ended chat whose worktree is still in place: the daemon stopped
+        // before removing it, or the removal failed. Try again.
+        let leftovers = self
+            .store
+            .read(|c| sessions::list(c, None))
+            .await?
+            .into_iter()
+            .filter(|s| {
+                s.is_terminated
+                    && s.workspace_kind == workspace::KIND_WORKTREE
+                    && s.workspace_state == workspace::READY
+            });
+        for session in leftovers {
+            self.retire_worktree_later(session);
+        }
         Ok(())
     }
 
@@ -460,13 +475,15 @@ impl Sessions {
     }
 
     /// Ends a chat: stops its agent, cancels what is open, marks it terminated.
+    /// Answers once the chat is ended; its worktree is removed afterwards
+    /// (see [`Self::retire_worktree_later`]).
     pub async fn terminate(&self, id: &str) -> Result<(), ApiError> {
         let session = self.load(id).await?;
         if let Some(sender) = self.sender(id) {
             let (reply, done) = oneshot::channel();
             if sender.send(Command::Terminate { reply }).is_ok() {
                 let _ = done.await;
-                self.retire_worktree(&session).await;
+                self.retire_worktree_later(session);
                 return Ok(());
             }
         }
@@ -489,7 +506,7 @@ impl Sessions {
                 .await
                 .map_err(internal)?;
         }
-        self.retire_worktree(&session).await;
+        self.retire_worktree_later(session);
         Ok(())
     }
 
@@ -934,6 +951,16 @@ impl Sessions {
 
     /// Removes the chat's worktree once its agent has stopped. A worktree with
     /// uncommitted changes is kept, and so is a branch that has commits.
+    /// Removes an ended chat's worktree in the background. A worktree full of
+    /// build output can take a long while to delete, and nothing waits on it:
+    /// the session event that records the outcome updates the views.
+    fn retire_worktree_later(&self, session: SessionRecord) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move { me.retire_worktree(&session).await });
+    }
+
     async fn retire_worktree(&self, session: &SessionRecord) {
         let path = PathBuf::from(&session.workspace_path);
         if !self.worktrees.manages(&path) {
