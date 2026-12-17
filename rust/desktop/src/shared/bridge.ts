@@ -95,7 +95,7 @@ export interface SessionView {
 	displayName: string;
 	mode: string;
 	harness: string;
-	/** `working`, `needs_input`, `idle`, `exited` or `terminated`. */
+	/** `working`, `needs_input`, `done`, `idle`, `exited` or `terminated`. */
 	status: string;
 	displayStatus: string;
 	activity: { state: string; lastActivityAt: string };
@@ -105,6 +105,8 @@ export interface SessionView {
 	lastTurnError?: string;
 	/** Set while the agent is stopped but the conversation can be resumed (after a restart). */
 	hibernatedAt?: string;
+	/** Rust-only. Set while the user has marked the chat done; a message reopens it. */
+	doneAt?: string;
 	/** `orchestrator/<session id>`, once the worktree's branch exists. */
 	branch?: string;
 	workspacePath?: string;

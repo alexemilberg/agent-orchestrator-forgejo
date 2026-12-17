@@ -136,6 +136,10 @@ pub fn build(
             get(sessions::get_handler).delete(sessions::delete_handler),
         )
         .route(
+            "/sessions/{id}/done",
+            post(sessions::mark_done_handler).delete(sessions::reopen_handler),
+        )
+        .route(
             "/sessions/{id}/conversation",
             get(sessions::conversation_handler),
         )

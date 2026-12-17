@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "../lib/api";
+import { chatClosed } from "../lib/closed-chats";
 
 /**
  * Asks before ending a chat, then ends it. The daemon's session event
@@ -16,7 +17,10 @@ export function EndChatDialog({ sessionId, title, open, onOpenChange }: { sessio
 		setError(null);
 		const res = await api.endSession(sessionId);
 		setEnding(false);
-		if (res.ok) onOpenChange(false);
+		if (res.ok) {
+			onOpenChange(false);
+			chatClosed(sessionId);
+		}
 		else setError(res.error.message);
 	};
 

@@ -55,6 +55,8 @@ export const api = {
 		call<ConversationSkillsResponse>("GET", `/api/v1/agents/${encodeURIComponent(agent)}/skills?projectId=${encodeURIComponent(projectId)}`),
 	getSessionSkills: (id: string) => call<ConversationSkillsResponse>("GET", `${sessionPath(id)}/conversation/skills`),
 	setSessionSettings: (id: string, settings: TurnSettings) => call<TurnSettings>("PATCH", `${sessionPath(id)}/conversation/settings`, settings),
+	/** Marks the chat done (`true`) or reopens it. */
+	setDone: (id: string, done: boolean) => call<{ session: SessionView }>(done ? "POST" : "DELETE", `${sessionPath(id)}/done`),
 	endSession: (id: string) => call<{ ok: boolean; sessionId: string }>("DELETE", sessionPath(id)),
 	getConversation: (id: string) => call<ConversationSnapshot>("GET", `${sessionPath(id)}/conversation`),
 	/** One file's edits; `turnId` limits them to that turn. */

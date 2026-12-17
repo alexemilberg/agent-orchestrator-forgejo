@@ -55,6 +55,9 @@ pub struct SessionRecord {
     /// Set while the chat's agent is stopped but the conversation can be
     /// resumed (after a daemon restart).
     pub hibernated_at: Option<DateTime<Utc>>,
+    /// Set while the user has marked the chat done. Sending it a message
+    /// clears it again.
+    pub done_at: Option<DateTime<Utc>>,
     /// The model the chat runs with, as the agent names it (`opus`, ...);
     /// empty for the agent's default. Chosen by the user, or what the agent
     /// last reported.
@@ -84,6 +87,9 @@ pub struct SessionPatch {
     pub last_turn_error: Option<String>,
     /// `Some(true)` marks the chat hibernated now, `Some(false)` clears it.
     pub hibernated: Option<bool>,
+    /// `Some(true)` marks the chat done (an earlier mark keeps its time),
+    /// `Some(false)` reopens it.
+    pub done: Option<bool>,
     pub workspace_path: Option<String>,
     pub branch: Option<String>,
     pub base_ref: Option<String>,
@@ -200,6 +206,7 @@ pub fn update(
              config_options      = COALESCE(?19, config_options),
              context_used        = COALESCE(?20, context_used),
              context_window      = COALESCE(?21, context_window),
+             done_at             = CASE WHEN ?22 IS NULL THEN done_at WHEN ?22 THEN COALESCE(done_at, ?8) ELSE NULL END,
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -225,6 +232,7 @@ pub fn update(
             patch.config_options,
             patch.context_used,
             patch.context_window,
+            patch.done,
         ],
     )
     .context("update session")?;
@@ -359,6 +367,11 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         last_activity_at: parse_time(&row.get::<_, String>("last_activity_at")?)?,
         hibernated_at: row
             .get::<_, Option<String>>("hibernated_at")?
+            .as_deref()
+            .map(parse_time)
+            .transpose()?,
+        done_at: row
+            .get::<_, Option<String>>("done_at")?
             .as_deref()
             .map(parse_time)
             .transpose()?,

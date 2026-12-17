@@ -1,11 +1,11 @@
-import { LoaderCircle } from "lucide-react";
+import { Check, LoaderCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SessionView } from "../../shared/bridge";
 
 /**
  * One fixed status slot (DESIGN.md, status glyph rules): a blue spinner
  * while working, an amber question mark while it waits on the user, a muted
- * dot when idle, a hollow ring once it has stopped. Shape and color both
+ * dot when idle, a muted check once marked done, a hollow ring once it has stopped. Shape and color both
  * carry the meaning; the label is for assistive technology and tooltips.
  */
 export function SessionGlyph({ session, className }: { session: Pick<SessionView, "status" | "displayStatus">; className?: string }) {
@@ -26,6 +26,9 @@ export function SessionGlyph({ session, className }: { session: Pick<SessionView
 					?
 				</span>
 			);
+		case "done":
+			// Muted like idle (DESIGN.md: muted for complete), told apart by its shape.
+			return <Check role="img" aria-label={label} size={12} strokeWidth={2.5} className={cn("shrink-0 text-passive", className)} />;
 		case "exited":
 		case "terminated":
 			// Drawn in currentColor, so a `text-*` class recolours the dots as it does the other glyphs.

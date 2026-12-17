@@ -41,7 +41,7 @@ type Emit = (type: string, projectId: string, sessionId: string) => void;
 const now = () => new Date().toISOString();
 
 function view(id: string, projectId: string, displayName: string, status = "idle"): SessionView {
-	const labels: Record<string, string> = { idle: "Idle", working: "Working", needs_input: "Needs input", terminated: "Terminated" };
+	const labels: Record<string, string> = { idle: "Idle", working: "Working", needs_input: "Needs input", done: "Done", terminated: "Terminated" };
 	return {
 		id,
 		projectId,
@@ -150,7 +150,7 @@ export function createPreviewChats(emit: Emit) {
 
 	const touch = (chat: Chat, status?: string) => {
 		if (status) Object.assign(chat.view, view(chat.view.id, chat.view.projectId, chat.view.displayName, status), { createdAt: chat.view.createdAt });
-		chat.conv.controller = chat.view.isTerminated ? "stopped" : chat.view.status === "idle" ? "ready" : "busy";
+		chat.conv.controller = chat.view.isTerminated ? "stopped" : chat.view.status === "idle" || chat.view.status === "done" ? "ready" : "busy";
 		emit("session_updated", chat.view.projectId, chat.view.id);
 	};
 
@@ -228,6 +228,16 @@ export function createPreviewChats(emit: Emit) {
 					note: "uncommitted changes",
 				};
 				return ok(200, { ok: true, sessionId: chat.view.id });
+			}
+			if (parts.length === 3 && parts[2] === "done") {
+				if (req.method === "POST" && chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
+				const done = req.method === "POST";
+				if (done !== Boolean(chat.view.doneAt)) {
+					const busy = chat.view.status === "working" || chat.view.status === "needs_input";
+					touch(chat, busy ? chat.view.status : done ? "done" : "idle");
+					if (done) chat.view.doneAt = now();
+				}
+				return ok(200, { session: chat.view });
 			}
 			if (parts[2] !== "conversation") return notFound();
 			if (parts.length === 3) return ok(200, structuredClone(chat.conv));
