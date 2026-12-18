@@ -18,13 +18,19 @@ import { preferredTarget, type OpenTarget } from "../../shared/open-in";
 import { getBridge } from "../bridge";
 import { openInGroups, worktreeUnavailable } from "../lib/open-in";
 import { chooseOpenInTerminal, getOpenTargets, loadOpenTargets, setOpenTargets, useOpenTargets } from "../lib/open-targets";
+import { useIsRemote } from "../hooks";
 
 /**
  * Opens the chat's worktree in an installed editor, the file manager or a
  * terminal: the app's logo opens it in the one used last, the chevron lists
  * them all. Sits at the right of the chat's tab bar.
  */
-export function OpenInButton({ session, onError }: { session: SessionView; onError: (message: string | null) => void }) {
+export function OpenInButton(props: { session: SessionView; onError: (message: string | null) => void }) {
+	// With a server, the worktree is on its disk, not this computer's.
+	return useIsRemote() ? null : <LocalOpenInButton {...props} />;
+}
+
+function LocalOpenInButton({ session, onError }: { session: SessionView; onError: (message: string | null) => void }) {
 	const state = useOpenTargets();
 	const [opening, setOpening] = useState(false);
 	const main = preferredTarget(state);

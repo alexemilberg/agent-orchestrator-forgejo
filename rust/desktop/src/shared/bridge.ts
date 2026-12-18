@@ -9,10 +9,86 @@ import type { WindowTheme } from "./window-theme";
 // requests would carry an Origin, which the daemon refuses. It asks the main
 // process through `window.orc`, and the main process calls the daemon.
 
+/** Set while the app uses a daemon on another machine instead of its own. */
+export interface RemoteServer {
+	/** `http(s)://host:port[/prefix]`. */
+	url: string;
+}
+
 export type DaemonState =
-	| { phase: "starting" }
-	| { phase: "ready"; pid: number; port: number; version: string; home: string }
-	| { phase: "failed"; message: string; detail?: string };
+	| { phase: "starting"; remote?: RemoteServer }
+	| {
+			phase: "ready";
+			pid: number;
+			port: number;
+			version: string;
+			home: string;
+			/** Where it is reached: `127.0.0.1:port`, or the server's `host:port`. */
+			address: string;
+			remote?: RemoteServer;
+			/** The server runs another major or minor version than this app. */
+			versionMismatch?: { app: string; daemon: string };
+	  }
+	| {
+			phase: "failed";
+			message: string;
+			detail?: string;
+			remote?: RemoteServer;
+			/** Remote only: the server is not answering (retried by itself), or refused the token. */
+			reason?: "unreachable" | "unauthorized";
+	  };
+
+/** Which daemon the app uses, as Settings shows it. The token is never sent to the renderer. */
+export interface ConnectionView {
+	mode: "local" | "remote";
+	/** The saved server, also while using the local daemon. */
+	server?: { url: string; hasToken: boolean };
+	/** `ORC_REMOTE_URL` chose the server; Settings cannot change it. */
+	fromEnv: boolean;
+}
+
+/** What Settings asks for: this computer's daemon, or a server (`token` omitted keeps the saved one). */
+export type ConnectionChoice = { mode: "local" } | { mode: "remote"; url: string; token?: string };
+
+export type ConnectionResult = { ok: true; version?: string } | { ok: false; message: string; detail?: string };
+
+/** A clone to prepare (`CloneProjectInput`). Without `destinationParent` it goes to the daemon's `<ORC_HOME>/repos`. */
+export interface CloneInput {
+	remoteUrl: string;
+	destinationParent?: string;
+	name?: string;
+}
+
+/** `CloneProgress`: the git step a clone is on. */
+export interface CloneProgress {
+	phase: string;
+	attempt: number;
+	percent?: number | null;
+}
+
+/** `ClonePreparationResult`: a checkout waiting to be registered with its `preparationId`. */
+export interface ClonePreparation {
+	path: string;
+	remoteUrl: string;
+	preparationId: string;
+}
+
+/** One frame of a clone's stream (`ClonePrepareStreamEvent`). */
+export type CloneEvent = { progress: CloneProgress } | { result: ClonePreparation } | { error: ApiErrorBody };
+
+/** `FSEntry` / `ListDirsResponse` from `GET /api/v1/fs/dirs`. */
+export interface FsEntry {
+	name: string;
+	path: string;
+	gitRepo: boolean;
+}
+
+export interface DirListing {
+	path: string;
+	parent: string;
+	entries: FsEntry[];
+	truncated?: boolean;
+}
 
 /**
  * The app updater (src/main/updater.ts). `current` is the running version.
@@ -349,9 +425,19 @@ export interface OrcBridge {
 	/** Returns an unsubscribe function. */
 	onDaemonState(listener: (state: DaemonState) => void): () => void;
 	restartDaemon(): Promise<void>;
+	/** Which daemon the app uses (Settings → Server). */
+	getConnection(): Promise<ConnectionView>;
+	/** Switches to this computer's daemon or a server; a server is used only once it answers with the token. */
+	setConnection(choice: ConnectionChoice): Promise<ConnectionResult>;
 	request<T = unknown>(req: DaemonRequest): Promise<DaemonResponse<T>>;
 	/** Live changes from the daemon. Returns an unsubscribe function. */
 	onDaemonEvent(listener: (event: ChangeEvent) => void): () => void;
+	/** Starts preparing a clone on the daemon; its frames arrive through `onCloneEvent` with the returned id. */
+	startClone(input: CloneInput): Promise<string>;
+	/** Cancels a running clone: the daemon ends git and removes its staging folder. */
+	cancelClone(cloneId: string): Promise<void>;
+	/** Each frame of every clone this window started. Returns an unsubscribe function. */
+	onCloneEvent(listener: (cloneId: string, event: CloneEvent) => void): () => void;
 	/** The native folder picker; `null` when cancelled. */
 	pickFolder(): Promise<string | null>;
 	/** Opens a folder in the system file manager. */
@@ -399,9 +485,14 @@ export const IPC = {
 	getState: "orc:daemon:get-state",
 	stateChanged: "orc:daemon:state-changed",
 	restart: "orc:daemon:restart",
+	connectionGet: "orc:connection:get",
+	connectionSet: "orc:connection:set",
 	request: "orc:daemon:request",
 	event: "orc:daemon:event",
 	pickFolder: "orc:dialog:pick-folder",
+	cloneStart: "orc:clone:start",
+	cloneCancel: "orc:clone:cancel",
+	cloneEvent: "orc:clone:event",
 	openPath: "orc:shell:open-path",
 	copyText: "orc:clipboard:write-text",
 	openTargets: "orc:open-in:targets",

@@ -70,11 +70,18 @@ are listed in this file.
 | `GET /healthz`, `GET /readyz` | none | `{status, service, pid, version}`, as the Go probes |
 | `GET /api/v1/daemon` | token | Rust-only: version, pid, start time, home and data folders |
 | `GET /api/v1/projects` | token | `{projects: ProjectSummary[]}`, active projects ordered by id |
-| `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`) → 201 `{project}` |
+| `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`, `clonePreparationId`) → 201 `{project}` |
+| `POST /api/v1/projects/clone` | token | `CloneProjectInput` (`remoteUrl`, `destinationParent`, `name`, `projectId`) → 201 `{project}`: clones on the daemon's machine, then registers. See [Cloning a project](#cloning-a-project) |
+| `POST /api/v1/projects/clone/check` | token | `CloneProjectInput` → `{remoteUrl, path, exists, canUseExisting}`, without touching the network |
+| `POST /api/v1/projects/clone/prepare` | token | `CloneProjectInput` → `{path, remoteUrl, preparationId}`: clones without registering |
+| `POST /api/v1/projects/clone/prepare/stream` | token | The same as SSE: `data: {"progress": {phase, attempt, percent}}` frames, then one `{"result": …}` or `{"error": …}` |
+| `POST /api/v1/projects/clone/cleanup` | token | `{path, preparationId, keepCheckout}` → 204: removes an unregistered prepared clone, or keeps it and drops orc's claim |
+| `GET /api/v1/fs/dirs[?path=]` | token | `{path, parent, entries: [{name, path, gitRepo}], truncated}`: the subfolders of a folder on the daemon's machine (home by default), without dotted names, at most 500 |
 | `GET /api/v1/projects/{id}` | token | `{status: "ok", project}` |
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
 | `GET /api/v1/agents/accounts[?refresh=true]` | token | `AgentAccountsResponse` with one account, `device-claude`: Claude Code's plan and usage limits. See [Usage limits](#usage-limits) |
-| `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
+| `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
+| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
@@ -84,7 +91,6 @@ are listed in this file.
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
-|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -99,7 +105,37 @@ HEAD names one) are worked out when read. Error codes match too:
 `PATH_ALREADY_REGISTERED` and `ID_ALREADY_REGISTERED` (with
 `details.existingProjectId` and `suggestedProjectId`), `PROJECT_NOT_FOUND`,
 `INVALID_JSON`. Not supported yet, answered with `NOT_SUPPORTED`: workspace
-projects (`asWorkspace`), clone preparation and per-project `config`.
+projects (`asWorkspace`) and per-project `config`.
+
+### Cloning a project
+
+A daemon on another machine gets its projects by cloning, as the Go daemon
+does (`service/project/clone.go`), with its routes, shapes and error codes:
+
+- The clone goes to `<destinationParent>/<repository name>`. Unlike the Go
+  daemon, `destinationParent` may be left out: the clone then goes to
+  `<ORC_HOME>/repos`. A filesystem root, the home folder, its Desktop,
+  Documents and Downloads, and the rest of `ORC_HOME` are refused
+  (`PROJECT_SETUP_PATH_UNSAFE`); an existing destination is a 409
+  (`CLONE_DESTINATION_EXISTS`).
+- URLs may be HTTPS, SSH (`ssh://` or `user@host:path`), `git://` or
+  `file://`. A URL carrying credentials (an HTTPS user or token, any
+  password, a query) is refused (`GIT_URL_CONTAINS_CREDENTIALS`): private
+  repositories use the daemon machine's own Git credentials, an SSH key or a
+  credential helper. Git never prompts (`GIT_TERMINAL_PROMPT=0`).
+- git clones into a hidden `.orc-clone-<id>` folder beside the destination,
+  renamed into place only when it succeeds. A network failure is retried
+  twice (`retrying` progress, then `GIT_CLONE_NETWORK_FAILED`, 503); others
+  are `GIT_CLONE_FAILED`. git's own output is never returned, since it can
+  contain a URL with secrets.
+- The clone belongs to its request: when the client disconnects, git's whole
+  process tree is ended and the staging folder removed.
+- A prepared clone carries `.git/.orc-clone-prepared` with its
+  `preparationId`. Only that id registers it (`POST /projects` with
+  `clonePreparationId`; otherwise 409 `CLONE_PREPARATION_MISMATCH`) or
+  cleans it up; registering removes the marker. `POST /projects/clone`
+  does both steps and removes the checkout if registering fails, or if the
+  repository has no commits (`CLONE_EMPTY_REPOSITORY`).
 
 The change stream uses the Go wire format and event envelope (`seq`,
 `projectId`, `sessionId`, `type`, `payload`, `createdAt`). The Go daemon has no
@@ -413,6 +449,46 @@ cargo test --workspace
 ./target/debug/orcd status           # exit 0 running, 3 not running
 ```
 
+### On a server
+
+`orcd` can run on another machine (a home server, say) and be reached over
+the network. It speaks plain HTTP, so listening anywhere but loopback takes
+an explicit opt-in; on an untrusted network put a VPN or a TLS reverse proxy
+in front of it.
+
+```bash
+orcd token create laptop             # prints a device token, once; one per computer
+ORC_LISTEN=0.0.0.0:3301 ORC_ALLOW_INSECURE_HTTP=1 orcd serve
+orcd token list                      # name, created, last used (never the token)
+orcd token revoke laptop             # its next request is refused
+```
+
+Each computer sends its own device token as `Authorization: Bearer <token>`.
+`orcd token` opens the database directly, so it works whether the daemon is
+running or not, and a new or revoked token takes effect on the next request
+(an event stream already open keeps running until it reconnects).
+
+**Connecting the desktop app.** Settings → Server → Run chats on: A server,
+then the address (`http://192.168.1.50:3301`, or `https://…` behind a
+reverse proxy) and this computer's device token. The app switches only once
+the server answers with the token, and then stops its own daemon (and its
+chats); "This computer" switches back. While connected:
+
+- The token stays in the main process, as the local daemon's does; it is
+  saved in `connection.json` under the app's profile, encrypted with the OS
+  keychain (Electron `safeStorage`), or owner-only where none is available.
+- `/healthz` is polled every 10 seconds. A server that stops answering shows
+  as "Server not reachable" and the app reconnects by itself; a refused token
+  says so and waits for a new one. A server on another minor version than
+  the app gets a warning on the home page.
+- "Open in" and "Open folder" are hidden: those folders are on the server.
+- Add project offers Clone a repository (on the server, with git's progress
+  and Cancel) and Open a folder, which browses the server's folders
+  (`GET /api/v1/fs/dirs`) instead of this computer's.
+
+`ORC_REMOTE_URL` (with `ORC_REMOTE_TOKEN`) picks a server for one run
+without touching the saved choice.
+
 The desktop app starts its own daemon from `rust/target/debug` (or
 `target/release`) on a free port:
 
@@ -558,12 +634,12 @@ starts.
 
 | Path | Contents |
 | --- | --- |
-| `~/.orc/running.json` | `{pid, port, startedAt, version, token}`; owner-only on Unix |
+| `~/.orc/running.json` | `{pid, port, host, startedAt, version, token}`; owner-only on Unix |
 | `~/.orc/orc.lock` | Single-instance lock, held by the OS while the daemon runs |
 | `~/.orc/data/orc.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `orcd` is refused, not downgraded |
 | `~/.orc/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
 | `~/.orc/logs/daemon.log` | Daemon stderr, when started by the desktop app |
-| `~/.orc/electron/` | The packaged desktop app's Electron profile |
+| `~/.orc/electron/` | The packaged desktop app's Electron profile, with `connection.json`: this computer's daemon or a server, and the server's token (encrypted) |
 | `~/.orc/updater/` | The packaged app's updater: downloaded updates and its `app-update.yml` |
 | `~/.orc/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
 
@@ -571,8 +647,11 @@ starts.
 | --- | --- | --- |
 | `ORC_HOME` | `~/.orc` (desktop dev: `~/.orc/dev`) | Moves all daemon state; must be absolute |
 | `ORC_PORT` | `3301` | `orcd serve` port; `0` picks a free one |
+| `ORC_LISTEN` | `127.0.0.1` | `orcd serve` address: an IP (`0.0.0.0`, `::`, `192.168.1.50`) or IP and port (`0.0.0.0:3301`, whose port wins over `ORC_PORT`) |
+| `ORC_ALLOW_INSECURE_HTTP` | unset | Set to `1` to let `orcd serve` listen on a non-loopback address over plain HTTP; refused without it |
 | `ORC_TOKEN` | random per start | Bearer token for `serve`, at least 32 characters; read from the environment so it never appears on a command line |
 | `ORC_BIN` | cargo build output | Desktop app: the `orcd` binary to run |
+| `ORC_REMOTE_URL`, `ORC_REMOTE_TOKEN` | unset | Desktop app: use the `orcd` at this address with this device token for this run, instead of the saved choice |
 | `ORC_DEV_ELECTRON_DIR` | `~/.orc/dev/electron` | Desktop app, development only: the Electron profile |
 | `ORC_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
 | `ORC_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |
@@ -585,9 +664,16 @@ starts.
 
 ## Security model
 
-- The daemon binds `127.0.0.1` only.
-- Every `/api/v1` request needs `Authorization: Bearer <token>`, compared in
-  constant time; that includes unknown routes, so route names do not leak.
+- The daemon binds `127.0.0.1` unless `ORC_LISTEN` says otherwise, and any
+  non-loopback address also needs `ORC_ALLOW_INSECURE_HTTP=1`: the daemon
+  speaks plain HTTP, so whoever exposes it says so explicitly.
+- Every `/api/v1` request needs `Authorization: Bearer <token>`; that
+  includes unknown routes, so route names do not leak. The token is either
+  the daemon's own (minted per start, compared in constant time, kept only in
+  the run file) or a device token from `orcd token create`: `orc_` and 256
+  random bits, of which only a SHA-256 is stored, looked up by that hash.
+  Anyone holding a valid token can have agents run commands on the daemon's
+  machine; revoke a lost computer's token with `orcd token revoke`.
 - A request with an `Origin` header is refused (403), token or not: browser
   pages cannot reach the API (no CSRF, no DNS rebinding).
 - The renderer has no token and never calls the daemon. It asks the main

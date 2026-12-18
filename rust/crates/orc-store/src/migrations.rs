@@ -185,6 +185,17 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN done_at TEXT;
     "#,
+    // 13: per-device API tokens for a daemon other computers reach. Only a
+    // SHA-256 of each token is kept; the token itself is shown once.
+    r#"
+    CREATE TABLE device_tokens (
+        id            TEXT PRIMARY KEY,
+        name          TEXT NOT NULL UNIQUE,
+        token_hash    TEXT NOT NULL UNIQUE,
+        created_at    TEXT NOT NULL,
+        last_used_at  TEXT
+    );
+    "#,
 ];
 
 /// The schema version this build writes.

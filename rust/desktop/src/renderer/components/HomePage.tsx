@@ -27,7 +27,7 @@ export function HomePage({
 			{firstRun ? (
 				<section className="flex flex-col items-start gap-3">
 					<h1 className="m-0 text-heading-sm font-semibold">Add your first project</h1>
-					<p className="m-0 text-body text-muted-foreground">Choose a folder with a Git repository that has at least one commit.</p>
+					<p className="m-0 text-body text-muted-foreground">Clone a repository, or choose a folder with a Git repository that has at least one commit.</p>
 					<Button onClick={onAdd} disabled={adding}>
 						<Plus />
 						{adding ? "Adding…" : "Add project"}

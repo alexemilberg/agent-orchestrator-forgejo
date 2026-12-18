@@ -345,3 +345,11 @@ export function useConversation(sessionId: string, daemon: DaemonState): { conve
 
 	return { conversation, error, refresh };
 }
+
+/**
+ * Whether the app uses a daemon on another machine. Folders it names are on
+ * the server, so "Open in" and "Open folder" are hidden then.
+ */
+export function useIsRemote(): boolean {
+	return useDaemonState().remote !== undefined;
+}

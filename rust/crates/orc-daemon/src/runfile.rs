@@ -7,6 +7,7 @@
 //! directory and is written owner-only on Unix.
 
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -18,9 +19,27 @@ use serde::{Deserialize, Serialize};
 pub struct RunInfo {
     pub pid: u32,
     pub port: u16,
+    /// The address the daemon bound. Missing (a run file from before it could
+    /// bind anything else) means 127.0.0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<IpAddr>,
     pub started_at: DateTime<Utc>,
     pub version: String,
     pub token: String,
+}
+
+impl RunInfo {
+    /// Where a client on this computer reaches the daemon: its bound address,
+    /// or loopback when it bound every address.
+    pub fn local_addr(&self) -> SocketAddr {
+        let host = match self.host {
+            None => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Some(IpAddr::V4(ip)) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Some(IpAddr::V6(ip)) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            Some(ip) => ip,
+        };
+        SocketAddr::new(host, self.port)
+    }
 }
 
 /// Writes the run file atomically: a temp file in the same directory, then a
@@ -102,6 +121,7 @@ mod tests {
         RunInfo {
             pid,
             port: 4242,
+            host: None,
             started_at: DateTime::parse_from_rfc3339("2026-12-05T10:00:00Z")
                 .unwrap()
                 .with_timezone(&Utc),
@@ -124,6 +144,28 @@ mod tests {
         for key in ["pid", "port", "startedAt", "version", "token"] {
             assert!(json.get(key).is_some(), "missing {key} in {json}");
         }
+    }
+
+    #[test]
+    fn local_addr_follows_the_bound_host() {
+        let mut info = sample(7);
+        assert_eq!(info.local_addr().to_string(), "127.0.0.1:4242");
+        info.host = Some("0.0.0.0".parse().unwrap());
+        assert_eq!(info.local_addr().to_string(), "127.0.0.1:4242");
+        info.host = Some("::".parse().unwrap());
+        assert_eq!(info.local_addr().to_string(), "[::1]:4242");
+        info.host = Some("192.168.1.50".parse().unwrap());
+        assert_eq!(info.local_addr().to_string(), "192.168.1.50:4242");
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["host"], "192.168.1.50");
+    }
+
+    #[test]
+    fn a_run_file_without_host_reads_as_loopback() {
+        let raw = r#"{"pid":1,"port":3301,"startedAt":"2026-12-05T10:00:00Z","version":"0.1.0","token":"t"}"#;
+        let info: RunInfo = serde_json::from_str(raw).unwrap();
+        assert_eq!(info.host, None);
+        assert_eq!(info.local_addr().to_string(), "127.0.0.1:3301");
     }
 
     #[test]

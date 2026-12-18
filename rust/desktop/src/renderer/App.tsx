@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { getBridge } from "./bridge";
 import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
@@ -8,6 +7,7 @@ import { ChatPage } from "./components/ChatPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
 import { NewChatHost } from "./components/NewChatDialog";
+import { AddProjectDialog, type RegisterProject } from "./components/AddProjectDialog";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
@@ -33,6 +33,7 @@ export function App() {
 	const { projects, loading, version, refresh } = useProjects(daemon);
 	const [view, setView] = useState<View>({ kind: "home" });
 	const [adding, setAdding] = useState(false);
+	const [addOpen, setAddOpen] = useState(false);
 	const [notice, setNotice] = useState<Notice | null>(null);
 
 	const projectId = view.kind === "project" ? view.id : view.kind === "session" ? view.projectId : null;
@@ -70,26 +71,30 @@ export function App() {
 		next();
 	};
 
-	const addProject = async () => {
-		const path = await getBridge().pickFolder();
-		if (!path) return;
+	const addProject = () => {
+		setNotice(null);
+		setAddOpen(true);
+	};
+
+	/** Registers a folder (picked, browsed or just cloned) and opens its project. */
+	const registerProject: RegisterProject = async (path, extra) => {
 		setAdding(true);
 		setNotice(null);
-		const res = await api.addProject(path);
+		const res = await api.addProject(path, extra);
 		setAdding(false);
 		if (res.ok) {
 			await refresh();
 			openProject(res.data.project.id);
-			return;
+			return { ok: true };
 		}
 		const existing = res.error.details?.existingProjectId;
 		if (res.error.code === "PATH_ALREADY_REGISTERED" && typeof existing === "string") {
 			openProject(existing);
 			setNotice({ tone: "info", message: "This folder is already a project." });
-			return;
+			return { ok: true };
 		}
 		const { message, fix } = describeError(res.error);
-		setNotice({ tone: "error", message, fix, subject: path });
+		return { ok: false, message: fix ? `${message} ${fix}` : message };
 	};
 
 	let page;
@@ -168,6 +173,13 @@ export function App() {
 					onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
 					onOpenProject={(id) => go(() => openProject(id))}
 					onAddProject={() => void addProject()}
+				/>
+				<AddProjectDialog
+					open={addOpen}
+					onOpenChange={setAddOpen}
+					remote={daemon.remote !== undefined}
+					daemonHome={daemon.phase === "ready" ? daemon.home : null}
+					register={registerProject}
 				/>
 				<NewChatHost
 					projects={projects}

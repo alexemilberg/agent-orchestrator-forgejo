@@ -12,6 +12,7 @@ import { ChangeCounts, StatusMark } from "./ChangeMarks";
 import { FilePath } from "./FilePath";
 import { ShowAllFiles } from "./TurnFiles";
 import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
+import { useIsRemote } from "../hooks";
 
 /** Changed files the rail lists before "Show all"; the rest open in place. */
 export const RAIL_FILES_SHOWN = 5;
@@ -324,6 +325,11 @@ function FeedRow({ event, onJump }: { event: FeedEvent; onJump: (activityId: str
 }
 
 function OpenFolder({ folder }: { folder: string }) {
+	// With a server, the folder is on its disk, not this computer's.
+	return useIsRemote() ? null : <LocalOpenFolder folder={folder} />;
+}
+
+function LocalOpenFolder({ folder }: { folder: string }) {
 	const [error, setError] = useState<string | null>(null);
 	const open = async () => {
 		setError(null);

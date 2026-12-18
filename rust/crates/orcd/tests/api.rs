@@ -50,6 +50,7 @@ impl Daemon {
                     port: 0,
                     token: Some(TOKEN.into()),
                     agents,
+                    ..ServeOptions::default()
                 },
                 move |info| {
                     let _ = ready_tx.send(info.port);
@@ -2958,5 +2959,526 @@ async fn the_native_driver_offers_settings_titles_and_plan_mode() {
             .any(|p| p.to_string().contains("Writing the tests")),
         "{plans:?}"
     );
+    d.stop().await;
+}
+
+fn orcd_cli(home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+        .args(args)
+        .env("ORC_HOME", home)
+        .env_remove("ORC_TOKEN")
+        .env_remove("ORC_LISTEN")
+        .env_remove("ORC_ALLOW_INSECURE_HTTP")
+        .output()
+        .expect("orcd runs")
+}
+
+/// `orcd token` makes, lists and revokes device tokens, before and while a
+/// daemon runs, and the daemon accepts exactly the live ones.
+#[tokio::test]
+async fn device_tokens_from_the_cli() {
+    use tokio::io::AsyncBufReadExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("orcd");
+
+    // Made before the daemon has ever run: the command creates the database.
+    let created = orcd_cli(&home, &["token", "create", "laptop"]);
+    assert!(created.status.success(), "{created:?}");
+    let created_stderr = String::from_utf8_lossy(&created.stderr).to_string();
+    let laptop = String::from_utf8(created.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(laptop.starts_with("orc_"), "{laptop}");
+    assert!(
+        created_stderr.contains("not shown again"),
+        "{created_stderr}"
+    );
+    let taken = orcd_cli(&home, &["token", "create", "laptop"]);
+    assert!(!taken.status.success());
+
+    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--port",
+            "1",
+            "--exit-on-stdin-close",
+        ])
+        .env("ORC_HOME", &home)
+        .env("ORC_TOKEN", TOKEN)
+        .env_remove("ORC_LISTEN")
+        .env_remove("ORC_ALLOW_INSECURE_HTTP")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("orcd starts");
+    let mut stdout = tokio::io::BufReader::new(daemon.stdout.take().unwrap()).lines();
+    let ready: Value =
+        serde_json::from_str(&stdout.next_line().await.unwrap().expect("ready line")).unwrap();
+    assert_eq!(ready["host"], "127.0.0.1");
+    assert_ne!(ready["port"], 1, "the port in --listen wins over --port");
+    let base = format!("http://127.0.0.1:{}/api/v1", ready["port"]);
+    let client = reqwest::Client::new();
+    let status_with = |token: String| {
+        let req = client.get(format!("{base}/daemon")).bearer_auth(token);
+        async move { req.send().await.unwrap().status() }
+    };
+
+    assert_eq!(status_with(laptop.clone()).await, StatusCode::OK);
+    assert_eq!(status_with(TOKEN.to_string()).await, StatusCode::OK);
+    assert_eq!(
+        status_with(format!("{laptop}0")).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Made while the daemon runs: accepted at once.
+    let desktop = orcd_cli(&home, &["token", "create", "desktop"]);
+    assert!(desktop.status.success(), "{desktop:?}");
+    let desktop = String::from_utf8(desktop.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(status_with(desktop.clone()).await, StatusCode::OK);
+
+    let listed = orcd_cli(&home, &["token", "list"]);
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let laptop_row = listed
+        .lines()
+        .find(|l| l.starts_with("laptop"))
+        .unwrap_or_else(|| panic!("no laptop row in {listed}"));
+    assert!(
+        !laptop_row.ends_with("never"),
+        "its use is recorded: {listed}"
+    );
+    assert!(
+        !listed.contains("orc_"),
+        "list never shows a token: {listed}"
+    );
+
+    let revoked = orcd_cli(&home, &["token", "revoke", "laptop"]);
+    assert!(revoked.status.success(), "{revoked:?}");
+    assert_eq!(status_with(laptop).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status_with(desktop).await, StatusCode::OK);
+    let again = orcd_cli(&home, &["token", "revoke", "laptop"]);
+    assert!(!again.status.success());
+
+    drop(daemon.stdin.take()); // --exit-on-stdin-close: a clean stop
+    let _ = tokio::time::timeout(Duration::from_secs(10), daemon.wait()).await;
+}
+
+/// Listening where other computers can reach the daemon is refused without
+/// the explicit opt-in, before anything binds or touches the home.
+#[test]
+fn listening_beyond_loopback_needs_the_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("orcd");
+    let refused = orcd_cli(&home, &["serve", "--listen", "0.0.0.0:0"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("ORC_ALLOW_INSECURE_HTTP"), "{stderr}");
+    assert!(!home.exists(), "nothing was created");
+
+    let bad = orcd_cli(&home, &["serve", "--listen", "not-an-ip"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("not an IP address"));
+}
+
+/// `ORC_ALLOW_INSECURE_HTTP` takes the usual spellings (`1`, `true`, `yes`),
+/// as the Docker image sets it. A TEST-NET address gets past the opt-in and
+/// then fails to bind, so nothing listens.
+#[test]
+fn the_insecure_http_opt_in_reads_from_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let serve = |value: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+            .args(["serve", "--listen", "192.0.2.1:0"])
+            .env("ORC_HOME", dir.path().join("orcd"))
+            .env_remove("ORC_TOKEN")
+            .env_remove("ORC_LISTEN")
+            .env("ORC_ALLOW_INSECURE_HTTP", value)
+            .output()
+            .expect("orcd runs");
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for yes in ["1", "true", "yes", "on"] {
+        let stderr = serve(yes);
+        assert!(stderr.contains("bind 192.0.2.1:0"), "{yes}: {stderr}");
+    }
+    for no in ["0", "false", "no", "off"] {
+        let stderr = serve(no);
+        assert!(stderr.contains("refusing to listen"), "{no}: {stderr}");
+    }
+}
+
+/// A `file://` URL for a local repository, which git clones without a network.
+fn file_url(path: &Path) -> String {
+    let path = p(path).replace('\\', "/");
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
+}
+
+/// A repository with one committed file, to clone.
+fn upstream(parent: &Path, name: &str) -> PathBuf {
+    let dir = repo(parent, name, true);
+    std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+    git(&dir, &["add", "README.md"]);
+    git(&dir, &["commit", "-q", "-m", "init"]);
+    dir
+}
+
+#[tokio::test]
+async fn clone_registers_a_project_from_a_url() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let source = upstream(work.path(), "tool");
+    let parent = work.path().join("clones");
+    let url = file_url(&source);
+
+    let (status, check) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone/check",
+            Some(json!({ "remoteUrl": url, "destinationParent": p(&parent) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{check}");
+    assert_eq!(check["path"], p(&parent.join("tool")));
+    assert_eq!(check["exists"], false);
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone",
+            Some(json!({ "remoteUrl": url, "destinationParent": p(&parent), "name": "The Tool" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let checkout = parent.join("tool");
+    assert_eq!(body["project"]["id"], "tool");
+    assert_eq!(body["project"]["name"], "The Tool");
+    assert_eq!(body["project"]["path"], p(&checkout));
+    assert_eq!(body["project"]["repo"], url);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("README.md"))
+            .unwrap()
+            .trim(),
+        "hello"
+    );
+    assert!(
+        !checkout.join(".git").join(".orc-clone-prepared").exists(),
+        "a registered clone keeps no marker"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&parent)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        leftovers,
+        vec!["tool".to_string()],
+        "no staging folder left"
+    );
+
+    // The destination now exists: check says so (and offers reuse), clone refuses.
+    let (_, check) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone/check",
+            Some(json!({ "remoteUrl": url, "destinationParent": p(&parent) })),
+        )
+        .await;
+    assert_eq!(check["exists"], true);
+    assert_eq!(check["canUseExisting"], true);
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone",
+            Some(json!({ "remoteUrl": url, "destinationParent": p(&parent) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "CLONE_DESTINATION_EXISTS");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn clone_defaults_to_the_homes_repos_folder() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let source = upstream(work.path(), "site");
+    let (_, info) = d.json(reqwest::Method::GET, "/daemon", None).await;
+    let home = PathBuf::from(info["home"].as_str().unwrap());
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone",
+            Some(json!({ "remoteUrl": file_url(&source) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["project"]["path"], p(&home.join("repos").join("site")));
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn clone_failures_leave_nothing_behind() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let parent = work.path().join("clones");
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone",
+            Some(json!({
+                "remoteUrl": file_url(&work.path().join("missing")),
+                "destinationParent": p(&parent),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "GIT_CLONE_FAILED");
+    let left = std::fs::read_dir(&parent).map(|r| r.count()).unwrap_or(0);
+    assert_eq!(left, 0, "no staging folder left");
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone",
+            Some(json!({ "remoteUrl": "https://me:secret@forgejo.example/me/app.git" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "GIT_URL_CONTAINS_CREDENTIALS");
+
+    // An empty repository clones but cannot be a project; its checkout goes.
+    let empty = repo(work.path(), "empty", true);
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone",
+            Some(json!({ "remoteUrl": file_url(&empty), "destinationParent": p(&parent) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "CLONE_EMPTY_REPOSITORY");
+    assert!(!parent.join("empty").exists());
+    d.stop().await;
+}
+
+/// The two-step flow: a streamed preparation, then registering it (only with
+/// its own id), or cleaning it up.
+#[tokio::test]
+async fn prepared_clones_stream_then_register_or_clean_up() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let source = upstream(work.path(), "api");
+    let parent = work.path().join("clones");
+
+    let text = d
+        .req(reqwest::Method::POST, "/projects/clone/prepare/stream")
+        .json(&json!({ "remoteUrl": file_url(&source), "destinationParent": p(&parent) }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let frames: Vec<Value> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .map(|d| serde_json::from_str(d).unwrap())
+        .collect();
+    let last = frames
+        .last()
+        .unwrap_or_else(|| panic!("no frames in {text:?}"));
+    for progress in &frames[..frames.len() - 1] {
+        assert!(progress["progress"]["phase"].is_string(), "{progress}");
+        assert_eq!(progress["progress"]["attempt"], 1);
+    }
+    let result = &last["result"];
+    let checkout = parent.join("api");
+    assert_eq!(result["path"], p(&checkout), "{last}");
+    let preparation_id = result["preparationId"].as_str().unwrap().to_string();
+    assert_eq!(preparation_id.len(), 64);
+
+    let (status, body) = d
+        .add(json!({ "path": p(&checkout), "clonePreparationId": "ab".repeat(32) }))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "CLONE_PREPARATION_MISMATCH");
+    let (status, body) = d
+        .add(json!({ "path": p(&checkout), "clonePreparationId": preparation_id }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // Registered: cleanup leaves it alone.
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone/cleanup",
+            Some(json!({ "path": p(&checkout), "preparationId": preparation_id })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(checkout.join("README.md").exists());
+
+    // A second preparation, abandoned: cleanup removes it.
+    let other = upstream(work.path(), "web");
+    let (status, prepared) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone/prepare",
+            Some(json!({ "remoteUrl": file_url(&other), "destinationParent": p(&parent) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{prepared}");
+    let web = parent.join("web");
+    assert!(web.join("README.md").exists());
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone/cleanup",
+            Some(json!({ "path": p(&web), "preparationId": "cd".repeat(32) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(web.exists());
+    let (status, _) = d
+        .json(
+            reqwest::Method::POST,
+            "/projects/clone/cleanup",
+            Some(json!({ "path": p(&web), "preparationId": prepared["preparationId"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!web.exists());
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn fs_dirs_lists_the_daemons_folders() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    upstream(work.path(), "repo-a");
+    std::fs::create_dir(work.path().join("plain")).unwrap();
+    std::fs::create_dir(work.path().join(".secret")).unwrap();
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/fs/dirs?path={}", urlencode(&p(work.path()))),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries: Vec<(String, bool)> = body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["name"].as_str().unwrap().to_string(),
+                e["gitRepo"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        vec![("plain".to_string(), false), ("repo-a".to_string(), true)]
+    );
+
+    let (status, body) = d
+        .json(reqwest::Method::GET, "/fs/dirs?path=relative", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "FS_PATH_NOT_ABSOLUTE");
+    d.stop().await;
+}
+
+fn urlencode(raw: &str) -> String {
+    raw.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// A client that goes away mid-clone cancels it: git is ended and its
+/// staging folder removed.
+#[tokio::test]
+async fn a_dropped_clone_request_cancels_the_clone() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let parent = work.path().join("clones");
+
+    // An HTTP "server" that accepts and never answers: git waits on it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let held = tokio::spawn(async move {
+        let mut conns = Vec::new();
+        while let Ok((conn, _)) = listener.accept().await {
+            conns.push(conn);
+        }
+    });
+
+    let staging = || -> Vec<String> {
+        std::fs::read_dir(&parent)
+            .map(|r| {
+                r.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let response = d
+        .req(reqwest::Method::POST, "/projects/clone/prepare/stream")
+        .json(&json!({
+            "remoteUrl": format!("http://127.0.0.1:{port}/me/slow.git"),
+            "destinationParent": p(&parent),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !staging().iter().any(|n| n.starts_with(".orc-clone-")) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "git never started: {:?}",
+            staging()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Still running: git waits on the silent server, not failing by itself.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        staging().iter().any(|n| n.starts_with(".orc-clone-")),
+        "the clone ended before it was cancelled"
+    );
+
+    drop(response);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !staging().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the staging folder outlived the request: {:?}",
+            staging()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    held.abort();
     d.stop().await;
 }
