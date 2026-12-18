@@ -161,6 +161,9 @@ function previewBridge(): OrcBridge {
 			for (const [key, value] of Object.entries(chatWindowQuery(target))) query.set(key, value);
 			return window.open(`${window.location.pathname}?${query}`, "_blank") !== null;
 		},
+		// Browser tabs cannot see each other, so the preview has no chat windows to report.
+		getChatWindows: async () => [],
+		onChatWindows: () => () => {},
 		request: async <T,>(req: DaemonRequest): Promise<DaemonResponse<T>> => {
 			await new Promise((r) => setTimeout(r, 120));
 			const chat = chats.handle(req);

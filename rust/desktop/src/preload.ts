@@ -44,6 +44,14 @@ const bridge: OrcBridge = {
 	setWindowBounds: (bounds: WindowBounds) => ipcRenderer.invoke(IPC.windowSetBounds, bounds) as Promise<boolean>,
 	getCursorPoint: () => ipcRenderer.invoke(IPC.windowCursorPoint) as Promise<CursorPoint | null>,
 	openChatWindow: (target: ChatWindowTarget) => ipcRenderer.invoke(IPC.windowOpenChat, target) as Promise<boolean>,
+	getChatWindows: () => ipcRenderer.invoke(IPC.windowGetChatWindows) as Promise<string[]>,
+	onChatWindows: (listener) => {
+		const handler = (_event: IpcRendererEvent, sessionIds: string[]) => listener(sessionIds);
+		ipcRenderer.on(IPC.windowChatWindows, handler);
+		return () => {
+			ipcRenderer.removeListener(IPC.windowChatWindows, handler);
+		};
+	},
 	getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState) as Promise<UpdateState>,
 	onUpdateState: (listener) => {
 		const handler = (_event: IpcRendererEvent, state: UpdateState) => listener(state);

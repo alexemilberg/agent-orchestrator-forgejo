@@ -379,6 +379,16 @@ ipcMain.handle(IPC.windowOpenChat, (event, raw: unknown) => {
 	return true;
 });
 
+ipcMain.handle(IPC.windowGetChatWindows, (event) => {
+	senderWindow(event);
+	return [...chatWindows.keys()];
+});
+
+/** Tells every window which chats have windows of their own, so the sidebar counts them as on screen. */
+function publishChatWindows(): void {
+	broadcast(IPC.windowChatWindows, [...chatWindows.keys()]);
+}
+
 function devServerUrl(): string | undefined {
 	return typeof MAIN_WINDOW_VITE_DEV_SERVER_URL !== "undefined" && MAIN_WINDOW_VITE_DEV_SERVER_URL
 		? MAIN_WINDOW_VITE_DEV_SERVER_URL
@@ -490,8 +500,11 @@ function openChatWindow(target: ChatWindowTarget, from: BrowserWindow): void {
 	const area = screen.getDisplayMatching(from.getBounds()).workArea;
 	const win = createAppWindow({ bounds: chatWindowBounds(area), query: chatWindowQuery(target) });
 	chatWindows.set(target.sessionId, win);
+	publishChatWindows();
 	win.on("closed", () => {
-		if (chatWindows.get(target.sessionId) === win) chatWindows.delete(target.sessionId);
+		if (chatWindows.get(target.sessionId) !== win) return;
+		chatWindows.delete(target.sessionId);
+		publishChatWindows();
 	});
 }
 
