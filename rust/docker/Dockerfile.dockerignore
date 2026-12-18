@@ -1,0 +1,6 @@
+# The build needs only the Cargo workspace.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+crates/**/target/

@@ -1,0 +1,33 @@
+# orcd on a server. Upgrade by changing the version tag, then:
+#   docker compose pull && docker compose up -d
+# Pin an exact version: a database written by a newer orcd is refused, so an
+# accidental upgrade cannot be undone by going back to the older image.
+
+services:
+  orc:
+    image: ghcr.io/alexemilberg/orc:0.17.0
+    container_name: orc
+    restart: unless-stopped
+    ports:
+      # Plain HTTP: publish on a trusted network only (or the server's LAN
+      # address, e.g. "192.168.1.50:3301:3301"), or put a TLS reverse proxy
+      # or a VPN in front.
+      - "3301:3301"
+    volumes:
+      # Database, worktrees, logs and cloned projects (/data/repos).
+      - orc-data:/data
+      # Claude Code's login and settings: `docker exec -it orc claude`, once.
+      - claude:/home/orc/.claude
+      # An SSH key and known_hosts for cloning and pushing private
+      # repositories; files must be readable by uid 1000 (see README).
+      - ./ssh:/home/orc/.ssh:ro
+    environment:
+      # Who agents' commits are by.
+      GIT_AUTHOR_NAME: "orc"
+      GIT_AUTHOR_EMAIL: "orc@example.invalid"
+      GIT_COMMITTER_NAME: "orc"
+      GIT_COMMITTER_EMAIL: "orc@example.invalid"
+
+volumes:
+  orc-data:
+  claude:

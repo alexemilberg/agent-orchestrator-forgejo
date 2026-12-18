@@ -418,7 +418,9 @@ cargo test --workspace
 `orcd` can run on another machine (a home server, say) and be reached over
 the network. It speaks plain HTTP, so listening anywhere but loopback takes
 an explicit opt-in; on an untrusted network put a VPN or a TLS reverse proxy
-in front of it.
+in front of it. The easiest way is the Docker image,
+`ghcr.io/alexemilberg/orc:<version>`, published with every release: see
+[docker/README.md](docker/README.md).
 
 ```bash
 orcd token create laptop             # prints a device token, once; one per computer

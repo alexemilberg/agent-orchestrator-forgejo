@@ -97,3 +97,27 @@ jobs:
 
       - name: Build renderer
         run: npm run build:renderer
+
+  # The server image (rust/docker): builds it for amd64 and checks it starts
+  # healthy, serves a device token and refuses a request without one.
+  # rust-release.yml publishes it for amd64 and arm64.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: rust
+          file: rust/docker/Dockerfile
+          load: true
+          tags: orc:ci
+          cache-from: type=gha,scope=orc-image
+          cache-to: type=gha,mode=max,scope=orc-image
+
+      - name: Smoke test
+        run: bash rust/docker/smoke-test.sh orc:ci
