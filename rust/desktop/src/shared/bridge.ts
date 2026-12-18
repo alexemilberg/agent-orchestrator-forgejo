@@ -380,6 +380,10 @@ export interface OrcBridge {
 	getCursorPoint(): Promise<CursorPoint | null>;
 	/** Opens a chat in a window of its own, or brings its window forward. False when refused. */
 	openChatWindow(target: ChatWindowTarget): Promise<boolean>;
+	/** The ids of the chats open in windows of their own. */
+	getChatWindows(): Promise<string[]>;
+	/** Called with the new ids whenever a chat window opens or closes. Returns an unsubscribe function. */
+	onChatWindows(listener: (sessionIds: string[]) => void): () => void;
 	getUpdateState(): Promise<UpdateState>;
 	/** Returns an unsubscribe function. */
 	onUpdateState(listener: (state: UpdateState) => void): () => void;
@@ -411,6 +415,8 @@ export const IPC = {
 	windowSetBounds: "orc:window:set-bounds",
 	windowCursorPoint: "orc:window:cursor-point",
 	windowOpenChat: "orc:window:open-chat",
+	windowGetChatWindows: "orc:window:get-chat-windows",
+	windowChatWindows: "orc:window:chat-windows",
 	updateGetState: "orc:update:get-state",
 	updateState: "orc:update:state",
 	updateCheck: "orc:update:check",
