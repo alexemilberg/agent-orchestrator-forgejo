@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import type { TurnSettings } from "../../shared/bridge";
 import { useModels } from "../hooks";
 import { api } from "../lib/api";
@@ -19,9 +20,12 @@ export function NewChatComposer({
 	catalogKey,
 	initialPrompt = "",
 	autoFocus = false,
+	variant = "card",
 	onStarting,
 	onStarted,
 }: {
+	/** `card` on a page; `command` inside the Cmd+K surface (the new-chat dialog). */
+	variant?: "card" | "command";
 	projectId: string;
 	disabled?: boolean;
 	catalogKey: string;
@@ -75,48 +79,71 @@ export function NewChatComposer({
 		}
 	};
 
+	const textarea = (className: string, rows: number) => (
+		<textarea
+			ref={area}
+			rows={rows}
+			value={prompt}
+			disabled={disabled}
+			onChange={(e) => {
+				setPrompt(e.target.value);
+				slash.noteCaret();
+			}}
+			{...slash.textareaProps}
+			onKeyDown={(e) => {
+				if (slash.onKeyDown(e)) return;
+				if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+					e.preventDefault();
+					void start();
+				}
+			}}
+			aria-label="First message"
+			placeholder={disabled ? "The project's folder is missing." : `What should ${agentName} do in this project?`}
+			className={cn("resize-none bg-transparent outline-none disabled:cursor-not-allowed", className)}
+		/>
+	);
+
+	const controls = (
+		<>
+			<AgentModelPicker harness={harness} onHarnessChange={changeHarness} catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+			<div className="flex shrink-0 items-center gap-1">
+				<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+				<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
+					{starting ? "Starting…" : "Start chat"}
+				</Button>
+			</div>
+		</>
+	);
+
+	if (variant === "command") {
+		// Inside the Cmd+K surface: no card of its own, the surface's padding and type, and its footer of key hints.
+		return (
+			<>
+				<div className="relative">
+					{slash.menu}
+					{textarea("block w-full px-(--size-command-pad-x) pt-3 pb-2 text-(length:--font-size-command-input) text-(--color-text-command-item) placeholder:text-(--color-text-command-placeholder)", 3)}
+				</div>
+				<div className="flex h-10 items-center justify-between gap-2 px-(--size-command-item-inset)">{controls}</div>
+				{error ? (
+					<p role="alert" className="m-0 px-(--size-command-pad-x) pb-2 text-label text-destructive">
+						{error}
+					</p>
+				) : null}
+				<div className="flex items-center gap-3 border-t border-border px-(--size-command-pad-x) py-1.5 text-caption text-(--color-text-command-muted)">
+					<span className="flex-1">Enter to start · Shift+Enter for a new line · Esc to close</span>
+					<span>Each chat works on its own branch</span>
+				</div>
+			</>
+		);
+	}
+
 	return (
 		<>
 			<div className="relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
 				{slash.menu}
-				<textarea
-					ref={area}
-					rows={2}
-					value={prompt}
-					disabled={disabled}
-					onChange={(e) => {
-						setPrompt(e.target.value);
-						slash.noteCaret();
-					}}
-					{...slash.textareaProps}
-					onKeyDown={(e) => {
-						if (slash.onKeyDown(e)) return;
-						if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-							e.preventDefault();
-							void start();
-						}
-					}}
-					aria-label="First message"
-					placeholder={disabled ? "The project's folder is missing." : `What should ${agentName} do in this project?`}
-					className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
-				/>
-				<div className="flex h-7 items-center justify-between gap-2">
-					<AgentModelPicker
-						harness={harness}
-						onHarnessChange={changeHarness}
-						catalog={catalog}
-						settings={settings}
-						onChange={changeSettings}
-						disabled={disabled || starting}
-					/>
-					<div className="flex shrink-0 items-center gap-1">
-						<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
-						<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting} />
-						<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
-							{starting ? "Starting…" : "Start chat"}
-						</Button>
-					</div>
-				</div>
+				{textarea("px-1.5 py-1 text-body text-foreground placeholder:text-passive", 2)}
+				<div className="flex h-7 items-center justify-between gap-2">{controls}</div>
 				<span className="pl-1.5 text-caption text-passive">Each chat works on its own branch</span>
 			</div>
 			{error ? (

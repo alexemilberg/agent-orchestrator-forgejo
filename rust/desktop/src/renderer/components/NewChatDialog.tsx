@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ChevronLeft, Folder } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 import type { ProjectSummary } from "../../shared/bridge";
 import { anotherDialogOpen } from "../lib/dialogs";
 import { matchScore, pickerOrder } from "../lib/palette";
@@ -99,11 +100,12 @@ export function NewChatHost({
 				<DialogContent
 					key="write"
 					showCloseButton={false}
-					// Opened by keyboard many times a day: no animation (DESIGN.md).
-					className="top-(--size-command-palette-top) max-w-xl translate-y-0 gap-3 p-3 data-[state=open]:animate-none data-[state=closed]:animate-none"
+					// The same surface as the project list and Cmd+K. Not clipped, so the slash menu can hang below.
+					className={cn(COMMAND_SURFACE, "overflow-visible")}
 					onOpenAutoFocus={(e) => e.preventDefault()}
 				>
-					<div className="flex items-center gap-1">
+					{/* Where the search field sits in the list: the step's title, with the way back to the list. */}
+					<div className="flex h-12 items-center gap-2.5 border-b border-border px-(--size-command-pad-x)">
 						{order.length > 1 ? (
 							<button
 								type="button"
@@ -115,12 +117,16 @@ export function NewChatHost({
 									setQuery("");
 									setProjectId(null);
 								}}
-								className="flex size-6 items-center justify-center rounded-(--radius-control) text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+								className="-ml-1 flex size-6 shrink-0 items-center justify-center rounded-(--radius-command-item) text-(--color-text-command-muted) outline-none hover:bg-(--color-bg-command-item-active) hover:text-(--color-text-command-item) focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
 							>
 								<ChevronLeft aria-hidden size={16} />
 							</button>
-						) : null}
-						<DialogTitle className="text-subtitle">New chat in {project.name}</DialogTitle>
+						) : (
+							<Folder aria-hidden size={16} className="shrink-0 text-(--color-text-command-muted)" />
+						)}
+						<DialogTitle className="min-w-0 truncate text-(length:--font-size-command-input) font-normal text-(--color-text-command-item)">
+							New chat in <span className="font-medium">{project.name}</span>
+						</DialogTitle>
 					</div>
 					<DialogDescription className="sr-only">Write the first message of the chat, and pick its agent and settings.</DialogDescription>
 					<NewChatComposer
@@ -128,6 +134,7 @@ export function NewChatHost({
 						projectId={project.id}
 						catalogKey={String(req.seq)}
 						autoFocus
+						variant="command"
 						onStarting={setStarting}
 						onStarted={(sessionId) => {
 							lastProjectId = project.id;
