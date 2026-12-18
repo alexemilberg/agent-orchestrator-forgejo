@@ -5,7 +5,9 @@ import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
 import { onChatClosed } from "./lib/closed-chats";
 import { ChatPage } from "./components/ChatPage";
+import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
+import { NewChatHost } from "./components/NewChatDialog";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
@@ -159,6 +161,22 @@ export function App() {
 					) : null}
 					<main className="flex min-w-0 flex-1 flex-col">{page}</main>
 				</div>
+				<CommandPalette
+					projects={projects}
+					sessions={allSessions}
+					currentSession={session}
+					onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
+					onOpenProject={(id) => go(() => openProject(id))}
+					onAddProject={() => void addProject()}
+				/>
+				<NewChatHost
+					projects={projects}
+					currentProjectId={project?.id ?? null}
+					onStarted={(projectId, id) => {
+						refreshSessions();
+						go(() => openSession(projectId, id));
+					}}
+				/>
 			</WindowFrame>
 		</SidebarProvider>
 	);

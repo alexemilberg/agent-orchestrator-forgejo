@@ -15,6 +15,20 @@ export function shortcutLabel(panel: PanelShortcut, mac = isMac): string {
 	return mac ? "⇧⌘B" : "Ctrl+Shift+B";
 }
 
+/** Ctrl (Cmd on macOS) and the letter, nothing else. */
+function modLetter(e: KeyLike, letter: string, mac: boolean): boolean {
+	if (e.key.toLowerCase() !== letter || e.altKey || e.shiftKey || e.isComposing) return false;
+	return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+
+/** Ctrl+K (Cmd+K on macOS) opens the command palette: find a chat or run an action. */
+export const paletteShortcutLabel = (mac = isMac) => (mac ? "⌘K" : "Ctrl+K");
+export const isPaletteShortcut = (e: KeyLike, mac = isMac) => modLetter(e, "k", mac);
+
+/** Ctrl+N (Cmd+N on macOS) opens the new-chat composer. */
+export const newChatShortcutLabel = (mac = isMac) => (mac ? "⌘N" : "Ctrl+N");
+export const isNewChatShortcut = (e: KeyLike, mac = isMac) => modLetter(e, "n", mac);
+
 /** Ctrl+, (Cmd+, on macOS) opens Settings. */
 export function settingsShortcutLabel(mac = isMac): string {
 	return mac ? "⌘," : "Ctrl+,";
