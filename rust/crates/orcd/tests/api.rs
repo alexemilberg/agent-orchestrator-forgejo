@@ -50,6 +50,7 @@ impl Daemon {
                     port: 0,
                     token: Some(TOKEN.into()),
                     agents,
+                    ..ServeOptions::default()
                 },
                 move |info| {
                     let _ = ready_tx.send(info.port);
@@ -2959,4 +2960,130 @@ async fn the_native_driver_offers_settings_titles_and_plan_mode() {
         "{plans:?}"
     );
     d.stop().await;
+}
+
+fn orcd_cli(home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+        .args(args)
+        .env("ORC_HOME", home)
+        .env_remove("ORC_TOKEN")
+        .env_remove("ORC_LISTEN")
+        .env_remove("ORC_ALLOW_INSECURE_HTTP")
+        .output()
+        .expect("orcd runs")
+}
+
+/// `orcd token` makes, lists and revokes device tokens, before and while a
+/// daemon runs, and the daemon accepts exactly the live ones.
+#[tokio::test]
+async fn device_tokens_from_the_cli() {
+    use tokio::io::AsyncBufReadExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("orcd");
+
+    // Made before the daemon has ever run: the command creates the database.
+    let created = orcd_cli(&home, &["token", "create", "laptop"]);
+    assert!(created.status.success(), "{created:?}");
+    let created_stderr = String::from_utf8_lossy(&created.stderr).to_string();
+    let laptop = String::from_utf8(created.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(laptop.starts_with("orc_"), "{laptop}");
+    assert!(
+        created_stderr.contains("not shown again"),
+        "{created_stderr}"
+    );
+    let taken = orcd_cli(&home, &["token", "create", "laptop"]);
+    assert!(!taken.status.success());
+
+    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--port",
+            "1",
+            "--exit-on-stdin-close",
+        ])
+        .env("ORC_HOME", &home)
+        .env("ORC_TOKEN", TOKEN)
+        .env_remove("ORC_LISTEN")
+        .env_remove("ORC_ALLOW_INSECURE_HTTP")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("orcd starts");
+    let mut stdout = tokio::io::BufReader::new(daemon.stdout.take().unwrap()).lines();
+    let ready: Value =
+        serde_json::from_str(&stdout.next_line().await.unwrap().expect("ready line")).unwrap();
+    assert_eq!(ready["host"], "127.0.0.1");
+    assert_ne!(ready["port"], 1, "the port in --listen wins over --port");
+    let base = format!("http://127.0.0.1:{}/api/v1", ready["port"]);
+    let client = reqwest::Client::new();
+    let status_with = |token: String| {
+        let req = client.get(format!("{base}/daemon")).bearer_auth(token);
+        async move { req.send().await.unwrap().status() }
+    };
+
+    assert_eq!(status_with(laptop.clone()).await, StatusCode::OK);
+    assert_eq!(status_with(TOKEN.to_string()).await, StatusCode::OK);
+    assert_eq!(
+        status_with(format!("{laptop}0")).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Made while the daemon runs: accepted at once.
+    let desktop = orcd_cli(&home, &["token", "create", "desktop"]);
+    assert!(desktop.status.success(), "{desktop:?}");
+    let desktop = String::from_utf8(desktop.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(status_with(desktop.clone()).await, StatusCode::OK);
+
+    let listed = orcd_cli(&home, &["token", "list"]);
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let laptop_row = listed
+        .lines()
+        .find(|l| l.starts_with("laptop"))
+        .unwrap_or_else(|| panic!("no laptop row in {listed}"));
+    assert!(
+        !laptop_row.ends_with("never"),
+        "its use is recorded: {listed}"
+    );
+    assert!(
+        !listed.contains("orc_"),
+        "list never shows a token: {listed}"
+    );
+
+    let revoked = orcd_cli(&home, &["token", "revoke", "laptop"]);
+    assert!(revoked.status.success(), "{revoked:?}");
+    assert_eq!(status_with(laptop).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status_with(desktop).await, StatusCode::OK);
+    let again = orcd_cli(&home, &["token", "revoke", "laptop"]);
+    assert!(!again.status.success());
+
+    drop(daemon.stdin.take()); // --exit-on-stdin-close: a clean stop
+    let _ = tokio::time::timeout(Duration::from_secs(10), daemon.wait()).await;
+}
+
+/// Listening where other computers can reach the daemon is refused without
+/// the explicit opt-in, before anything binds or touches the home.
+#[test]
+fn listening_beyond_loopback_needs_the_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("orcd");
+    let refused = orcd_cli(&home, &["serve", "--listen", "0.0.0.0:0"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("ORC_ALLOW_INSECURE_HTTP"), "{stderr}");
+    assert!(!home.exists(), "nothing was created");
+
+    let bad = orcd_cli(&home, &["serve", "--listen", "not-an-ip"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("not an IP address"));
 }

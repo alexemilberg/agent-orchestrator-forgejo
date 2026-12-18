@@ -1,12 +1,13 @@
 //! Daemon start-up and shutdown.
 //!
 //! Start-up order: create the state directories, take the single-instance
-//! lock, bind loopback, write the run file, report ready, serve. Shutdown
-//! drains in-flight requests and removes the run file if it is still ours.
+//! lock, bind (loopback unless told otherwise), write the run file, report
+//! ready, serve. Shutdown drains in-flight requests and removes the run file
+//! if it is still ours.
 
 use std::fs::{File, TryLockError};
 use std::future::Future;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
@@ -22,9 +23,16 @@ pub const DEFAULT_PORT: u16 = 3301;
 
 #[derive(Debug, Clone, Default)]
 pub struct ServeOptions {
-    /// Port to bind on 127.0.0.1. `0` picks a free port; the run file and the
-    /// ready callback report the real one.
+    /// Port to bind. `0` picks a free port; the run file and the ready
+    /// callback report the real one.
     pub port: u16,
+    /// Address to bind. `None` is 127.0.0.1. An address other computers can
+    /// reach needs `allow_insecure_http`.
+    pub host: Option<IpAddr>,
+    /// Allow a non-loopback `host`. The daemon speaks plain HTTP, so tokens
+    /// and chats cross the network unencrypted unless something in front of
+    /// it (a VPN, a TLS reverse proxy) encrypts them; the operator says so.
+    pub allow_insecure_http: bool,
     /// Bearer token to require. `None` generates one. A desktop app that
     /// spawns the daemon passes its own so it knows the token without reading
     /// the run file.
@@ -41,12 +49,19 @@ pub async fn serve(
     on_ready: impl FnOnce(&RunInfo),
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
+    let host = opts.host.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    if !host.is_loopback() && !opts.allow_insecure_http {
+        bail!(
+            "refusing to listen on {host}: other computers could reach the daemon, and it \
+             speaks plain HTTP. Set ORC_ALLOW_INSECURE_HTTP=1 (or pass --allow-insecure-http) \
+             if the network is trusted or a VPN or TLS reverse proxy encrypts the traffic"
+        );
+    }
+
     paths.create_dirs()?;
     let _lock = acquire_instance_lock(paths)?;
     // Opened only once the lock is held: one daemon per database.
-    let db = paths.data_dir.join("orc.db");
-    adopt_earlier_database(paths, &db)?;
-    let store = orc_store::Store::open(&db)?;
+    let store = open_store(paths)?;
     let sessions = crate::sessions::Sessions::new(
         store.clone(),
         opts.agents.clone(),
@@ -60,17 +75,26 @@ pub async fn serve(
         None => auth::generate_token()?,
     };
 
-    let listener =
-        tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, opts.port)))
-            .await
-            .with_context(|| format!("bind 127.0.0.1:{}", opts.port))?;
+    let addr = SocketAddr::from((host, opts.port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind {addr}"))?;
     let port = listener.local_addr().context("read bound address")?.port();
+    if !host.is_loopback() {
+        tracing::warn!(%host, port, "listening beyond this computer, over plain HTTP");
+        if !crate::device_tokens::any(&store).await? {
+            tracing::warn!(
+                "no device tokens yet: make one per computer with `orcd token create <name>`"
+            );
+        }
+    }
 
     let pid = std::process::id();
     let started_at = Utc::now();
     let info = RunInfo {
         pid,
         port,
+        host: Some(host),
         started_at,
         version: crate::VERSION.to_string(),
         token: token.clone(),
@@ -97,7 +121,7 @@ pub async fn serve(
         router::Stopping(stopping_rx),
     );
 
-    tracing::info!(port, pid, home = %paths.home.display(), "orcd listening");
+    tracing::info!(%host, port, pid, home = %paths.home.display(), "orcd listening");
     on_ready(&info);
 
     axum::serve(listener, app)
@@ -154,6 +178,17 @@ fn acquire_instance_lock(paths: &Paths) -> Result<InstanceLock> {
             Err(err).with_context(|| format!("lock {}", path.display()))
         }
     }
+}
+
+/// Opens (creating and migrating if needed) the home's database, adopting
+/// one an earlier build left. The daemon calls it under its instance lock;
+/// `orcd token` calls it whether a daemon runs or not (SQLite's own locking
+/// keeps the two consistent).
+pub fn open_store(paths: &Paths) -> Result<orc_store::Store> {
+    paths.create_dirs()?;
+    let db = paths.data_dir.join("orc.db");
+    adopt_earlier_database(paths, &db)?;
+    orc_store::Store::open(&db)
 }
 
 /// Earlier builds kept the database in `aors.db`, locked by `aors.lock`.

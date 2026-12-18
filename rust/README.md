@@ -413,6 +413,25 @@ cargo test --workspace
 ./target/debug/orcd status           # exit 0 running, 3 not running
 ```
 
+### On a server
+
+`orcd` can run on another machine (a home server, say) and be reached over
+the network. It speaks plain HTTP, so listening anywhere but loopback takes
+an explicit opt-in; on an untrusted network put a VPN or a TLS reverse proxy
+in front of it.
+
+```bash
+orcd token create laptop             # prints a device token, once; one per computer
+ORC_LISTEN=0.0.0.0:3301 ORC_ALLOW_INSECURE_HTTP=1 orcd serve
+orcd token list                      # name, created, last used (never the token)
+orcd token revoke laptop             # its next request is refused
+```
+
+Each computer sends its own device token as `Authorization: Bearer <token>`.
+`orcd token` opens the database directly, so it works whether the daemon is
+running or not, and a new or revoked token takes effect on the next request
+(an event stream already open keeps running until it reconnects).
+
 The desktop app starts its own daemon from `rust/target/debug` (or
 `target/release`) on a free port:
 
@@ -558,7 +577,7 @@ starts.
 
 | Path | Contents |
 | --- | --- |
-| `~/.orc/running.json` | `{pid, port, startedAt, version, token}`; owner-only on Unix |
+| `~/.orc/running.json` | `{pid, port, host, startedAt, version, token}`; owner-only on Unix |
 | `~/.orc/orc.lock` | Single-instance lock, held by the OS while the daemon runs |
 | `~/.orc/data/orc.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `orcd` is refused, not downgraded |
 | `~/.orc/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
@@ -571,6 +590,8 @@ starts.
 | --- | --- | --- |
 | `ORC_HOME` | `~/.orc` (desktop dev: `~/.orc/dev`) | Moves all daemon state; must be absolute |
 | `ORC_PORT` | `3301` | `orcd serve` port; `0` picks a free one |
+| `ORC_LISTEN` | `127.0.0.1` | `orcd serve` address: an IP (`0.0.0.0`, `::`, `192.168.1.50`) or IP and port (`0.0.0.0:3301`, whose port wins over `ORC_PORT`) |
+| `ORC_ALLOW_INSECURE_HTTP` | unset | Set to `1` to let `orcd serve` listen on a non-loopback address over plain HTTP; refused without it |
 | `ORC_TOKEN` | random per start | Bearer token for `serve`, at least 32 characters; read from the environment so it never appears on a command line |
 | `ORC_BIN` | cargo build output | Desktop app: the `orcd` binary to run |
 | `ORC_DEV_ELECTRON_DIR` | `~/.orc/dev/electron` | Desktop app, development only: the Electron profile |
@@ -585,9 +606,16 @@ starts.
 
 ## Security model
 
-- The daemon binds `127.0.0.1` only.
-- Every `/api/v1` request needs `Authorization: Bearer <token>`, compared in
-  constant time; that includes unknown routes, so route names do not leak.
+- The daemon binds `127.0.0.1` unless `ORC_LISTEN` says otherwise, and any
+  non-loopback address also needs `ORC_ALLOW_INSECURE_HTTP=1`: the daemon
+  speaks plain HTTP, so whoever exposes it says so explicitly.
+- Every `/api/v1` request needs `Authorization: Bearer <token>`; that
+  includes unknown routes, so route names do not leak. The token is either
+  the daemon's own (minted per start, compared in constant time, kept only in
+  the run file) or a device token from `orcd token create`: `orc_` and 256
+  random bits, of which only a SHA-256 is stored, looked up by that hash.
+  Anyone holding a valid token can have agents run commands on the daemon's
+  machine; revoke a lost computer's token with `orcd token revoke`.
 - A request with an `Origin` header is refused (403), token or not: browser
   pages cannot reach the API (no CSRF, no DNS rebinding).
 - The renderer has no token and never calls the daemon. It asks the main

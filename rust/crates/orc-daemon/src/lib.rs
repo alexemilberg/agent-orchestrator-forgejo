@@ -1,6 +1,6 @@
 //! The orc daemon.
 //!
-//! A loopback HTTP server with health probes, a token-guarded
+//! An HTTP server (loopback unless told otherwise) with health probes, a token-guarded
 //! `/api/v1` (projects, chat sessions over ACP, the change stream), a run file and single-instance
 //! locking, over SQLite (`orc-store`). See `rust/README.md`
 //! for the phase plan.
@@ -10,6 +10,7 @@ pub mod agent;
 pub mod auth;
 pub mod chat;
 pub mod commands;
+pub mod device_tokens;
 pub mod diff_stats;
 pub mod envelope;
 pub mod events;
