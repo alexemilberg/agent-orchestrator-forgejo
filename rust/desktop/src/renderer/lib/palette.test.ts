@@ -17,8 +17,7 @@ describe("matchScore", () => {
 describe("filterEntries", () => {
 	const entries: PaletteEntry[] = [
 		{ id: "act:settings", group: "actions", label: "Open settings" },
-		{ id: "new", group: "new", label: "New chat…", whenEmpty: true },
-		{ id: "new:web", group: "new", label: "New chat in web" },
+		{ id: "chat:done", group: "chat", label: "Mark chat as done", whenEmpty: true },
 		{ id: "c1", group: "chats", label: "Fix login bug", keywords: ["api"], whenEmpty: true, recency: 1 },
 		{ id: "c2", group: "chats", label: "Login page polish", keywords: ["web"], whenEmpty: true, recency: 2 },
 		{ id: "c3", group: "chats", label: "Old login thing", tier: 2 },
@@ -27,12 +26,13 @@ describe("filterEntries", () => {
 	const ids = (q: string) => filterEntries(entries, q).map((e) => e.id);
 
 	it("shows only the whenEmpty entries with nothing typed, in group order, newest chats first", () => {
-		expect(ids("")).toEqual(["new", "c2", "c1"]);
+		expect(ids("")).toEqual(["chat:done", "c2", "c1"]);
 	});
 
 	it("searches every group, chats first, putting lower tiers first", () => {
 		expect(ids("login")).toEqual(["c2", "c1", "c3"]);
-		expect(ids("web")).toEqual(["c2", "p:web", "new:web"]);
+		expect(ids("web")).toEqual(["c2", "p:web"]);
+		expect(ids("done")).toEqual(["chat:done"]);
 		expect(ids("settings")).toEqual(["act:settings"]);
 	});
 });

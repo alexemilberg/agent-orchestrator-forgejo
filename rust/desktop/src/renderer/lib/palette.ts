@@ -1,26 +1,24 @@
 /**
- * The command palette (Ctrl+K) finds things and runs actions; it never sends
- * what is typed to an agent. Starting a chat opens the new-chat composer.
+ * The command palette (Ctrl+K) finds things and runs actions. It never
+ * starts a chat: that is Ctrl+N's job.
  *
  * Entries come in groups, ordered by GROUP_ORDER. With nothing typed only
  * entries marked `whenEmpty` show; typing filters every entry by its label
  * and keywords.
  */
 
-export type PaletteGroup = "new" | "chat" | "chats" | "projects" | "actions";
+export type PaletteGroup = "chat" | "chats" | "projects" | "actions";
 
 /**
- * With nothing typed, starting a chat comes first. While searching, what was
- * searched for does: chats, then this chat's actions and projects, so typing
- * a chat's name and pressing Enter opens it.
+ * With nothing typed, this chat's actions come first. While searching, chats
+ * do, so typing a chat's name and pressing Enter opens it.
  */
 export const GROUP_ORDER: Record<"empty" | "searching", PaletteGroup[]> = {
-	empty: ["new", "chat", "chats", "projects", "actions"],
-	searching: ["chats", "chat", "projects", "new", "actions"],
+	empty: ["chat", "chats", "projects", "actions"],
+	searching: ["chats", "chat", "projects", "actions"],
 };
 
 export const GROUP_LABELS: Record<PaletteGroup, { empty: string; searching: string }> = {
-	new: { empty: "New chat", searching: "New chat" },
 	chat: { empty: "This chat", searching: "This chat" },
 	chats: { empty: "Recent chats", searching: "Chats" },
 	projects: { empty: "Projects", searching: "Projects" },

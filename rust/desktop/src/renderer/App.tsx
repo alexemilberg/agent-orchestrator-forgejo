@@ -164,7 +164,6 @@ export function App() {
 				<CommandPalette
 					projects={projects}
 					sessions={allSessions}
-					currentProjectId={project?.id ?? null}
 					currentSession={session}
 					onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
 					onOpenProject={(id) => go(() => openProject(id))}

@@ -9,7 +9,6 @@ import {
 	Monitor,
 	Moon,
 	PanelLeft,
-	Plus,
 	RotateCcw,
 	Search,
 	Settings,
@@ -27,7 +26,6 @@ import { isPaletteShortcut, newChatShortcutLabel, settingsShortcutLabel, shortcu
 import { setThemeMode } from "../lib/theme";
 import { openChatInNewWindow, setChatDone } from "./ChatContextMenu";
 import { EndChatDialog } from "./EndChat";
-import { openNewChat } from "./NewChatDialog";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { openSettings } from "./SettingsDialog";
 import { useSidebar } from "./SidebarToggle";
@@ -43,12 +41,11 @@ interface Item extends PaletteEntry {
 
 /**
  * Ctrl+K: find a chat or project and go there, or run an action. What is
- * typed only searches; starting a chat opens the new-chat composer (Ctrl+N).
+ * typed only searches. Chats are started from Ctrl+N, never from here.
  */
 export function CommandPalette({
 	projects,
 	sessions,
-	currentProjectId,
 	currentSession,
 	onOpenSession,
 	onOpenProject,
@@ -56,7 +53,6 @@ export function CommandPalette({
 }: {
 	projects: ProjectSummary[];
 	sessions: SessionView[];
-	currentProjectId: string | null;
 	currentSession: SessionView | undefined;
 	onOpenSession: (projectId: string, id: string) => void;
 	onOpenProject: (id: string) => void;
@@ -93,8 +89,8 @@ export function CommandPalette({
 	}, []);
 
 	const entries = useMemo(
-		() => buildItems({ projects, sessions, currentProjectId, currentSession, sidebar, onOpenSession, onOpenProject, onAddProject, onEnd: setEnding }),
-		[projects, sessions, currentProjectId, currentSession, sidebar, onOpenSession, onOpenProject, onAddProject],
+		() => buildItems({ projects, sessions, currentSession, sidebar, onOpenSession, onOpenProject, onAddProject, onEnd: setEnding }),
+		[projects, sessions, currentSession, sidebar, onOpenSession, onOpenProject, onAddProject],
 	);
 	const items = useMemo(() => filterEntries(entries, query), [entries, query]);
 	const searching = query.trim() !== "";
@@ -230,7 +226,6 @@ function lastActive(s: SessionView): number {
 function buildItems({
 	projects,
 	sessions,
-	currentProjectId,
 	currentSession,
 	sidebar,
 	onOpenSession,
@@ -240,7 +235,6 @@ function buildItems({
 }: {
 	projects: ProjectSummary[];
 	sessions: SessionView[];
-	currentProjectId: string | null;
 	currentSession: SessionView | undefined;
 	sidebar: { open: boolean; toggle: () => void; absent?: boolean };
 	onOpenSession: (projectId: string, id: string) => void;
@@ -248,26 +242,9 @@ function buildItems({
 	onAddProject: () => void;
 	onEnd: (session: SessionView) => void;
 }): Item[] {
+	// No new-chat entries: starting a chat is Ctrl+N's job.
 	const items: Item[] = [];
 	const byId = new Map(projects.map((p) => [p.id, p]));
-	const startable = projects.filter((p) => !p.folderMissing);
-	const current = startable.find((p) => p.id === currentProjectId);
-
-	// New chat: opens the composer, never starts one by itself.
-	items.push({
-		id: "new",
-		group: "new",
-		label: current ? `New chat in ${current.name}` : "New chat",
-		keywords: ["start", "create", "chat"],
-		whenEmpty: true,
-		icon: Plus,
-		shortcut: newChatShortcutLabel(),
-		run: () => openNewChat({ projectId: current?.id }),
-	});
-	for (const p of startable) {
-		if (p === current) continue;
-		items.push({ id: `new:${p.id}`, group: "new", label: `New chat in ${p.name}`, keywords: ["start", "create"], icon: Plus, run: () => openNewChat({ projectId: p.id }) });
-	}
 
 	// This chat: what its right-click menu offers, and its branch.
 	const s = currentSession;
