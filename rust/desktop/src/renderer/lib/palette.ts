@@ -84,8 +84,22 @@ export function filterEntries<T extends PaletteEntry>(entries: T[], query: strin
 	return out;
 }
 
+/**
+ * The projects a new chat (Ctrl+N) can go to, in the order its picker lists
+ * them: the current project first, then the last one used, then the rest as
+ * listed. Projects whose folder is missing are left out.
+ */
+export function pickerOrder<P extends { id: string; folderMissing: boolean }>(projects: P[], currentId: string | null, lastId: string | null): P[] {
+	const rank = (p: P) => (p.id === currentId ? 0 : p.id === lastId ? 1 : 2);
+	return projects
+		.filter((p) => !p.folderMissing)
+		.map((p, i) => ({ p, i }))
+		.sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i)
+		.map(({ p }) => p);
+}
+
 /** The row to highlight: the same entry as before if it is still listed, else the first. */
-export function keepActive(entries: PaletteEntry[], activeId: string | null): string | null {
+export function keepActive(entries: { id: string }[], activeId: string | null): string | null {
 	if (activeId && entries.some((e) => e.id === activeId)) return activeId;
 	return entries[0]?.id ?? null;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterEntries, keepActive, matchScore, type PaletteEntry } from "./palette";
+import { filterEntries, keepActive, matchScore, pickerOrder, type PaletteEntry } from "./palette";
 
 describe("matchScore", () => {
 	it("needs every word and ranks label hits above keyword hits", () => {
@@ -34,6 +34,17 @@ describe("filterEntries", () => {
 		expect(ids("web")).toEqual(["c2", "p:web"]);
 		expect(ids("done")).toEqual(["chat:done"]);
 		expect(ids("settings")).toEqual(["act:settings"]);
+	});
+});
+
+describe("pickerOrder", () => {
+	const p = (id: string, folderMissing = false) => ({ id, folderMissing });
+	const ids = (list: { id: string }[]) => list.map((x) => x.id);
+	it("lists the current project, then the last used, then the rest, without missing folders", () => {
+		const projects = [p("a"), p("b"), p("gone", true), p("c"), p("d")];
+		expect(ids(pickerOrder(projects, "c", "d"))).toEqual(["c", "d", "a", "b"]);
+		expect(ids(pickerOrder(projects, null, "b"))).toEqual(["b", "a", "c", "d"]);
+		expect(ids(pickerOrder(projects, "gone", null))).toEqual(["a", "b", "c", "d"]);
 	});
 });
 
