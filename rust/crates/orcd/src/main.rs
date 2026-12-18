@@ -80,7 +80,13 @@ struct ServeArgs {
     listen: Option<Listen>,
     /// Allow listening beyond this computer. The daemon speaks plain HTTP:
     /// use it on a trusted network, or behind a VPN or a TLS reverse proxy.
-    #[arg(long, env = "ORC_ALLOW_INSECURE_HTTP")]
+    #[arg(
+        long,
+        env = "ORC_ALLOW_INSECURE_HTTP",
+        // `1`, `true`, `yes` or `on` from the environment (clap alone takes
+        // only `true` or `false`).
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
     allow_insecure_http: bool,
     /// Stop when stdin closes. For a supervising app that spawns the
     /// daemon with a stdin pipe, so the daemon never outlives it.
