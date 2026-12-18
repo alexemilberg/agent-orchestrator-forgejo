@@ -774,6 +774,46 @@ fn all_done(conv: &Value, n: usize) -> bool {
     states.len() == n && states.iter().all(|s| s != "queued" && s != "running")
 }
 
+/// A new chat is answered before its worktree exists, showing its first
+/// message; a worktree that cannot be made fails that message on the chat.
+#[tokio::test]
+async fn a_new_chat_answers_before_its_worktree_is_ready() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "gone").await;
+    // No longer a repository: the worktree cannot be made.
+    std::fs::remove_dir_all(work.path().join("gone").join(".git")).unwrap();
+
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "prompt": "hello there" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["session"]["workspace"]["state"], "preparing");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        texts(&conversation(&d, &sid).await, "user"),
+        ["hello there"]
+    );
+
+    let conv = wait_for(&d, &sid, "the failed first turn", |c| all_done(c, 1)).await;
+    assert_eq!(turn_states(&conv), ["failed"]);
+    let s = session(&d, &sid).await;
+    assert_ne!(s["workspace"]["state"], "preparing", "{s:#}");
+    assert_eq!(s["isTerminated"], false);
+
+    // Ending it still works without an agent.
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(session(&d, &sid).await["isTerminated"], true);
+    d.stop().await;
+}
+
 #[tokio::test]
 async fn chat_round_trip() {
     let d = Daemon::start().await;

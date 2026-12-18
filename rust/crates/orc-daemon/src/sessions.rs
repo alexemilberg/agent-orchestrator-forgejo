@@ -300,9 +300,41 @@ impl Sessions {
         resume: Option<String>,
         first_turn: Option<(String, Prompt)>,
     ) {
+        let (generation, rx) = self.register(live, &session.id);
+        self.spawn_actor(session, generation, resume, first_turn, rx);
+    }
+
+    /// Registers a chat's command channel, before its agent task exists.
+    /// Call with the registry locked; returns the registration's generation
+    /// and the receiver to hand to [`Self::spawn_actor`].
+    fn register(
+        &self,
+        live: &mut HashMap<String, (u64, mpsc::UnboundedSender<Command>)>,
+        id: &str,
+    ) -> (u64, mpsc::UnboundedReceiver<Command>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
-        live.insert(session.id.clone(), (generation, tx));
+        live.insert(id.to_string(), (generation, tx));
+        (generation, rx)
+    }
+
+    /// Drops a chat's registration unless a newer one replaced it.
+    fn unregister(&self, id: &str, generation: u64) {
+        let mut live = self.live.lock().expect("live lock");
+        if live.get(id).is_some_and(|(g, _)| *g == generation) {
+            live.remove(id);
+        }
+    }
+
+    /// Starts the agent task for a registered chat.
+    fn spawn_actor(
+        &self,
+        session: &SessionRecord,
+        generation: u64,
+        resume: Option<String>,
+        first_turn: Option<(String, Prompt)>,
+        rx: mpsc::UnboundedReceiver<Command>,
+    ) {
         let me = self.me.clone();
         let id = session.id.clone();
         chat::spawn(
@@ -314,10 +346,7 @@ impl Sessions {
             rx,
             Box::new(move || {
                 if let Some(me) = me.upgrade() {
-                    let mut live = me.live.lock().expect("live lock");
-                    if live.get(&id).is_some_and(|(g, _)| *g == generation) {
-                        live.remove(&id);
-                    }
+                    me.unregister(&id, generation);
                 }
             }),
         );
@@ -413,10 +442,13 @@ impl Sessions {
         let name = display_name.unwrap_or_default();
         let project_for_id = project_id.clone();
         let managed_root = self.worktrees.managed_root().to_path_buf();
-        // The id names the branch and the folder, so it is reserved first.
-        // The chat is announced while the worktree is still being prepared;
-        // a failure leaves the chat recorded with the error.
-        let (session_id, _) = self
+        // The id names the branch and the folder, so it is reserved first,
+        // with the first message. The chat is announced and answered at once;
+        // its worktree is prepared and its agent started in the background
+        // (see [`Self::provision`]). A failure is recorded on the chat.
+        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
+        let turn_for_write = first_turn.clone();
+        let (session, _) = self
             .store
             .write(move |c| {
                 let now = Utc::now();
@@ -456,6 +488,9 @@ impl Sessions {
                     context_window: 0,
                 };
                 sessions::insert(c, &record)?;
+                if let Some((turn, prompt)) = &turn_for_write {
+                    add_user_turn(c, &id, turn, prompt, "", &[])?;
+                }
                 let created = NewEvent {
                     project_id: project_for_id.clone(),
                     session_id: Some(id.clone()),
@@ -466,30 +501,85 @@ impl Sessions {
                         "projectId": &project_for_id,
                     }),
                 };
-                Ok((record.id, vec![created]))
+                let session = sessions::get(c, &id)?.expect("just inserted");
+                Ok((session, vec![created]))
             })
             .await
             .map_err(internal)?;
 
-        let worktree = match self.worktrees.create(&repo, &project_id, &session_id).await {
+        // Registered now, so messages, settings changes and an end sent while
+        // the worktree is prepared wait for the agent instead of racing it.
+        let (generation, commands) = {
+            let mut live = self.live.lock().expect("live lock");
+            self.register(&mut live, &session.id)
+        };
+        if let Some(me) = self.me.upgrade() {
+            let session = session.clone();
+            tokio::spawn(async move {
+                me.provision(session, repo, generation, first_turn, commands)
+                    .await;
+            });
+        }
+        let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
+        Ok((session_view(&session), prompt_bytes))
+    }
+
+    /// Prepares a new chat's worktree, then starts its agent with the first
+    /// message and whatever was sent meanwhile. A failure fails those turns
+    /// and records why on the chat.
+    async fn provision(
+        &self,
+        session: SessionRecord,
+        repo: PathBuf,
+        generation: u64,
+        first_turn: Option<(String, String)>,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+    ) {
+        let session_id = session.id.clone();
+        let worktree = match self
+            .worktrees
+            .create(&repo, &session.project_id, &session_id)
+            .await
+        {
             Ok(worktree) => worktree,
             Err(err) => {
+                tracing::warn!(session = %session_id, error = %err, "could not create the worktree");
+                self.unregister(&session_id, generation);
+                commands.close();
+                let mut turns: Vec<String> = first_turn.into_iter().map(|(t, _)| t).collect();
+                // Other commands are dropped unanswered: their callers see the
+                // agent gone (an end then marks the chat ended itself).
+                while let Ok(command) = commands.try_recv() {
+                    if let Command::Enqueue { turn_id, .. } = command {
+                        turns.push(turn_id);
+                    }
+                }
                 let id = session_id.clone();
-                let message = err.clone();
                 if let Err(store_err) = self
                     .store
                     .write(move |c| {
+                        let now = Utc::now();
+                        for turn in &turns {
+                            conversation::finish_turn(
+                                c,
+                                turn,
+                                "failed",
+                                &err,
+                                "WORKTREE_CREATE_FAILED",
+                                now,
+                            )?;
+                        }
                         sessions::update(
                             c,
                             &id,
                             &SessionPatch {
                                 activity_state: Some(activity::EXITED.into()),
-                                provision_error: Some(message.clone()),
+                                provision_error: Some(err.clone()),
                                 workspace_state: Some(String::new()),
-                                workspace_note: Some(message),
+                                workspace_note: Some(err),
                                 ..Default::default()
                             },
-                            Utc::now(),
+                            now,
                         )?;
                         Ok(((), updated_event(c, &id)?))
                     })
@@ -501,7 +591,7 @@ impl Sessions {
                         "could not record the worktree failure"
                     );
                 }
-                return Err(ApiError::conflict("WORKTREE_CREATE_FAILED", err));
+                return;
             }
         };
 
@@ -509,10 +599,8 @@ impl Sessions {
         let branch = worktree.branch.clone();
         let base_ref = worktree.base_ref.clone();
         let base_sha = worktree.base_sha.clone();
-        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
-        let turn_for_write = first_turn.clone();
         let id_for_write = session_id.clone();
-        let (session, _) = self
+        let stored = self
             .store
             .write(move |c| {
                 sessions::update(
@@ -530,26 +618,29 @@ impl Sessions {
                     },
                     Utc::now(),
                 )?;
-                if let Some((turn, prompt)) = &turn_for_write {
-                    add_user_turn(c, &id_for_write, turn, prompt, "", &[])?;
-                }
                 let session = sessions::get(c, &id_for_write)?.expect("just inserted");
                 Ok((session, updated_event(c, &id_for_write)?))
             })
-            .await
-            .map_err(internal)?;
-
-        {
-            let mut live = self.live.lock().expect("live lock");
-            self.start_agent(
-                &mut live,
-                &session,
-                None,
-                first_turn.map(|(t, p)| (t, Prompt::text(p))),
-            );
-        }
-        let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
-        Ok((session_view(&session), prompt_bytes))
+            .await;
+        let session = match stored {
+            Ok((session, _)) => session,
+            Err(err) => {
+                tracing::warn!(
+                    session = %session_id,
+                    error = %format!("{err:#}"),
+                    "could not record the new worktree"
+                );
+                self.unregister(&session_id, generation);
+                return;
+            }
+        };
+        self.spawn_actor(
+            &session,
+            generation,
+            None,
+            first_turn.map(|(t, p)| (t, Prompt::text(p))),
+            commands,
+        );
     }
 
     pub async fn list(&self, project: Option<String>) -> Result<Vec<Value>, ApiError> {
@@ -572,12 +663,14 @@ impl Sessions {
         let session = self.load(id).await?;
         if let Some(sender) = self.sender(id) {
             let (reply, done) = oneshot::channel();
-            if sender.send(Command::Terminate { reply }).is_ok() {
-                let _ = done.await;
-                self.retire_worktree_later(session);
+            // Unanswered: the chat never got an agent (its worktree failed),
+            // so it is marked ended here.
+            if sender.send(Command::Terminate { reply }).is_ok() && done.await.is_ok() {
+                self.retire_worktree_later(self.load(id).await.unwrap_or(session));
                 return Ok(());
             }
         }
+        let session = self.load(id).await.unwrap_or(session);
         if !session.is_terminated {
             let id = id.to_string();
             self.store
