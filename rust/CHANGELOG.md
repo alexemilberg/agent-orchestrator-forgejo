@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.16.0...orc-v0.16.1) (2026-12-18)
+
+
+### Performance Improvements
+
+* **rust:** open a new chat before its worktree is ready ([9f8b20d](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/9f8b20d261b174d4579e8206396d0351599cf55e))
+* **rust:** open a new chat before its worktree is ready ([5a89ba5](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/5a89ba51cb7d27bd1eda780abf296500e504b298))
+
 ## [0.16.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.15.0...orc-v0.16.0) (2026-12-17)
 
 
