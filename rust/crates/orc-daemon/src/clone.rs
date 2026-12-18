@@ -260,18 +260,16 @@ fn check_destination_safety(
     Ok(())
 }
 
+/// The same path; on Windows also across case and `/` vs `\`.
 fn same_path(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
     #[cfg(windows)]
     {
         let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-        norm(a).trim_end_matches('\\') == norm(b).trim_end_matches('\\')
+        a == b || norm(a).trim_end_matches('\\') == norm(b).trim_end_matches('\\')
     }
     #[cfg(not(windows))]
     {
-        false
+        a == b
     }
 }
 
