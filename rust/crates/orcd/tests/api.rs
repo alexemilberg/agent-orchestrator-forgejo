@@ -3087,3 +3087,31 @@ fn listening_beyond_loopback_needs_the_opt_in() {
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("not an IP address"));
 }
+
+/// `ORC_ALLOW_INSECURE_HTTP` takes the usual spellings (`1`, `true`, `yes`),
+/// as the Docker image sets it. A TEST-NET address gets past the opt-in and
+/// then fails to bind, so nothing listens.
+#[test]
+fn the_insecure_http_opt_in_reads_from_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let serve = |value: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_orcd"))
+            .args(["serve", "--listen", "192.0.2.1:0"])
+            .env("ORC_HOME", dir.path().join("orcd"))
+            .env_remove("ORC_TOKEN")
+            .env_remove("ORC_LISTEN")
+            .env("ORC_ALLOW_INSECURE_HTTP", value)
+            .output()
+            .expect("orcd runs");
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for yes in ["1", "true", "yes", "on"] {
+        let stderr = serve(yes);
+        assert!(stderr.contains("bind 192.0.2.1:0"), "{yes}: {stderr}");
+    }
+    for no in ["0", "false", "no", "off"] {
+        let stderr = serve(no);
+        assert!(stderr.contains("refusing to listen"), "{no}: {stderr}");
+    }
+}
