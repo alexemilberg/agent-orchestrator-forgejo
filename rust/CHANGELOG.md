@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.16.1...orc-v0.17.0) (2026-12-18)
+
+
+### Features
+
+* **rust:** Ctrl+K command palette and Ctrl+N new chat ([3875926](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/38759269e7822c85ee097620f0942af023638353))
+
 ## [0.16.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.16.0...orc-v0.16.1) (2026-12-18)
 
 
