@@ -23,6 +23,7 @@ use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
 use crate::sessions::{self, Sessions};
+use crate::{clone, fs_dirs};
 
 /// Service name reported by the probes; the Go daemon reports its own.
 pub const SERVICE_NAME: &str = "orcd";
@@ -113,8 +114,8 @@ pub fn build(
         store: store.clone(),
     };
     let state = AppState {
+        projects: Arc::new(Projects::new(store.clone(), info.home.clone())),
         info: Arc::new(info),
-        projects: Arc::new(Projects::new(store.clone())),
         sessions,
         accounts,
         store,
@@ -127,6 +128,16 @@ pub fn build(
             "/projects",
             get(projects::list_handler).post(projects::add_handler),
         )
+        // Matched before `/projects/{id}`: axum prefers static segments.
+        .route("/projects/clone", post(clone::clone_handler))
+        .route("/projects/clone/check", post(clone::check_handler))
+        .route("/projects/clone/prepare", post(clone::prepare_handler))
+        .route(
+            "/projects/clone/prepare/stream",
+            post(clone::prepare_stream_handler),
+        )
+        .route("/projects/clone/cleanup", post(clone::cleanup_handler))
+        .route("/fs/dirs", get(fs_dirs::handler))
         .route(
             "/projects/{id}",
             get(projects::get_handler).delete(sessions::remove_project_handler),

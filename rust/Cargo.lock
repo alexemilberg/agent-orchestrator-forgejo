@@ -927,6 +927,7 @@ dependencies = [
  "tower",
  "tracing",
  "unicode-normalization",
+ "url",
  "uuid",
 ]
 
