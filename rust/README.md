@@ -70,11 +70,18 @@ are listed in this file.
 | `GET /healthz`, `GET /readyz` | none | `{status, service, pid, version}`, as the Go probes |
 | `GET /api/v1/daemon` | token | Rust-only: version, pid, start time, home and data folders |
 | `GET /api/v1/projects` | token | `{projects: ProjectSummary[]}`, active projects ordered by id |
-| `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`) → 201 `{project}` |
+| `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`, `clonePreparationId`) → 201 `{project}` |
+| `POST /api/v1/projects/clone` | token | `CloneProjectInput` (`remoteUrl`, `destinationParent`, `name`, `projectId`) → 201 `{project}`: clones on the daemon's machine, then registers. See [Cloning a project](#cloning-a-project) |
+| `POST /api/v1/projects/clone/check` | token | `CloneProjectInput` → `{remoteUrl, path, exists, canUseExisting}`, without touching the network |
+| `POST /api/v1/projects/clone/prepare` | token | `CloneProjectInput` → `{path, remoteUrl, preparationId}`: clones without registering |
+| `POST /api/v1/projects/clone/prepare/stream` | token | The same as SSE: `data: {"progress": {phase, attempt, percent}}` frames, then one `{"result": …}` or `{"error": …}` |
+| `POST /api/v1/projects/clone/cleanup` | token | `{path, preparationId, keepCheckout}` → 204: removes an unregistered prepared clone, or keeps it and drops orc's claim |
+| `GET /api/v1/fs/dirs[?path=]` | token | `{path, parent, entries: [{name, path, gitRepo}], truncated}`: the subfolders of a folder on the daemon's machine (home by default), without dotted names, at most 500 |
 | `GET /api/v1/projects/{id}` | token | `{status: "ok", project}` |
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
 | `GET /api/v1/agents/accounts[?refresh=true]` | token | `AgentAccountsResponse` with one account, `device-claude`: Claude Code's plan and usage limits. See [Usage limits](#usage-limits) |
-| `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
+| `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
+| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
@@ -84,7 +91,6 @@ are listed in this file.
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
-|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -99,7 +105,37 @@ HEAD names one) are worked out when read. Error codes match too:
 `PATH_ALREADY_REGISTERED` and `ID_ALREADY_REGISTERED` (with
 `details.existingProjectId` and `suggestedProjectId`), `PROJECT_NOT_FOUND`,
 `INVALID_JSON`. Not supported yet, answered with `NOT_SUPPORTED`: workspace
-projects (`asWorkspace`), clone preparation and per-project `config`.
+projects (`asWorkspace`) and per-project `config`.
+
+### Cloning a project
+
+A daemon on another machine gets its projects by cloning, as the Go daemon
+does (`service/project/clone.go`), with its routes, shapes and error codes:
+
+- The clone goes to `<destinationParent>/<repository name>`. Unlike the Go
+  daemon, `destinationParent` may be left out: the clone then goes to
+  `<ORC_HOME>/repos`. A filesystem root, the home folder, its Desktop,
+  Documents and Downloads, and the rest of `ORC_HOME` are refused
+  (`PROJECT_SETUP_PATH_UNSAFE`); an existing destination is a 409
+  (`CLONE_DESTINATION_EXISTS`).
+- URLs may be HTTPS, SSH (`ssh://` or `user@host:path`), `git://` or
+  `file://`. A URL carrying credentials (an HTTPS user or token, any
+  password, a query) is refused (`GIT_URL_CONTAINS_CREDENTIALS`): private
+  repositories use the daemon machine's own Git credentials, an SSH key or a
+  credential helper. Git never prompts (`GIT_TERMINAL_PROMPT=0`).
+- git clones into a hidden `.orc-clone-<id>` folder beside the destination,
+  renamed into place only when it succeeds. A network failure is retried
+  twice (`retrying` progress, then `GIT_CLONE_NETWORK_FAILED`, 503); others
+  are `GIT_CLONE_FAILED`. git's own output is never returned, since it can
+  contain a URL with secrets.
+- The clone belongs to its request: when the client disconnects, git's whole
+  process tree is ended and the staging folder removed.
+- A prepared clone carries `.git/.orc-clone-prepared` with its
+  `preparationId`. Only that id registers it (`POST /projects` with
+  `clonePreparationId`; otherwise 409 `CLONE_PREPARATION_MISMATCH`) or
+  cleans it up; registering removes the marker. `POST /projects/clone`
+  does both steps and removes the checkout if registering fails, or if the
+  repository has no commits (`CLONE_EMPTY_REPOSITORY`).
 
 The change stream uses the Go wire format and event envelope (`seq`,
 `projectId`, `sessionId`, `type`, `payload`, `createdAt`). The Go daemon has no
