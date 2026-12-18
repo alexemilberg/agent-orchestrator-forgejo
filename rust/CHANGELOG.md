@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.17.0...orc-v0.18.0) (2026-12-18)
+
+
+### Features
+
+* **rust:** clone a git URL as a project and browse the daemon's folders ([867452b](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/867452b31d09760f4ecdd1e742d430d45f3c07a8))
+* **rust:** connect the desktop app to orcd on another machine ([e781ffa](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/e781ffaf8a314f6cecd1bf95e36638de27f64fbb))
+* **rust:** connect the desktop app to orcd on another machine ([d66a95a](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d66a95af391e51d941a5319080ba8466f071a00d))
+* **rust:** let orcd serve other computers with per-device tokens ([bd6af26](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/bd6af26df0914b811d0c230f664d7a2ba8e8dd4b))
+* **rust:** publish orcd as a Docker image for servers ([835a5bc](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/835a5bc7f77040abdce56aaaf5d9ae5eb7de1daa))
+* **rust:** publish orcd as a Docker image for servers ([5c4bc0f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/5c4bc0f17f279a248f183b9a21a06d22c28c6782))
+
+
+### Bug Fixes
+
+* **rust:** accept ORC_ALLOW_INSECURE_HTTP=1 ([d48a8d0](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d48a8d0cde802cb174eea59cc2c87dc86976e1a0))
+* **rust:** satisfy clippy's needless_bool on Linux in clone paths ([198f8f4](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/198f8f4c07b432bfeee8a4be1ac0673bc570a3c1))
+
 ## [0.17.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.16.1...orc-v0.17.0) (2026-12-18)
 
 
