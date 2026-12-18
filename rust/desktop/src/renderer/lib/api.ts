@@ -2,6 +2,7 @@ import type {
 	AgentAccount,
 	ApiErrorBody,
 	ConversationSkillsResponse,
+	DirListing,
 	ConversationSnapshot,
 	FileDiffResponse,
 	ImageContent,
@@ -39,7 +40,11 @@ const sessionPath = (id: string) => `/api/v1/sessions/${encodeURIComponent(id)}`
 export const api = {
 	listProjects: () => call<{ projects: ProjectSummary[] }>("GET", "/api/v1/projects"),
 	getProject: (id: string) => call<{ status: "ok" | "degraded"; project: Project }>("GET", projectPath(id)),
-	addProject: (path: string) => call<{ project: Project }>("POST", "/api/v1/projects", { path }),
+	addProject: (path: string, extra: { name?: string; clonePreparationId?: string } = {}) => call<{ project: Project }>("POST", "/api/v1/projects", { path, ...extra }),
+	/** Drops a prepared clone that was not registered: the daemon removes the checkout. */
+	cleanupClone: (path: string, preparationId: string) => call<null>("POST", "/api/v1/projects/clone/cleanup", { path, preparationId }),
+	/** The subfolders of a folder on the daemon's machine; its home folder without `path`. */
+	listDirs: (path?: string) => call<DirListing>("GET", `/api/v1/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
 	removeProject: (id: string) => call<{ projectId: string; removedStorageDir: boolean }>("DELETE", projectPath(id)),
 
 	listAllSessions: () => call<{ sessions: SessionView[] }>("GET", "/api/v1/sessions"),

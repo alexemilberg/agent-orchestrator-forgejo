@@ -468,6 +468,27 @@ Each computer sends its own device token as `Authorization: Bearer <token>`.
 running or not, and a new or revoked token takes effect on the next request
 (an event stream already open keeps running until it reconnects).
 
+**Connecting the desktop app.** Settings → Server → Run chats on: A server,
+then the address (`http://192.168.1.50:3301`, or `https://…` behind a
+reverse proxy) and this computer's device token. The app switches only once
+the server answers with the token, and then stops its own daemon (and its
+chats); "This computer" switches back. While connected:
+
+- The token stays in the main process, as the local daemon's does; it is
+  saved in `connection.json` under the app's profile, encrypted with the OS
+  keychain (Electron `safeStorage`), or owner-only where none is available.
+- `/healthz` is polled every 10 seconds. A server that stops answering shows
+  as "Server not reachable" and the app reconnects by itself; a refused token
+  says so and waits for a new one. A server on another minor version than
+  the app gets a warning on the home page.
+- "Open in" and "Open folder" are hidden: those folders are on the server.
+- Add project offers Clone a repository (on the server, with git's progress
+  and Cancel) and Open a folder, which browses the server's folders
+  (`GET /api/v1/fs/dirs`) instead of this computer's.
+
+`ORC_REMOTE_URL` (with `ORC_REMOTE_TOKEN`) picks a server for one run
+without touching the saved choice.
+
 The desktop app starts its own daemon from `rust/target/debug` (or
 `target/release`) on a free port:
 
@@ -618,7 +639,7 @@ starts.
 | `~/.orc/data/orc.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `orcd` is refused, not downgraded |
 | `~/.orc/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
 | `~/.orc/logs/daemon.log` | Daemon stderr, when started by the desktop app |
-| `~/.orc/electron/` | The packaged desktop app's Electron profile |
+| `~/.orc/electron/` | The packaged desktop app's Electron profile, with `connection.json`: this computer's daemon or a server, and the server's token (encrypted) |
 | `~/.orc/updater/` | The packaged app's updater: downloaded updates and its `app-update.yml` |
 | `~/.orc/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
 
@@ -630,6 +651,7 @@ starts.
 | `ORC_ALLOW_INSECURE_HTTP` | unset | Set to `1` to let `orcd serve` listen on a non-loopback address over plain HTTP; refused without it |
 | `ORC_TOKEN` | random per start | Bearer token for `serve`, at least 32 characters; read from the environment so it never appears on a command line |
 | `ORC_BIN` | cargo build output | Desktop app: the `orcd` binary to run |
+| `ORC_REMOTE_URL`, `ORC_REMOTE_TOKEN` | unset | Desktop app: use the `orcd` at this address with this device token for this run, instead of the saved choice |
 | `ORC_DEV_ELECTRON_DIR` | `~/.orc/dev/electron` | Desktop app, development only: the Electron profile |
 | `ORC_CLAUDE_ACP_COMMAND` | unset | Run this program as the chat agent instead of Claude Code (e.g. `fake-acp-agent`) |
 | `ORC_CLAUDE_EXECUTABLE` | `claude` on `PATH`, then `~/.local/bin/claude` | The Claude Code the driver drives |

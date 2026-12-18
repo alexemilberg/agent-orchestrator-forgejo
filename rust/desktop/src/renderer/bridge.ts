@@ -1,4 +1,4 @@
-import type { OrcBridge, ChangeEvent, DaemonRequest, DaemonResponse, DaemonState, Project, UpdatePhase, UpdateState } from "../shared/bridge";
+import type { OrcBridge, ChangeEvent, CloneEvent, ConnectionView, DaemonRequest, DaemonResponse, DaemonState, Project, UpdatePhase, UpdateState } from "../shared/bridge";
 import { chatWindowQuery } from "../shared/chat-window";
 import type { OpenTarget } from "../shared/open-in";
 import type { DesktopWindowState } from "../shared/window-chrome";
@@ -22,6 +22,8 @@ function previewBridge(): OrcBridge {
 	const params = new URLSearchParams(window.location.search);
 	const which = params.get("daemon") ?? "ready";
 	const home = "/home/me/.orc/dev";
+	// `?daemon=remote` (a server, one minor version behind) and `?daemon=unauthorized` show the server states.
+	const server = { url: "http://192.168.1.50:3301" };
 	const state: DaemonState =
 		which === "starting"
 			? { phase: "starting" }
@@ -31,7 +33,12 @@ function previewBridge(): OrcBridge {
 						message: "The daemon exited before it was ready (code 1).",
 						detail: `orcd: orcd is already running for ${home} (pid 4242, port 3301)`,
 					}
-				: { phase: "ready", pid: 4242, port: 51234, version: "0.1.0", home };
+				: which === "unauthorized"
+					? { phase: "failed", message: "The server refused this computer's token.", detail: "Make a new one on the server with `orcd token create <name>`.", remote: server, reason: "unauthorized" }
+					: which === "remote"
+						? { phase: "ready", pid: 7, port: 3301, version: "0.16.0", home: "/data", address: "192.168.1.50:3301", remote: server, versionMismatch: { app: "0.17.0", daemon: "0.16.0" } }
+						: { phase: "ready", pid: 4242, port: 51234, version: "0.1.0", home, address: "127.0.0.1:51234" };
+	let connection: ConnectionView = state.remote ? { mode: "remote", server: { url: server.url, hasToken: true }, fromEnv: false } : { mode: "local", fromEnv: false };
 
 	const projects = new Map<string, Project>();
 	const seed = (id: string, repo: string, defaultBranch: string, folderMissing = false) =>
@@ -43,6 +50,9 @@ function previewBridge(): OrcBridge {
 	}
 	let seq = 0;
 	let picks = 0;
+	let clonesStarted = 0;
+	const cloneTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+	const cloneListeners = new Set<(cloneId: string, event: CloneEvent) => void>();
 	let desktopWindow: DesktopWindowState = { maximized: false, fullScreen: false };
 	const windowListeners = new Set<(state: DesktopWindowState) => void>();
 	const listeners = new Set<(e: ChangeEvent) => void>();
@@ -105,9 +115,54 @@ function previewBridge(): OrcBridge {
 		getDaemonState: async () => state,
 		onDaemonState: () => () => {},
 		restartDaemon: async () => {},
+		getConnection: async () => connection,
+		setConnection: async (choice) => {
+			await new Promise((r) => setTimeout(r, 400));
+			if (choice.mode === "local") {
+				connection = { ...connection, mode: "local" };
+				return { ok: true };
+			}
+			// A token of "bad" shows the refusal.
+			if (choice.token === "bad") return { ok: false, message: "The server refused this computer's token.", detail: "Make a new one on the server with `orcd token create <name>`." };
+			connection = { mode: "remote", server: { url: choice.url, hasToken: true }, fromEnv: false };
+			return { ok: true, version: "0.17.0" };
+		},
 		onDaemonEvent: (listener) => {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
+		},
+		// A clone plays git's steps over about three seconds; a URL with "fail" in it ends in an error.
+		startClone: async (input) => {
+			const cloneId = `clone-${++clonesStarted}`;
+			const name = input.remoteUrl.replace(/\.git$/, "").split(/[/:]/).pop() || "repo";
+			const steps = [
+				{ phase: "enumerating_objects", percent: null },
+				...[10, 35, 60, 85, 100].map((percent) => ({ phase: "receiving_objects", percent })),
+				{ phase: "resolving_deltas", percent: 100 },
+				{ phase: "updating_files", percent: 100 },
+			];
+			const timers: ReturnType<typeof setTimeout>[] = [];
+			const send = (event: CloneEvent) => cloneListeners.forEach((l) => l(cloneId, event));
+			steps.forEach((step, i) => timers.push(setTimeout(() => send({ progress: { ...step, attempt: 1 } }), 300 * (i + 1))));
+			timers.push(
+				setTimeout(
+					() =>
+						input.remoteUrl.includes("fail")
+							? send({ error: { error: "bad_request", code: "GIT_CLONE_FAILED", message: "Could not clone this repository. Check the URL, the server's Git credentials, and its network connection." } })
+							: send({ result: { path: `${input.destinationParent ?? `${home}/repos`}/${name}`, remoteUrl: input.remoteUrl, preparationId: "preview" } }),
+					300 * (steps.length + 1),
+				),
+			);
+			cloneTimers.set(cloneId, timers);
+			return cloneId;
+		},
+		cancelClone: async (cloneId) => {
+			cloneTimers.get(cloneId)?.forEach(clearTimeout);
+			cloneTimers.delete(cloneId);
+		},
+		onCloneEvent: (listener) => {
+			cloneListeners.add(listener);
+			return () => cloneListeners.delete(listener);
 		},
 		pickFolder: async () => {
 			picks += 1;
@@ -194,6 +249,21 @@ function previewBridge(): OrcBridge {
 					],
 				});
 			}
+			if (req.path.startsWith("/api/v1/fs/dirs")) {
+				// A small fixed tree; `code` holds two repositories.
+				const at = new URLSearchParams(req.path.split("?")[1] ?? "").get("path") ?? "/home/me";
+				const tree: Record<string, { name: string; gitRepo?: boolean }[]> = {
+					"/": [{ name: "home" }, { name: "srv" }],
+					"/home": [{ name: "me" }],
+					"/home/me": [{ name: "code" }, { name: "notes" }],
+					"/home/me/code": [{ name: "orc", gitRepo: true }, { name: "website", gitRepo: true }, { name: "scratch" }],
+				};
+				const entries = tree[at];
+				if (!entries) return reply(200, { path: at, parent: at.replace(/\/[^/]+$/, "") || "/", entries: [] });
+				const parent = at === "/" ? "/" : at.replace(/\/[^/]+$/, "") || "/";
+				return reply(200, { path: at, parent, entries: entries.map((e) => ({ name: e.name, path: `${at === "/" ? "" : at}/${e.name}`, gitRepo: e.gitRepo === true })) });
+			}
+			if (req.path === "/api/v1/projects/clone/cleanup") return reply(204, null);
 			if (req.path === "/api/v1/daemon") {
 				return reply(200, { service: "orcd", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data` });
 			}

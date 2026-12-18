@@ -14,10 +14,10 @@ import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import path from "node:path";
 import type { DaemonRequest, DaemonResponse, DaemonState } from "../shared/bridge";
 import { LineTail, parseReadyLine } from "./daemon-protocol";
+import { sendDaemonRequest } from "./remote";
 
 const READY_TIMEOUT_MS = 15_000;
 const STOP_GRACE_MS = 3_000;
-const REQUEST_TIMEOUT_MS = 30_000;
 
 export interface DaemonSupervisorOptions {
 	/** Resolves the binary; returns an error message when there is none. */
@@ -43,9 +43,9 @@ export class DaemonSupervisor {
 		return this.state;
 	}
 
-	/** Port and token of the ready daemon, for main-process clients only. */
-	connection(): { port: number; token: string } | null {
-		return this.state.phase === "ready" ? { port: this.state.port, token: this.token } : null;
+	/** Base URL and token of the ready daemon, for main-process clients only. */
+	connection(): { baseUrl: string; token: string } | null {
+		return this.state.phase === "ready" ? { baseUrl: `http://127.0.0.1:${this.state.port}`, token: this.token } : null;
 	}
 
 	private setState(state: DaemonState): void {
@@ -110,7 +110,7 @@ export class DaemonSupervisor {
 				if (!info || generation !== this.generation) continue;
 				ready = true;
 				clearTimeout(timer);
-				this.setState({ phase: "ready", pid: info.pid, port: info.port, version: info.version, home: this.opts.home });
+				this.setState({ phase: "ready", pid: info.pid, port: info.port, version: info.version, home: this.opts.home, address: `127.0.0.1:${info.port}` });
 				break;
 			}
 		});
@@ -179,36 +179,7 @@ export class DaemonSupervisor {
 				body: { error: "unavailable", code: "DAEMON_NOT_READY", message: "The daemon is not running." },
 			};
 		}
-		const headers: Record<string, string> = { Authorization: `Bearer ${this.token}`, Accept: "application/json" };
-		let body: string | undefined;
-		if (req.body !== undefined) {
-			headers["Content-Type"] = "application/json";
-			body = JSON.stringify(req.body);
-		}
-		try {
-			const res = await fetch(`http://127.0.0.1:${state.port}${req.path}`, {
-				method: req.method,
-				headers,
-				body,
-				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-			});
-			const text = await res.text();
-			let parsed: unknown = null;
-			if (text) {
-				try {
-					parsed = JSON.parse(text);
-				} catch {
-					parsed = { error: "bad_response", code: "INVALID_JSON", message: "The daemon sent a response that is not JSON." };
-				}
-			}
-			return { status: res.status, ok: res.ok, body: parsed };
-		} catch (err) {
-			return {
-				status: 502,
-				ok: false,
-				body: { error: "unavailable", code: "DAEMON_UNREACHABLE", message: err instanceof Error ? err.message : String(err) },
-			};
-		}
+		return sendDaemonRequest(`http://127.0.0.1:${state.port}`, this.token, req);
 	}
 
 	private openLog(): WriteStream | null {

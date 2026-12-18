@@ -18,12 +18,21 @@ export class EventStream {
 	private lastSeq: number | null = null;
 	/** Bumped by start/stop, so an old loop notices it has been replaced. */
 	private generation = 0;
+	/** Which daemon the cursor belongs to: `local`, or the server's URL. */
+	private source: string | null = null;
 
 	constructor(private readonly opts: EventStreamOptions) {}
 
-	start(port: number, token: string): void {
+	/**
+	 * Follows the daemon at `baseUrl`. `source` names which daemon it is (the
+	 * local one keeps its database across restarts on new ports); another
+	 * daemon than before starts again from its head.
+	 */
+	start(baseUrl: string, token: string, source: string): void {
 		this.stop();
-		void this.run(++this.generation, port, token);
+		if (source !== this.source) this.lastSeq = null;
+		this.source = source;
+		void this.run(++this.generation, baseUrl, token);
 	}
 
 	stop(): void {
@@ -32,14 +41,14 @@ export class EventStream {
 		this.abort = null;
 	}
 
-	private async run(generation: number, port: number, token: string): Promise<void> {
+	private async run(generation: number, baseUrl: string, token: string): Promise<void> {
 		let attempt = 0;
 		while (generation === this.generation) {
 			const abort = new AbortController();
 			this.abort = abort;
 			try {
 				const after = this.lastSeq === null ? "latest" : String(this.lastSeq);
-				const res = await fetch(`http://127.0.0.1:${port}/api/v1/events?after=${after}`, {
+				const res = await fetch(`${baseUrl}/api/v1/events?after=${after}`, {
 					headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
 					signal: abort.signal,
 				});

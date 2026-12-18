@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Palette, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
+import { Palette, Server, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/select";
@@ -11,11 +11,13 @@ import { chooseOpenInDefault, chooseOpenInTerminal, loadOpenTargets, useOpenTarg
 import { preferredTarget } from "../../shared/open-in";
 import { MODES, ThemeSwatch } from "./AppearanceMenu";
 import { AppIcon } from "./OpenInButton";
+import { ServerSection } from "./ServerSettings";
 
-type SectionId = "appearance" | "open-in";
+type SectionId = "appearance" | "server" | "open-in";
 
 const SECTIONS: { id: SectionId; label: string; Icon: LucideIcon }[] = [
 	{ id: "appearance", label: "Appearance", Icon: Palette },
+	{ id: "server", label: "Server", Icon: Server },
 	{ id: "open-in", label: "Open in", Icon: SquareArrowOutUpRight },
 ];
 
@@ -128,7 +130,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 							</nav>
 						</aside>
 						<div className="settings-dialog-body @container/pane flex min-h-0 flex-col gap-6 overflow-y-auto px-3 pt-3 pb-4 [grid-area:body] @xl/settings:px-4 @xl/settings:pt-0">
-							{section === "appearance" ? <AppearanceSection /> : <OpenInSection />}
+							{section === "appearance" ? <AppearanceSection /> : section === "server" ? <ServerSection /> : <OpenInSection />}
 						</div>
 					</div>
 				</DialogPrimitive.Content>
@@ -137,7 +139,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 	);
 }
 
-function SettingsGroup({ title, children }: { title?: string; children: ReactNode }) {
+export function SettingsGroup({ title, children }: { title?: string; children: ReactNode }) {
 	return (
 		<section className="flex flex-col gap-(--size-settings-section-inner-gap)">
 			{title ? <h2 className="px-(--settings-row-inset) text-sm font-medium leading-5 text-foreground">{title}</h2> : null}
@@ -147,7 +149,7 @@ function SettingsGroup({ title, children }: { title?: string; children: ReactNod
 }
 
 /** A label, an optional muted line under it, the control at the trailing edge. */
-function SettingsRow({ label, description, children }: { label: string; description?: ReactNode; children: ReactNode }) {
+export function SettingsRow({ label, description, children }: { label: string; description?: ReactNode; children: ReactNode }) {
 	return (
 		// Under 24rem of pane the control drops under its label rather than squeezing it.
 		<div className="settings-row-bar flex-col items-stretch gap-2 @sm/pane:flex-row @sm/pane:items-center @sm/pane:gap-(--size-settings-row-icon-gap)">

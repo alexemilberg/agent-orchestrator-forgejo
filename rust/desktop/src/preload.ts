@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type OrcBridge, type ChangeEvent, type DaemonRequest, type DaemonState, type UpdateState } from "./shared/bridge";
+import { IPC, type OrcBridge, type ChangeEvent, type CloneEvent, type CloneInput, type ConnectionChoice, type ConnectionResult, type ConnectionView, type DaemonRequest, type DaemonState, type UpdateState } from "./shared/bridge";
 import type { ChatWindowTarget } from "./shared/chat-window";
 import type { OpenInResult, OpenTargets } from "./shared/open-in";
 import type { WindowTheme } from "./shared/window-theme";
@@ -15,12 +15,23 @@ const bridge: OrcBridge = {
 		};
 	},
 	restartDaemon: () => ipcRenderer.invoke(IPC.restart),
+	getConnection: () => ipcRenderer.invoke(IPC.connectionGet) as Promise<ConnectionView>,
+	setConnection: (choice: ConnectionChoice) => ipcRenderer.invoke(IPC.connectionSet, choice) as Promise<ConnectionResult>,
 	request: (req: DaemonRequest) => ipcRenderer.invoke(IPC.request, req),
 	onDaemonEvent: (listener) => {
 		const handler = (_event: IpcRendererEvent, change: ChangeEvent) => listener(change);
 		ipcRenderer.on(IPC.event, handler);
 		return () => {
 			ipcRenderer.removeListener(IPC.event, handler);
+		};
+	},
+	startClone: (input: CloneInput) => ipcRenderer.invoke(IPC.cloneStart, input) as Promise<string>,
+	cancelClone: (cloneId: string) => ipcRenderer.invoke(IPC.cloneCancel, cloneId) as Promise<void>,
+	onCloneEvent: (listener) => {
+		const handler = (_event: IpcRendererEvent, cloneId: string, frame: CloneEvent) => listener(cloneId, frame);
+		ipcRenderer.on(IPC.cloneEvent, handler);
+		return () => {
+			ipcRenderer.removeListener(IPC.cloneEvent, handler);
 		};
 	},
 	pickFolder: () => ipcRenderer.invoke(IPC.pickFolder),

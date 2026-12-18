@@ -40,7 +40,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tab, TabStrip } from "@/components/ui/tab";
 import { cn } from "@/lib/utils";
 import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
-import { useConversation, useModels } from "../hooks";
+import { useConversation, useIsRemote, useModels } from "../hooks";
 import { buildTimeline, presentTimeline, queuedMessages, workLabel, type TimelineItem } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
@@ -404,6 +404,7 @@ function DiffTabButton({
 function WorktreeNote({ session }: { session: SessionView }) {
 	const outcome = worktreeOutcome(session);
 	const [error, setError] = useState<string | null>(null);
+	const remote = useIsRemote();
 	if (!outcome) return null;
 	const open = async () => {
 		if (!outcome.folder) return;
@@ -414,7 +415,7 @@ function WorktreeNote({ session }: { session: SessionView }) {
 	return (
 		<div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-4">
 			<Banner tone="info" title={outcome.message}>
-				{outcome.folder ? (
+				{outcome.folder && !remote ? (
 					<div className="flex flex-col items-start gap-1.5 pl-6">
 						<Button variant="secondary" size="sm" onClick={() => void open()}>
 							Open folder
