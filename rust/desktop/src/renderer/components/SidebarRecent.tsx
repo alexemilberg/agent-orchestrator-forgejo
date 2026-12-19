@@ -123,6 +123,8 @@ export function RecentChats({
 									"flex w-full flex-col gap-0.5 rounded-md py-1.5 pr-1.5 text-left text-muted-foreground outline-none",
 									// The card's status as its left edge; the padding gives back the border's width so text lines up.
 									stripe ? cn("border-l-[3px] pl-[9px]", (tint ? EDGE_ON_FILL : EDGE)[stripe]) : "pl-3",
+										// A working chat's edge breathes (styles.css), so a running chat reads as alive.
+										stripe === "working" && "working-edge",
 									"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
 									!s.isTerminated && "group-hover/chat:pr-14 group-has-[:focus-visible]/chat:pr-14",
 									// Each row is a card a shade lighter than the sidebar, so rows read apart; a status fill replaces it.
