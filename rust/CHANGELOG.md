@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.20.0...orc-v0.21.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** group back-to-back tool calls and show thinking inline ([4cd11f6](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4cd11f6e24c6f45edfb960733f012a439cfabd39))
+* **rust:** group back-to-back tool calls and show thinking inline ([56d9b75](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/56d9b75f72ddb47b754a8cd0f9b243871e9ca03b))
+
 ## [0.20.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.19.0...orc-v0.20.0) (2026-12-19)
 
 
