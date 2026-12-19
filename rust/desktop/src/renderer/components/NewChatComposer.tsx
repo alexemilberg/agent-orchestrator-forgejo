@@ -5,6 +5,7 @@ import type { TurnSettings } from "../../shared/bridge";
 import { useModels } from "../hooks";
 import { daemonOf } from "../../shared/daemon-ids";
 import { api } from "../lib/api";
+import { fitDefaults, useChatDefaults } from "../lib/chat-defaults";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { useSlashMenu } from "./SlashCommandMenu";
@@ -39,14 +40,17 @@ export function NewChatComposer({
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [harness, setHarness] = useState("claude-code");
-	const [settings, setSettings] = useState<TurnSettings>({});
+	// What was picked for this chat; the rest comes from the default conversation mode (Settings → Chats).
+	const [picked, setPicked] = useState<TurnSettings>({});
 	// The project's daemon: the chat runs where the project is.
 	const catalog = useModels({ daemonId: daemonOf(projectId), agent: harness }, catalogKey, true);
-	const changeSettings = (change: TurnSettings) => setSettings((s) => ({ ...s, ...change }));
+	const defaults = useChatDefaults();
+	const settings: TurnSettings = { ...fitDefaults(defaults, catalog?.permissionModes), ...picked };
+	const changeSettings = (change: TurnSettings) => setPicked((s) => ({ ...s, ...change }));
 	// Another agent has its own models and modes: start again from its defaults.
 	const changeHarness = (next: string) => {
 		setHarness(next);
-		setSettings({});
+		setPicked({});
 	};
 	const agentName = harnessName(harness);
 	// What this agent last offered in the project: a new chat's agent has not reported its own yet.
