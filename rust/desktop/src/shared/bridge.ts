@@ -300,6 +300,18 @@ export interface ApprovalOption {
 	kind: string;
 }
 
+/** One question the agent asks, with the answers it offers (Claude Code's AskUserQuestion). */
+export interface AgentQuestion {
+	question: string;
+	/** A short label for it (up to 12 characters). */
+	header?: string;
+	multiSelect?: boolean;
+	options: { label: string; description?: string }[];
+}
+
+/** Question text → the chosen label or the user's own words; a list of them for a multi-select question. */
+export type QuestionAnswers = Record<string, string | string[]>;
+
 export interface ConversationActivity {
 	kind: "activity";
 	id: string;
@@ -317,6 +329,10 @@ export interface ConversationActivity {
 		text?: string;
 		options?: ApprovalOption[];
 		decision?: string;
+		/** Rust-only: set on an approval where the agent asks the user to choose answers (Claude Code's AskUserQuestion). */
+		questions?: AgentQuestion[];
+		/** Rust-only: the answers sent with the decision, question text → answer(s). */
+		answers?: QuestionAnswers;
 		entries?: { content: string; status: string; priority: string }[];
 		locations?: string[];
 		[key: string]: unknown;

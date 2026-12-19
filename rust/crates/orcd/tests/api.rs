@@ -2670,6 +2670,86 @@ async fn resolve_first_pending(d: &Daemon, sid: &str, decision: &str) -> Value {
 }
 
 #[tokio::test]
+async fn the_native_driver_asks_questions_and_returns_the_answers() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), native_claude()).await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "questions").await;
+    let sid = spawn_chat(&d, &project_id, "ask me a question").await;
+
+    // The questions wait for the user as an approval that carries them.
+    let conv = wait_for(&d, &sid, "the questions", |c| {
+        activities(c, "approval")
+            .iter()
+            .any(|a| a["status"] == "pending")
+    })
+    .await;
+    let approval = activities(&conv, "approval")[0].clone();
+    assert_eq!(
+        approval["summary"],
+        "Which database should I use? (+1 more)"
+    );
+    let questions = approval["detail"]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2, "{approval:#}");
+    assert_eq!(questions[1]["multiSelect"], true);
+    let options: Vec<&str> = approval["detail"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(options, ["answer", "skip"]);
+    let rid = approval["requestId"].as_str().unwrap();
+    let resolve = |body: Value| {
+        d.json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/approvals/{rid}/resolve"),
+            Some(body),
+        )
+    };
+
+    // Submitting needs an answer to every question; the request keeps waiting.
+    let (status, body) = resolve(json!({ "decisionId": "answer" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "CHAT_ANSWERS_REQUIRED", "{body}");
+    let (status, body) = resolve(json!({
+        "decisionId": "answer",
+        "answers": { "Which database should I use?": "SQLite" },
+    }))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "CHAT_ANSWERS_INVALID", "{body}");
+
+    // The answers reach Claude Code as the tool's `answers`, a list for the multi-select.
+    let answers = json!({
+        "Which database should I use?": "SQLite",
+        "Which parts should I build?": ["API", "Tests"],
+    });
+    let (status, body) = resolve(json!({ "decisionId": "answer", "answers": answers })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let conv = wait_for(&d, &sid, "the answered turn", |c| all_done(c, 1)).await;
+    assert_eq!(
+        texts(&conv, "assistant"),
+        [format!("Answers: {answers}")],
+        "{conv:#}"
+    );
+    let approval = activities(&conv, "approval")[0].clone();
+    assert_eq!(approval["status"], "resolved");
+    assert_eq!(approval["detail"]["decision"], "answer");
+    assert_eq!(approval["detail"]["answers"], answers);
+
+    // Skipping needs no answers and tells the agent so.
+    assert_eq!(
+        send(&d, &sid, "another question").await,
+        StatusCode::ACCEPTED
+    );
+    resolve_first_pending(&d, &sid, "skip").await;
+    let conv = wait_for(&d, &sid, "the skipped turn", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "assistant").last().unwrap(), "Skipped.");
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn the_native_driver_chats_edits_asks_and_stops() {
     let home = tempfile::tempdir().unwrap();
     let d = Daemon::start_in(home.path().join("orcd"), native_claude()).await;
