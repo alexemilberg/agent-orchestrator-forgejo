@@ -1460,7 +1460,7 @@ async fn marking_a_chat_done_and_reopening_it() {
     let (status, body) = d.json(reqwest::Method::POST, &done, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["session"]["status"], "done");
-    assert_eq!(body["session"]["displayStatus"], "Done");
+    assert_eq!(body["session"]["displayStatus"], "Archived");
     let at = body["session"]["doneAt"].clone();
     assert!(at.is_string(), "{body}");
     // Marking it again keeps the first mark.
@@ -1492,6 +1492,71 @@ async fn marking_a_chat_done_and_reopening_it() {
         .json(reqwest::Method::POST, "/sessions/nope-1/done", None)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn finishing_a_chat_schedules_its_end_and_can_be_taken_back() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "finishing-later").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    let finish = format!("/sessions/{sid}/finish");
+
+    let before = chrono::Utc::now();
+    let (status, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "done");
+    assert_eq!(body["session"]["displayStatus"], "Done");
+    assert_eq!(body["session"]["isTerminated"], false, "nothing ends yet");
+    let at = body["session"]["endsAt"].clone();
+    let ends: chrono::DateTime<chrono::Utc> = at.as_str().expect("endsAt").parse().unwrap();
+    let delay = ends - before;
+    assert!(
+        delay > chrono::TimeDelta::hours(11)
+            && delay <= chrono::TimeDelta::hours(12) + chrono::TimeDelta::minutes(1),
+        "ends in about 12 hours: {body}"
+    );
+    // Finishing it again keeps the first time.
+    let (_, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert_eq!(body["session"]["endsAt"], at);
+
+    // Taking it back.
+    let (status, body) = d.json(reqwest::Method::DELETE, &finish, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "idle");
+    assert!(body["session"].get("endsAt").is_none(), "{body}");
+
+    // Archived and done are exclusive: finishing an archived chat unarchives
+    // it, so taking it back leaves it open; archiving calls off the end.
+    let done = format!("/sessions/{sid}/done");
+    d.json(reqwest::Method::POST, &done, None).await;
+    let (_, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert!(body["session"].get("doneAt").is_none(), "{body}");
+    assert!(body["session"]["endsAt"].is_string(), "{body}");
+    let (_, body) = d.json(reqwest::Method::DELETE, &finish, None).await;
+    assert_eq!(body["session"]["status"], "idle", "{body}");
+    d.json(reqwest::Method::POST, &finish, None).await;
+    let (_, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert!(body["session"].get("endsAt").is_none(), "{body}");
+    assert_eq!(body["session"]["displayStatus"], "Archived", "{body}");
+    d.json(reqwest::Method::DELETE, &done, None).await;
+
+    // A message takes it back too.
+    d.json(reqwest::Method::POST, &finish, None).await;
+    send(&d, &sid, "one more thing").await;
+    assert!(session(&d, &sid).await.get("endsAt").is_none());
+    wait_for(&d, &sid, "the second turn", |c| all_done(c, 2)).await;
+
+    // An ended chat cannot be finished.
+    d.json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    let (status, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SESSION_TERMINATED"))
+    );
     d.stop().await;
 }
 

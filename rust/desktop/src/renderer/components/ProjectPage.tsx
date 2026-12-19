@@ -10,7 +10,7 @@ import { useDaemonEvents } from "../hooks";
 import { DetailList, DetailRow, Page, type Notice } from "./PageLayout";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { NewChatComposer } from "./NewChatComposer";
-import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude Code" };
 
@@ -150,7 +150,7 @@ function RemoveProjectButton({ summary, onRemoved }: { summary: ProjectSummary; 
 }
 
 function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: string; sessions: SessionView[]; disabled: boolean; onOpen: (id: string) => void }) {
-	const { open, done, ended } = useMemo(() => splitChats(sessions), [sessions]);
+	const { open, archived, done } = useMemo(() => splitChats(sessions), [sessions]);
 
 	return (
 		<section aria-labelledby="chats-heading" className="flex flex-col gap-3">
@@ -162,10 +162,10 @@ function ChatsSection({ projectId, sessions, disabled, onOpen }: { projectId: st
 			{open.length > 0 ? (
 				<ChatList sessions={open} onOpen={onOpen} />
 			) : (
-				<p className="m-0 text-label text-muted-foreground">{done.length + ended.length > 0 ? "No open chats." : "No chats yet."}</p>
+				<p className="m-0 text-label text-muted-foreground">{archived.length + done.length > 0 ? "No open chats." : "No chats yet."}</p>
 			)}
+			{archived.length > 0 ? <FoldedChats label="Archived" sessions={archived} onOpen={onOpen} /> : null}
 			{done.length > 0 ? <FoldedChats label="Done" sessions={done} onOpen={onOpen} /> : null}
-			{ended.length > 0 ? <FoldedChats label="Ended" sessions={ended} onOpen={onOpen} /> : null}
 		</section>
 	);
 }
@@ -183,7 +183,7 @@ function ChatList({ sessions, onOpen, id }: { sessions: SessionView[]; onOpen: (
 						>
 							<SessionGlyph session={s} />
 							<span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
-							<span className="shrink-0 text-caption text-muted-foreground">{s.displayStatus}</span>
+							<span className="shrink-0 text-caption text-muted-foreground">{statusText(s)}</span>
 						</button>
 					</li>
 				</ChatContextMenu>
@@ -192,7 +192,7 @@ function ChatList({ sessions, onOpen, id }: { sessions: SessionView[]; onOpen: (
 	);
 }
 
-/** Done or ended chats, which the sidebar hides; folded away until asked for. */
+/** Archived or done (ended) chats, which the sidebar hides; folded away until asked for. */
 function FoldedChats({ label, sessions, onOpen }: { label: string; sessions: SessionView[]; onOpen: (id: string) => void }) {
 	const [shown, setShown] = useState(false);
 	const listId = useId();

@@ -544,6 +544,7 @@ mod tests {
             last_activity_at: now,
             hibernated_at: None,
             done_at: None,
+            ends_at: None,
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),
@@ -884,6 +885,64 @@ mod tests {
             ["p-1", "p-3", "p-2"],
             "latest message first; a chat without one counts from its creation"
         );
+    }
+
+    #[tokio::test]
+    async fn scheduled_ends_come_due_and_can_be_called_off() {
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let hour = chrono::TimeDelta::hours(1);
+        let schedule = |at: Option<DateTime<Utc>>| SessionPatch {
+            ends_at: Some(at),
+            ..Default::default()
+        };
+        let (due, _) = store
+            .write(move |c| {
+                for (id, n) in [("p-1", 1), ("p-2", 2), ("p-3", 3), ("p-4", 4)] {
+                    sessions::insert(c, &session(id, "p", n))?;
+                }
+                // Due an hour ago, due in an hour, called off, and due but already ended.
+                let p1 = sessions::update(c, "p-1", &schedule(Some(now - hour)), now)?.unwrap();
+                assert_eq!(
+                    p1.ends_at.map(|t| t.timestamp_micros()),
+                    Some((now - hour).timestamp_micros())
+                );
+                sessions::update(c, "p-2", &schedule(Some(now + hour)), now)?;
+                sessions::update(c, "p-3", &schedule(Some(now - hour)), now)?;
+                let p3 = sessions::update(c, "p-3", &schedule(None), now)?.unwrap();
+                assert!(p3.ends_at.is_none());
+                sessions::update(c, "p-4", &schedule(Some(now - hour)), now)?;
+                sessions::update(
+                    c,
+                    "p-4",
+                    &SessionPatch {
+                        is_terminated: Some(true),
+                        ..Default::default()
+                    },
+                    now,
+                )?;
+                // A patch that does not mention it leaves the schedule alone.
+                let p2 = sessions::update(
+                    c,
+                    "p-2",
+                    &SessionPatch {
+                        display_name: Some("x".into()),
+                        ..Default::default()
+                    },
+                    now,
+                )?
+                .unwrap();
+                assert!(p2.ends_at.is_some());
+                Ok((sessions::due_to_end(c, now)?, vec![]))
+            })
+            .await
+            .unwrap();
+        assert_eq!(due, ["p-1"]);
+        let later = store
+            .read(move |c| sessions::due_to_end(c, now + hour * 2))
+            .await
+            .unwrap();
+        assert_eq!(later, ["p-1", "p-2"]);
     }
 
     #[tokio::test]

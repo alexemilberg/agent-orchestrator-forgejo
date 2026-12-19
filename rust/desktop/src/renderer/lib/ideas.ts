@@ -16,17 +16,23 @@ export interface Idea {
 	/** The chat started from it (qualified id): set once it moves to Started. */
 	sessionId?: string;
 	startedAt?: string;
+	/** Taken off the board as done or as not going to be done; it sits in that lane until reopened. */
+	closed?: Closed;
+	closedAt?: string;
 }
 
-export type Lane = "ideas" | "started";
+export type Closed = "done" | "wont_do";
+export type Lane = "ideas" | "started" | Closed;
 
 export const LANES: readonly { id: Lane; name: string }[] = [
 	{ id: "ideas", name: "Ideas" },
 	{ id: "started", name: "Started" },
+	{ id: "done", name: "Done" },
+	{ id: "wont_do", name: "Won't do" },
 ];
 
-export function laneOf(idea: Pick<Idea, "sessionId">): Lane {
-	return idea.sessionId ? "started" : "ideas";
+export function laneOf(idea: Pick<Idea, "sessionId" | "closed">): Lane {
+	return idea.closed ?? (idea.sessionId ? "started" : "ideas");
 }
 
 /** The idea's first non-empty line: its card title. */
@@ -45,7 +51,14 @@ export function ideaBody(text: string): string {
 	return lines.slice(1).join("\n").trim();
 }
 
-/** New ideas go on top, where the composer is. */
+/** An idea's text from its title and description: the title line, a blank line, then the description. */
+export function joinIdea(title: string, body: string): string {
+	const t = title.trim().replace(/\s*\n\s*/g, " ");
+	const b = body.trim();
+	return b ? `${t}\n\n${b}` : t;
+}
+
+/** New ideas go on top of the Ideas lane. */
 export function addIdea(list: readonly Idea[], idea: Idea): Idea[] {
 	return [idea, ...list];
 }
@@ -72,7 +85,26 @@ export function moveIdea(list: readonly Idea[], id: string, beforeId: string | n
 export function markStarted(list: readonly Idea[], id: string, projectId: string, sessionId: string, now: string): Idea[] {
 	const idea = list.find((i) => i.id === id);
 	if (!idea) return [...list];
-	return [{ ...idea, projectId, sessionId, startedAt: now }, ...list.filter((i) => i.id !== id)];
+	return [{ ...opened(idea), projectId, sessionId, startedAt: now }, ...list.filter((i) => i.id !== id)];
+}
+
+function opened(idea: Idea): Idea {
+	const next = { ...idea };
+	delete next.closed;
+	delete next.closedAt;
+	return next;
+}
+
+/** Takes the idea off the board as done or won't do: it moves to that lane, newest first. */
+export function closeIdea(list: readonly Idea[], id: string, as: Closed, now: string): Idea[] {
+	const idea = list.find((i) => i.id === id);
+	if (!idea) return [...list];
+	return [{ ...idea, closed: as, closedAt: now }, ...list.filter((i) => i.id !== id)];
+}
+
+/** Puts a closed idea back: to Started when it has a chat, otherwise to Ideas. It keeps its place in the list. */
+export function reopenIdea(list: readonly Idea[], id: string): Idea[] {
+	return list.map((i) => (i.id === id ? opened(i) : i));
 }
 
 /** Reads a stored list, keeping only well-formed ideas. */
@@ -94,6 +126,10 @@ export function parseIdeas(raw: string | null): Idea[] {
 		if (typeof o.sessionId === "string") {
 			idea.sessionId = o.sessionId;
 			if (typeof o.startedAt === "string") idea.startedAt = o.startedAt;
+		}
+		if (o.closed === "done" || o.closed === "wont_do") {
+			idea.closed = o.closed;
+			if (typeof o.closedAt === "string") idea.closedAt = o.closedAt;
 		}
 		out.push(idea);
 	}

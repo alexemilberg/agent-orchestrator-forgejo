@@ -7,10 +7,9 @@ import { cn } from "@/lib/utils";
 import type { DaemonInfo, ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../../shared/daemon-ids";
 import { daemonsLabel, overallState, StatusGlyph, statusLabel } from "./DaemonPanel";
-import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
-import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { ChatRowActions, RecentChats } from "./SidebarRecent";
 import { setSidebarLayout, useSidebarLayout } from "../lib/recent-chats";
@@ -87,8 +86,6 @@ export function Sidebar({
 	const groups: { daemon: DaemonInfo | null; projects: ProjectSummary[] }[] =
 		daemons && daemons.length > 1 ? daemons.map((d) => ({ daemon: d, projects: projects.filter((p) => daemonOf(p.id) === d.id) })) : [{ daemon: null, projects }];
 	const [width, setWidth, saveWidth] = useSidebarWidth();
-	/** The chat whose End chat confirmation is open. */
-	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
 	const layout = useSidebarLayout();
 	const flat = layout === "recent";
 
@@ -170,7 +167,7 @@ export function Sidebar({
 											<button
 												type="button"
 												aria-current={current ? "page" : undefined}
-												title={`${title} (${s.displayStatus})`}
+												title={`${title} (${statusText(s)})`}
 												onClick={() => onSelectSession(project.id, s.id)}
 												className={cn(
 													"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
@@ -185,7 +182,7 @@ export function Sidebar({
 												<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
 												<span className="truncate">{title}</span>
 											</button>
-											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} onEnd={() => setEnding({ id: s.id, title })} /> : null}
+											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} /> : null}
 										</li>
 									</ChatContextMenu>
 								);
@@ -281,7 +278,6 @@ export function Sidebar({
 								unseenChats={unseenChats}
 								selectedSessionId={selectedSessionId}
 								onSelectSession={onSelectSession}
-								onEnd={setEnding}
 							/>
 						)
 					) : groups.length === 1 && groups[0].daemon === null ? (
@@ -339,10 +335,6 @@ export function Sidebar({
 					<Settings aria-hidden className="size-3.5" />
 				</Button>
 			</div>
-
-			{ending ? (
-				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
-			) : null}
 		</aside>
 	);
 }

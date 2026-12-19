@@ -68,6 +68,8 @@ pub async fn serve(
         paths.data_dir.join("worktrees"),
     );
     sessions.recover().await?;
+    // Chats marked done end once their time comes, also those due while the daemon was down.
+    sessions.spawn_end_sweeper();
 
     let token = match opts.token {
         Some(t) if t.len() >= MIN_TOKEN_LEN => t,

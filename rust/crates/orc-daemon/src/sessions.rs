@@ -29,7 +29,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use orc_acp::{Prompt, PromptImage};
 use orc_store::conversation::{self, NewMessage};
 use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
@@ -68,6 +68,10 @@ pub struct Sessions {
     /// that exits late cannot unregister the one that replaced it.
     live: Mutex<HashMap<String, (u64, mpsc::UnboundedSender<Command>)>>,
     generation: AtomicU64,
+    /// Held while a scheduled end is checked and carried out, and while one
+    /// is called off (a message, Undo), so a chat whose end was just called
+    /// off is never ended.
+    end_lock: tokio::sync::Mutex<()>,
     me: Weak<Sessions>,
 }
 
@@ -128,6 +132,13 @@ pub const MAX_ATTACHMENT_BASE64: usize = 5 * 1024 * 1024;
 const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
 /// The largest send request: every image at its limit, plus the text.
 pub const MAX_SEND_BODY: usize = MAX_ATTACHMENTS * MAX_ATTACHMENT_BASE64 + 1024 * 1024;
+
+/// How long a chat marked done waits before the daemon ends it for good: a
+/// mistaken click can still be taken back, and the worktree outlives the day.
+pub const END_DELAY: chrono::TimeDelta = chrono::TimeDelta::hours(12);
+
+/// How often the daemon looks for chats whose end is due.
+const END_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Refuses images an agent would not take (the Go daemon's error codes).
 fn check_attachments(images: &[ImageInput]) -> Result<(), ApiError> {
@@ -234,6 +245,7 @@ impl Sessions {
             worktrees: Worktrees::new(worktrees_root),
             live: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            end_lock: tokio::sync::Mutex::new(()),
             me: me.clone(),
         })
     }
@@ -485,6 +497,7 @@ impl Sessions {
                     last_activity_at: now,
                     hibernated_at: None,
                     done_at: None,
+                    ends_at: None,
                     model: wanted.model.unwrap_or_default(),
                     permission_mode: wanted.mode.unwrap_or_default(),
                     config_options: String::new(),
@@ -699,15 +712,17 @@ impl Sessions {
         Ok(())
     }
 
-    /// Marks a chat done, or reopens it. Only the label changes: a running
-    /// agent keeps running, and a message reopens the chat. An ended chat
-    /// cannot be marked done; it can still be reopened.
+    /// Archives a chat (the API calls it done), or reopens it. Only the label
+    /// changes: a running agent keeps running, and a message reopens the chat.
+    /// Archiving calls off a scheduled end: the two are exclusive. An ended
+    /// chat cannot be archived; it can still be reopened.
     pub async fn set_done(&self, id: &str, done: bool) -> Result<Value, ApiError> {
+        let _calling_off = self.end_lock.lock().await;
         let session = self.load(id).await?;
         if done && session.is_terminated {
             return Err(terminated());
         }
-        if session.done_at.is_some() == done {
+        if session.done_at.is_some() == done && !(done && session.ends_at.is_some()) {
             return Ok(session_view(&session));
         }
         let sid = id.to_string();
@@ -716,6 +731,7 @@ impl Sessions {
             .write(move |c| {
                 let patch = SessionPatch {
                     done: Some(done),
+                    ends_at: done.then_some(None),
                     ..Default::default()
                 };
                 let session = sessions::update(c, &sid, &patch, Utc::now())?
@@ -725,6 +741,92 @@ impl Sessions {
             .await
             .map_err(internal)?;
         Ok(session_view(&session))
+    }
+
+    /// Marks a chat done for good, or takes that back: `Some` schedules the
+    /// chat to end at that time (the agent stops and the worktree is cleaned
+    /// up, as `terminate` does), `None` cancels it. Nothing else happens
+    /// until then; a message cancels it too. Scheduling unarchives the chat:
+    /// the two are exclusive, so taking it back always reopens it. An ended
+    /// chat cannot be scheduled.
+    pub async fn schedule_end(
+        &self,
+        id: &str,
+        at: Option<DateTime<Utc>>,
+    ) -> Result<Value, ApiError> {
+        let _calling_off = self.end_lock.lock().await;
+        let session = self.load(id).await?;
+        if session.is_terminated {
+            return Err(terminated());
+        }
+        // An earlier schedule keeps its time.
+        if at.is_some() == session.ends_at.is_some() && !(at.is_some() && session.done_at.is_some())
+        {
+            return Ok(session_view(&session));
+        }
+        let sid = id.to_string();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                let patch = SessionPatch {
+                    ends_at: Some(at),
+                    done: at.is_some().then_some(false),
+                    ..Default::default()
+                };
+                let session = sessions::update(c, &sid, &patch, Utc::now())?
+                    .ok_or_else(|| anyhow::anyhow!("session vanished"))?;
+                Ok((session, updated_event(c, &sid)?))
+            })
+            .await
+            .map_err(internal)?;
+        Ok(session_view(&session))
+    }
+
+    /// Ends the chats whose scheduled end is at or before `now`. Returns their ids.
+    pub async fn end_due(&self, now: DateTime<Utc>) -> Vec<String> {
+        let due = match self.store.read(move |c| sessions::due_to_end(c, now)).await {
+            Ok(ids) => ids,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not read the chats due to end");
+                return Vec::new();
+            }
+        };
+        let mut ended = Vec::new();
+        for id in due {
+            // Checked again under the lock: a message or Undo since the read calls it off.
+            let _ending = self.end_lock.lock().await;
+            let still_due = matches!(
+                self.load(&id).await,
+                Ok(s) if !s.is_terminated && s.ends_at.is_some_and(|at| at <= now)
+            );
+            if !still_due {
+                continue;
+            }
+            match self.terminate(&id).await {
+                Ok(()) => ended.push(id),
+                Err(err) => {
+                    tracing::warn!(session = %id, error = ?err, "could not end a chat marked done")
+                }
+            }
+        }
+        ended
+    }
+
+    /// Every minute, ends the chats marked done whose time has come (see `schedule_end`).
+    pub fn spawn_end_sweeper(&self) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(END_SWEEP_INTERVAL);
+            loop {
+                tick.tick().await;
+                let ended = me.end_due(Utc::now()).await;
+                if !ended.is_empty() {
+                    tracing::info!(count = ended.len(), "ended chats marked done");
+                }
+            }
+        });
     }
 
     /// Ends every chat of a removed project.
@@ -878,19 +980,27 @@ impl Sessions {
                 .collect(),
         };
         let (sid, turn, cid) = (id.to_string(), turn_id.clone(), client_id);
-        // A message reopens a chat that was marked done.
+        // A message reopens a chat that was archived, and calls off a scheduled end.
         let reopen = session.done_at.is_some();
+        // Under the end lock, and read inside the write: the sweeper may be ending it right now.
+        let calling_off = self.end_lock.lock().await;
+        if self.load(id).await?.is_terminated {
+            // The sweeper ended it just before this message got the lock.
+            return Err(terminated());
+        }
         let (prompt, _) = self
             .store
             .write(move |c| {
+                let unschedule = sessions::get(c, &sid)?.is_some_and(|s| s.ends_at.is_some());
                 add_user_turn(c, &sid, &turn, &prompt.text, &cid, &prompt.images)?;
-                if restart || reopen {
+                if restart || reopen || unschedule {
                     sessions::update(
                         c,
                         &sid,
                         &SessionPatch {
                             activity_state: restart.then(|| activity::STARTING.into()),
                             done: reopen.then_some(false),
+                            ends_at: unschedule.then_some(None),
                             ..Default::default()
                         },
                         Utc::now(),
@@ -900,6 +1010,7 @@ impl Sessions {
             })
             .await
             .map_err(internal)?;
+        drop(calling_off);
 
         // Hand the turn to the running agent, or start one with it. Checked
         // again under the lock: another message may have started it meanwhile.
@@ -1367,8 +1478,10 @@ pub fn session_view(s: &SessionRecord) -> Value {
         match s.activity_state.as_str() {
             activity::WAITING_INPUT => ("needs_input", "Needs input"),
             activity::ACTIVE | activity::STARTING => ("working", "Working"),
-            // Marked done: says so once the agent is not busy or asking.
-            _ if s.done_at.is_some() => ("done", "Done"),
+            // Done (its end is scheduled) or archived (the API calls that done): says
+            // so once the agent is not busy or asking. Both leave the sidebar.
+            _ if s.ends_at.is_some() => ("done", "Done"),
+            _ if s.done_at.is_some() => ("done", "Archived"),
             activity::EXITED => ("exited", "Exited"),
             _ => ("idle", "Idle"),
         }
@@ -1418,6 +1531,9 @@ pub fn session_view(s: &SessionRecord) -> Value {
     }
     if let Some(at) = s.hibernated_at {
         view["hibernatedAt"] = json!(at);
+    }
+    if let Some(at) = s.ends_at {
+        view["endsAt"] = json!(at);
     }
     if let Some(at) = s.done_at {
         view["doneAt"] = json!(at);
@@ -1637,6 +1753,26 @@ pub async fn reopen_handler(
     Ok(Json(json!({ "session": s.set_done(&id, false).await? })))
 }
 
+/// `POST /api/v1/sessions/{id}/finish`: marks the chat done; the daemon ends
+/// it after `END_DELAY` → `{session}` (with `endsAt`).
+pub async fn finish_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let at = Utc::now() + END_DELAY;
+    Ok(Json(
+        json!({ "session": s.schedule_end(&id, Some(at)).await? }),
+    ))
+}
+
+/// `DELETE /api/v1/sessions/{id}/finish`: takes back marking it done → `{session}`.
+pub async fn unfinish_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "session": s.schedule_end(&id, None).await? })))
+}
+
 pub async fn conversation_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
@@ -1783,6 +1919,7 @@ mod tests {
             last_activity_at: now,
             hibernated_at: None,
             done_at: None,
+            ends_at: None,
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),

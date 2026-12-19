@@ -4,12 +4,14 @@ import { daemonOf } from "../shared/daemon-ids";
 import { useAllSessions, useDaemons, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
+import { usePruneIdeas } from "./lib/board";
 import { onChatClosed } from "./lib/closed-chats";
 import { BoardPage } from "./components/BoardPage";
 import { ChatPage } from "./components/ChatPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
 import { NewChatHost } from "./components/NewChatDialog";
+import { ArchiveChatHost } from "./components/EndChat";
 import { AddProjectDialog, type RegisterProject } from "./components/AddProjectDialog";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
@@ -60,6 +62,8 @@ export function App() {
 	);
 	// Here, not in the sidebar: a hidden sidebar unmounts, and chats still finish meanwhile.
 	const unseenChats = useUnseenChats(allSessions, view.kind === "session" ? view.id : null);
+	// Here too: the board's stored ideas are tidied whether or not it is open.
+	usePruneIdeas(allSessions);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
 	// Leave a page once its daemon's list, loaded after the page opened, no
@@ -212,6 +216,7 @@ export function App() {
 					preferredDaemonId={viewDaemonId}
 					register={registerProject}
 				/>
+				<ArchiveChatHost />
 				<NewChatHost
 					projects={projects}
 					currentProjectId={project?.id ?? null}

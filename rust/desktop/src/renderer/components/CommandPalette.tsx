@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	AppWindow,
 	CircleCheck,
+	Archive,
+	ArchiveArrowUp,
 	CircleStop,
 	Copy,
 	FolderOpen,
@@ -9,9 +11,9 @@ import {
 	Monitor,
 	Moon,
 	PanelLeft,
-	RotateCcw,
 	Settings,
 	Sun,
+	Undo2,
 	SquareKanban,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -19,12 +21,12 @@ import type { ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
 import { anotherDialogOpen } from "../lib/dialogs";
-import { isDone } from "../lib/ended-chats";
+import { endsAtLabel, isDone, isFinished } from "../lib/ended-chats";
 import { filterEntries, GROUP_LABELS, type PaletteEntry } from "../lib/palette";
 import { isPaletteShortcut, newChatShortcutLabel, settingsShortcutLabel, shortcutLabel } from "../lib/shortcuts";
 import { setThemeMode } from "../lib/theme";
-import { openChatInNewWindow, setChatDone } from "./ChatContextMenu";
-import { EndChatDialog } from "./EndChat";
+import { openChatInNewWindow } from "./ChatContextMenu";
+import { archiveChat, EndChatDialog, setChatFinished, unarchiveChat } from "./EndChat";
 import { COMMAND_SURFACE, CommandList, type CommandItem } from "./CommandList";
 import { sessionTitle } from "./SessionStatus";
 import { openSettings } from "./SettingsDialog";
@@ -158,11 +160,16 @@ function buildItems({
 	// This chat: what its right-click menu offers, and its branch.
 	const s = currentSession;
 	if (s) {
-		if (!s.isTerminated) {
+		if (s.isTerminated) {
+			// Nothing to change on an ended chat.
+		} else if (s.endsAt) {
+			items.push({ id: "chat:undo-done", group: "chat", label: "Undo done", keywords: ["reopen", "keep"], whenEmpty: true, icon: Undo2, hint: `Ends ${endsAtLabel(s.endsAt)}`, run: () => void setChatFinished(s, false) });
+		} else {
 			items.push(
+				{ id: "chat:done", group: "chat", label: "Mark chat as done", keywords: ["end", "finish", "complete"], whenEmpty: true, icon: CircleCheck, hint: "Ends in 12 h", run: () => void setChatFinished(s, true) },
 				s.doneAt
-					? { id: "chat:reopen", group: "chat", label: "Reopen chat", keywords: ["undone"], whenEmpty: true, icon: RotateCcw, run: () => void setChatDone(s, false) }
-					: { id: "chat:done", group: "chat", label: "Mark chat as done", keywords: ["finish", "complete"], whenEmpty: true, icon: CircleCheck, run: () => void setChatDone(s, true) },
+					? { id: "chat:unarchive", group: "chat", label: "Unarchive chat", keywords: ["reopen", "restore"], whenEmpty: true, icon: ArchiveArrowUp, run: () => void unarchiveChat(s) }
+					: { id: "chat:archive", group: "chat", label: "Archive chat…", keywords: ["hide", "keep"], whenEmpty: true, icon: Archive, run: () => archiveChat(s) },
 			);
 		}
 		items.push({ id: "chat:window", group: "chat", label: "Open chat in new window", whenEmpty: true, icon: AppWindow, run: () => openChatInNewWindow(s) });
@@ -170,16 +177,17 @@ function buildItems({
 			const branch = s.branch;
 			items.push({ id: "chat:branch", group: "chat", label: "Copy branch name", keywords: [branch], icon: Copy, hint: branch, run: () => void getBridge().copyText(branch) });
 		}
-		if (!s.isTerminated) {
-			items.push({ id: "chat:end", group: "chat", label: "End chat…", keywords: ["stop", "terminate", "kill"], icon: CircleStop, run: () => onEnd(s) });
+		// Only for a chat marked done: one that should not wait out its 12 hours.
+		if (s.endsAt && !s.isTerminated) {
+			items.push({ id: "chat:end", group: "chat", label: "End chat now…", keywords: ["stop", "terminate", "kill", "remove worktree"], icon: CircleStop, run: () => onEnd(s) });
 		}
 	}
 
-	// Chats: open ones show with nothing typed; done and ended ones only when searched for.
+	// Chats: open ones show with nothing typed; archived and done ones only when searched for.
 	for (const c of sessions) {
 		const project = byId.get(c.projectId);
-		const tier = c.isTerminated ? 2 : isDone(c) ? 1 : 0;
-		const state = c.isTerminated ? "Ended" : isDone(c) ? "Done" : null;
+		const tier = isFinished(c) ? 2 : isDone(c) ? 1 : 0;
+		const state = isFinished(c) ? "Done" : isDone(c) ? "Archived" : null;
 		items.push({
 			id: `session:${c.id}`,
 			group: "chats",
