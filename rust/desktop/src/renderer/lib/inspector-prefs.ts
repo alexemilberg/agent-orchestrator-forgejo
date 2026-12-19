@@ -2,9 +2,12 @@
  * The details rail's saved choices. How wide it is is one preference for the
  * whole window. Whether it is open, and which of its sections are open,
  * belongs to the chat: leaving one and coming back shows it as it was left.
+ * A new chat starts with the rail closed.
  *
- * An older build stored a single open flag for every chat. That flag is the
- * starting point for a chat that has no record of its own.
+ * Older builds stored a shared top-level open flag, and a chat that matched it
+ * had no record of its own. When that flag was open, the first load by this
+ * build stamps `openBefore`: chats created before then keep starting open, so
+ * nobody's rail closes under them on upgrade. A closed flag needs no stamp.
  */
 
 export const INSPECTOR_PREFS_KEY = "orc.chat-inspector";
@@ -15,6 +18,12 @@ export const INSPECTOR_DEFAULT_WIDTH = 300;
 export const INSPECTOR_SECTIONS = ["status", "plan", "files", "activity", "workspace"] as const;
 export type InspectorSection = (typeof INSPECTOR_SECTIONS)[number];
 
+/** The chat a rail belongs to. `createdAt` decides its default for chats from before the upgrade. */
+export interface RailChat {
+	id: string;
+	createdAt?: string;
+}
+
 export interface SessionRail {
 	open: boolean;
 	sections: Record<InspectorSection, boolean>;
@@ -22,8 +31,8 @@ export interface SessionRail {
 
 export interface InspectorPrefsFile {
 	width: number;
-	/** Open state for a chat that has no record of its own. */
-	defaultOpen: boolean;
+	/** Epoch ms. Chats created before this start open; set only when migrating an open legacy flag. */
+	openBefore?: number;
 	sessions: Record<string, SessionRail>;
 }
 
@@ -44,7 +53,7 @@ export function clampInspectorWidth(value: unknown): number {
 	return Math.round(Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, value)));
 }
 
-export function parseInspectorPrefs(raw: string | null): InspectorPrefsFile {
+export function parseInspectorPrefs(raw: string | null, now: number = Date.now()): InspectorPrefsFile {
 	const empty = emptyPrefs();
 	if (!raw) return empty;
 	let stored: unknown;
@@ -55,39 +64,52 @@ export function parseInspectorPrefs(raw: string | null): InspectorPrefsFile {
 	}
 	if (!stored || typeof stored !== "object" || Array.isArray(stored)) return empty;
 	const obj = stored as Record<string, unknown>;
-	const defaultOpen = typeof obj.open === "boolean" ? obj.open : true;
-	return {
+	const legacyOpen = obj.open === true;
+	let openBefore: number | undefined;
+	if (legacyOpen) openBefore = now;
+	else if (obj.open === undefined && typeof obj.openBefore === "number" && Number.isFinite(obj.openBefore)) {
+		openBefore = obj.openBefore;
+	}
+	const prefs: InspectorPrefsFile = {
 		width: clampInspectorWidth(obj.width),
-		defaultOpen,
-		sessions: parseSessions(obj.sessions, defaultOpen),
+		sessions: parseSessions(obj.sessions, legacyOpen, openBefore === undefined),
 	};
+	if (openBefore !== undefined) prefs.openBefore = openBefore;
+	return prefs;
 }
 
-export function sessionRail(prefs: InspectorPrefsFile, sessionId: string): SessionRail {
-	const stored = prefs.sessions[sessionId];
-	if (!stored) return { open: prefs.defaultOpen, sections: defaultSections() };
+/** Whether a chat with no record of its own starts with the rail open. */
+export function defaultOpen(prefs: InspectorPrefsFile, chat: RailChat): boolean {
+	if (prefs.openBefore === undefined || !chat.createdAt) return false;
+	const created = Date.parse(chat.createdAt);
+	return Number.isFinite(created) && created < prefs.openBefore;
+}
+
+export function sessionRail(prefs: InspectorPrefsFile, chat: RailChat): SessionRail {
+	const stored = prefs.sessions[chat.id];
+	if (!stored) return { open: defaultOpen(prefs, chat), sections: defaultSections() };
 	return { open: stored.open, sections: { ...stored.sections } };
 }
 
-export function railView(prefs: InspectorPrefsFile, sessionId: string): RailView {
-	const rail = sessionRail(prefs, sessionId);
+export function railView(prefs: InspectorPrefsFile, chat: RailChat): RailView {
+	const rail = sessionRail(prefs, chat);
 	return { width: prefs.width, open: rail.open, sections: rail.sections };
 }
 
-/** Remembers whether this chat's rail is open. A chat put back to the default, with every section open, drops its record. */
-export function withSessionOpen(prefs: InspectorPrefsFile, sessionId: string, open: boolean): InspectorPrefsFile {
-	if (!sessionId) return prefs;
-	const current = sessionRail(prefs, sessionId);
+/** Remembers whether this chat's rail is open. A chat put back to its default, with every section open, drops its record. */
+export function withSessionOpen(prefs: InspectorPrefsFile, chat: RailChat, open: boolean): InspectorPrefsFile {
+	if (!chat.id) return prefs;
+	const current = sessionRail(prefs, chat);
 	if (current.open === open) return prefs;
-	return remember(prefs, sessionId, { open, sections: current.sections });
+	return remember(prefs, chat, { open, sections: current.sections });
 }
 
 /** Collapses or expands one section of this chat's rail, leaving every other chat alone. */
-export function withSectionToggled(prefs: InspectorPrefsFile, sessionId: string, section: InspectorSection): InspectorPrefsFile {
-	if (!sessionId || !INSPECTOR_SECTIONS.includes(section)) return prefs;
-	const current = sessionRail(prefs, sessionId);
+export function withSectionToggled(prefs: InspectorPrefsFile, chat: RailChat, section: InspectorSection): InspectorPrefsFile {
+	if (!chat.id || !INSPECTOR_SECTIONS.includes(section)) return prefs;
+	const current = sessionRail(prefs, chat);
 	const sections = { ...current.sections, [section]: !current.sections[section] };
-	return remember(prefs, sessionId, { open: current.open, sections });
+	return remember(prefs, chat, { open: current.open, sections });
 }
 
 /** Remembers the shared width. Chat records stay as they are. */
@@ -97,13 +119,21 @@ export function withWidth(prefs: InspectorPrefsFile, width: number): InspectorPr
 	return { ...prefs, width: next };
 }
 
-export function loadInspectorPrefs(storage: PrefsStorage | null): InspectorPrefsFile {
+/**
+ * Reads the saved choices, and writes them straight back when they were stored
+ * in an older shape, so a legacy flag is migrated once and its stamp sticks.
+ */
+export function loadInspectorPrefs(storage: PrefsStorage | null, now: number = Date.now()): InspectorPrefsFile {
 	if (!storage) return emptyPrefs();
+	let raw: string | null;
 	try {
-		return parseInspectorPrefs(storage.getItem(INSPECTOR_PREFS_KEY));
+		raw = storage.getItem(INSPECTOR_PREFS_KEY);
 	} catch {
 		return emptyPrefs();
 	}
+	const prefs = parseInspectorPrefs(raw, now);
+	if (raw !== null && serializeInspectorPrefs(prefs) !== raw) saveInspectorPrefs(storage, prefs);
+	return prefs;
 }
 
 export function saveInspectorPrefs(storage: PrefsStorage | null, prefs: InspectorPrefsFile): void {
@@ -128,26 +158,33 @@ export function serializeInspectorPrefs(prefs: InspectorPrefsFile): string {
 	}
 	return JSON.stringify({
 		width: prefs.width,
-		open: prefs.defaultOpen,
+		...(prefs.openBefore !== undefined ? { openBefore: prefs.openBefore } : {}),
 		...(Object.keys(sessions).length > 0 ? { sessions } : {}),
 	});
 }
 
 function emptyPrefs(): InspectorPrefsFile {
-	return { width: INSPECTOR_DEFAULT_WIDTH, defaultOpen: true, sessions: {} };
+	return { width: INSPECTOR_DEFAULT_WIDTH, sessions: {} };
 }
 
-function parseSessions(value: unknown, defaultOpen: boolean): Record<string, SessionRail> {
+/**
+ * `fallbackOpen` covers a legacy record with no open flag. Without an
+ * `openBefore` stamp every chat defaults to closed, so a closed record with
+ * every section open says nothing and is dropped.
+ */
+function parseSessions(value: unknown, fallbackOpen: boolean, dropDefaults: boolean): Record<string, SessionRail> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return {};
 	const sessions: Record<string, SessionRail> = {};
 	for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
-		const rail = parseSession(entry, defaultOpen);
-		if (id && rail) sessions[id] = rail;
+		const rail = parseSession(entry, fallbackOpen);
+		if (!id || !rail) continue;
+		if (dropDefaults && !rail.open && allSectionsOpen(rail)) continue;
+		sessions[id] = rail;
 	}
 	return sessions;
 }
 
-function parseSession(value: unknown, defaultOpen: boolean): SessionRail | null {
+function parseSession(value: unknown, fallbackOpen: boolean): SessionRail | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const obj = value as Record<string, unknown>;
 	const sections = defaultSections();
@@ -157,23 +194,23 @@ function parseSession(value: unknown, defaultOpen: boolean): SessionRail | null 
 			if (typeof flags[section] === "boolean") sections[section] = flags[section];
 		}
 	}
-	return { open: typeof obj.open === "boolean" ? obj.open : defaultOpen, sections };
+	return { open: typeof obj.open === "boolean" ? obj.open : fallbackOpen, sections };
 }
 
-function remember(prefs: InspectorPrefsFile, sessionId: string, rail: SessionRail): InspectorPrefsFile {
-	const existing = prefs.sessions[sessionId];
-	if (isDefault(prefs, rail)) {
+function remember(prefs: InspectorPrefsFile, chat: RailChat, rail: SessionRail): InspectorPrefsFile {
+	const existing = prefs.sessions[chat.id];
+	if (rail.open === defaultOpen(prefs, chat) && allSectionsOpen(rail)) {
 		if (!existing) return prefs;
 		const sessions = { ...prefs.sessions };
-		delete sessions[sessionId];
+		delete sessions[chat.id];
 		return { ...prefs, sessions };
 	}
 	if (existing && sameRail(existing, rail)) return prefs;
-	return { ...prefs, sessions: { ...prefs.sessions, [sessionId]: rail } };
+	return { ...prefs, sessions: { ...prefs.sessions, [chat.id]: rail } };
 }
 
-function isDefault(prefs: InspectorPrefsFile, rail: SessionRail): boolean {
-	return rail.open === prefs.defaultOpen && INSPECTOR_SECTIONS.every((section) => rail.sections[section]);
+function allSectionsOpen(rail: SessionRail): boolean {
+	return INSPECTOR_SECTIONS.every((section) => rail.sections[section]);
 }
 
 function sameRail(a: SessionRail, b: SessionRail): boolean {
