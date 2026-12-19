@@ -11,7 +11,7 @@ import type { ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
 import { api, type StartSettings } from "../lib/api";
 import { boardLanes, canDrop, type BoardCard } from "../lib/board";
-import { isBuiltIn, newChatSettings, readChatDefaults } from "../lib/chat-defaults";
+import { defaultSettingsFor, readChatDefaults } from "../lib/chat-defaults";
 import { startSettings } from "../lib/composer-settings";
 import { endsAtLabel } from "../lib/ended-chats";
 import {
@@ -41,14 +41,15 @@ import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 /**
  * What a chat started from an idea sends: the default conversation mode
  * (Settings → Chats), fitted to Claude Code's modes on the project's daemon.
- * Without them (the read failed) it starts without the default, as the
- * new-chat composer does, rather than in a mode the agent may refuse.
+ * Without them (the read failed or was slow) it starts without the default,
+ * as the new-chat composer does, rather than in a mode the agent may refuse.
  */
 async function defaultStart(projectId: string): Promise<StartSettings> {
-	const defaults = readChatDefaults();
-	if (isBuiltIn(defaults)) return {};
-	const res = await api.getAgentModels(daemonOf(projectId), "claude-code");
-	return startSettings(newChatSettings(defaults, {}, res.ok ? res.data.permissionModes : null));
+	const settings = await defaultSettingsFor(readChatDefaults(), async () => {
+		const res = await api.getAgentModels(daemonOf(projectId), "claude-code");
+		return res.ok ? res.data.permissionModes : null;
+	});
+	return startSettings(settings);
 }
 
 /** What a drag carries: the card's key. */

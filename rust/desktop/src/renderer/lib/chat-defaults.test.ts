@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PermissionModeChoice } from "../../shared/bridge";
-import { BUILT_IN_DEFAULTS, CHAT_DEFAULTS_KEY, newChatSettings, parseChatDefaults, readChatDefaults, setChatDefaults } from "./chat-defaults";
+import { BUILT_IN_DEFAULTS, CHAT_DEFAULTS_KEY, defaultSettingsFor, defaultSkipped, newChatSettings, parseChatDefaults, readChatDefaults, setChatDefaults } from "./chat-defaults";
 import { FALLBACK_PERMISSION_MODES } from "./composer-settings";
 
 const GROK: PermissionModeChoice[] = [
@@ -114,5 +114,51 @@ describe("setChatDefaults", () => {
 		full = false;
 		setChatDefaults({ approvalMode: "auto" });
 		expect(parseChatDefaults(items.get(CHAT_DEFAULTS_KEY) ?? null)).toEqual({ approvalMode: "auto", planMode: true });
+	});
+});
+
+describe("defaultSkipped", () => {
+	const SET = { approvalMode: "accept-edits", planMode: false } as const;
+
+	it("says nothing with no default set, or before the read has answered", () => {
+		expect(defaultSkipped(BUILT_IN_DEFAULTS, null, true)).toBe(false);
+		expect(defaultSkipped(SET, null, false)).toBe(false);
+	});
+
+	it("says so when the agent's modes are missing or empty once answered", () => {
+		expect(defaultSkipped(SET, null, true)).toBe(true);
+		expect(defaultSkipped(SET, [], true)).toBe(true);
+		expect(defaultSkipped(SET, FALLBACK_PERMISSION_MODES, true)).toBe(false);
+	});
+});
+
+describe("defaultSettingsFor", () => {
+	const SET = { approvalMode: "accept-edits", planMode: true } as const;
+
+	it("does not read the agent's modes with no default set", async () => {
+		const read = vi.fn(async () => FALLBACK_PERMISSION_MODES);
+		expect(await defaultSettingsFor(BUILT_IN_DEFAULTS, read)).toEqual({});
+		expect(read).not.toHaveBeenCalled();
+	});
+
+	it("fits the default to the agent's modes", async () => {
+		expect(await defaultSettingsFor(SET, async () => FALLBACK_PERMISSION_MODES)).toEqual({ approvalMode: "accept-edits", planMode: true });
+		expect(await defaultSettingsFor(SET, async () => GROK)).toEqual({});
+	});
+
+	it("starts without the default when the read fails", async () => {
+		expect(await defaultSettingsFor(SET, async () => null)).toEqual({});
+		expect(await defaultSettingsFor(SET, () => Promise.reject(new Error("offline")))).toEqual({});
+	});
+
+	it("stops waiting for a slow read", async () => {
+		vi.useFakeTimers();
+		try {
+			const result = defaultSettingsFor(SET, () => new Promise(() => {}), 100);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(await result).toEqual({});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

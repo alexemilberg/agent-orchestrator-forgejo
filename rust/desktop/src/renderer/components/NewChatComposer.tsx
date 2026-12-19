@@ -5,13 +5,10 @@ import type { TurnSettings } from "../../shared/bridge";
 import { useModelsState } from "../hooks";
 import { daemonOf } from "../../shared/daemon-ids";
 import { api } from "../lib/api";
-import { isBuiltIn, newChatSettings, useChatDefaults } from "../lib/chat-defaults";
+import { MODES_WAIT_MS, defaultSkipped, isBuiltIn, newChatSettings, useChatDefaults } from "../lib/chat-defaults";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { useSlashMenu } from "./SlashCommandMenu";
-
-/** How long a new chat waits for its agent's modes before starting without the default. */
-const CATALOG_WAIT_MS = 2500;
 
 /**
  * The first message of a new chat, with its agent, model, permissions and
@@ -61,11 +58,22 @@ export function NewChatComposer({
 	const pending = !isBuiltIn(defaults) && !settled && gaveUpOn !== source;
 	useEffect(() => {
 		if (!pending) return;
-		const timer = setTimeout(() => setGaveUpOn(source), CATALOG_WAIT_MS);
+		const timer = setTimeout(() => setGaveUpOn(source), MODES_WAIT_MS);
 		return () => clearTimeout(timer);
 	}, [pending, source]);
 	// Fitted to the agent's own modes only; until they arrive, picks go as made.
 	const settings = newChatSettings(defaults, picked, catalog?.permissionModes);
+	// While waiting the pickers are held: show the default they are waiting to apply, not "Ask for approval".
+	const shown: TurnSettings = pending
+		? {
+				...(defaults.approvalMode !== "default" ? { approvalMode: defaults.approvalMode } : {}),
+				...(defaults.planMode ? { planMode: true } : {}),
+				...picked,
+			}
+		: settings;
+	// Say so when the default cannot be applied, rather than start without it silently.
+	const skipped = defaultSkipped(defaults, catalog?.permissionModes, settled || gaveUpOn === source);
+	const skipNote = skipped ? `Couldn't check ${harnessName(harness)}'s modes, so this chat starts without your default mode.` : null;
 	// Enter or Start while waiting: start as soon as the wait is over.
 	const [queued, setQueued] = useState(false);
 	const changeSettings = (change: TurnSettings) => setPicked((s) => ({ ...s, ...change }));
@@ -148,8 +156,8 @@ export function NewChatComposer({
 		<>
 			<AgentModelPicker harness={harness} onHarnessChange={changeHarness} catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
 			<div className="flex shrink-0 items-center gap-1">
-				<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
-				<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
+				<PermissionPicker catalog={catalog} settings={shown} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
+				<PlanPill settings={shown} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
 				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || queued || disabled}>
 					{starting || queued ? "Starting…" : "Start chat"}
 				</Button>
@@ -171,6 +179,11 @@ export function NewChatComposer({
 						{error}
 					</p>
 				) : null}
+				{skipNote ? (
+					<p role="status" className="m-0 px-(--size-command-pad-x) pb-2 text-label text-(--color-text-command-muted)">
+						{skipNote}
+					</p>
+				) : null}
 				<div className="flex items-center gap-3 border-t border-border px-(--size-command-pad-x) py-1.5 text-caption text-(--color-text-command-muted)">
 					<span className="flex-1">Enter to start · Shift+Enter for a new line · Esc to close</span>
 					<span>Each chat works on its own branch</span>
@@ -190,6 +203,11 @@ export function NewChatComposer({
 			{error ? (
 				<p role="alert" className="m-0 text-label text-destructive">
 					{error}
+				</p>
+			) : null}
+			{skipNote ? (
+				<p role="status" className="m-0 text-label text-muted-foreground">
+					{skipNote}
 				</p>
 			) : null}
 		</>

@@ -156,3 +156,39 @@ export function setChatDefaults(change: Partial<ChatDefaults>): void {
 export function useChatDefaults(): ChatDefaults {
 	return useSyncExternalStore(subscribe, snapshot);
 }
+
+/** How long a new chat waits for its agent's modes before starting without the default. */
+export const MODES_WAIT_MS = 2500;
+
+/**
+ * Whether a new chat will start without the default mode because its agent's
+ * modes could not be checked: the read failed, the wait ran out, or the agent
+ * reported none. Only worth saying when a default is set.
+ */
+export function defaultSkipped(defaults: ChatDefaults, offered: PermissionModeChoice[] | null | undefined, answered: boolean): boolean {
+	if (isBuiltIn(defaults) || !answered) return false;
+	return !offered || offered.length === 0;
+}
+
+/**
+ * The settings for a chat started in one go (not from the composer): the
+ * default mode, fitted to the agent's modes from `readModes`, waiting at most
+ * `waitMs` for them; without them, none.
+ */
+export async function defaultSettingsFor(
+	defaults: ChatDefaults,
+	readModes: () => Promise<PermissionModeChoice[] | null>,
+	waitMs = MODES_WAIT_MS,
+): Promise<TurnSettings> {
+	if (isBuiltIn(defaults)) return {};
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<null>((resolve) => {
+		timer = setTimeout(() => resolve(null), waitMs);
+	});
+	try {
+		const offered = await Promise.race([readModes().catch(() => null), timeout]);
+		return newChatSettings(defaults, {}, offered);
+	} finally {
+		clearTimeout(timer);
+	}
+}

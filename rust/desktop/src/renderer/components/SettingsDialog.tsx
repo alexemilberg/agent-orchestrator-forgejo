@@ -195,7 +195,16 @@ function ChatsSection() {
 	const defaults = useChatDefaults();
 	return (
 		<SettingsGroup title="Default conversation mode">
-			<SettingsRow label="Permissions" description="What a new chat starts with. Where its agent doesn't offer it, the chat starts by asking for approval.">
+			<SettingsRow
+				label="Permissions"
+				description={
+					defaults.approvalMode === "bypass-permissions" ? (
+						<span className="text-warning">Every new chat edits files and runs commands without asking first.</span>
+					) : (
+						"What a new chat starts with. Where its agent doesn't offer it, the chat starts by asking for approval."
+					)
+				}
+			>
 				<Select
 					label="Permissions"
 					value={defaults.approvalMode}
