@@ -196,6 +196,11 @@ const MIGRATIONS: &[&str] = &[
         last_used_at  TEXT
     );
     "#,
+    // 14: when a chat marked done ends for good (the agent stops and the
+    // worktree is cleaned up); NULL unless an end is scheduled.
+    r#"
+    ALTER TABLE sessions ADD COLUMN ends_at TEXT;
+    "#,
 ];
 
 /// The schema version this build writes.

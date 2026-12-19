@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionView } from "../../shared/bridge";
-import { sidebarChats, splitChats } from "./ended-chats";
+import { endsAtLabel, sidebarChats, splitChats } from "./ended-chats";
 
 function chat(id: string, state: "open" | "done" | "ended" | "done-working" = "open"): SessionView {
 	const isTerminated = state === "ended";
@@ -36,10 +36,30 @@ describe("sidebarChats", () => {
 });
 
 describe("splitChats", () => {
-	it("splits open, done and ended, keeping the order", () => {
-		const { open, done, ended } = splitChats(chats);
+	it("splits open, archived and done (ended), keeping the order", () => {
+		const { open, archived, done } = splitChats(chats);
 		expect(open.map((s) => s.id)).toEqual(["a", "c", "f"]);
-		expect(done.map((s) => s.id)).toEqual(["e"]);
-		expect(ended.map((s) => s.id)).toEqual(["b", "d"]);
+		expect(archived.map((s) => s.id)).toEqual(["e"]);
+		expect(done.map((s) => s.id)).toEqual(["b", "d"]);
+	});
+
+	it("counts a chat marked done as done, also while its agent is busy", () => {
+		const finishing = { ...chat("g"), status: "done", endsAt: "2026-12-16T10:00:00Z" };
+		const busy = { ...chat("h"), status: "working", endsAt: "2026-12-16T10:00:00Z" };
+		const { open, done } = splitChats([finishing, busy, chat("a")]);
+		expect(open.map((s) => s.id)).toEqual(["a"]);
+		expect(done.map((s) => s.id)).toEqual(["g", "h"]);
+		expect(sidebarChats([finishing, busy], null).map((s) => s.id)).toEqual(["h"]);
+	});
+});
+
+describe("endsAtLabel", () => {
+	const now = Date.parse("2026-12-19T10:00:00Z");
+	it("says how long until a chat marked done ends", () => {
+		expect(endsAtLabel("2026-12-19T22:00:00Z", now)).toBe("in 12 h");
+		expect(endsAtLabel("2026-12-19T21:40:00Z", now)).toBe("in 11 h 40 min");
+		expect(endsAtLabel("2026-12-19T10:05:00Z", now)).toBe("in 5 min");
+		expect(endsAtLabel("2026-12-19T09:00:00Z", now)).toBe("within a minute");
+		expect(endsAtLabel("garbage", now)).toBe("within a minute");
 	});
 });

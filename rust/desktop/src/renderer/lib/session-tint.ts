@@ -13,13 +13,13 @@ import type { SessionView } from "../../shared/bridge";
  * same hue that clears AA on the fill.
  */
 /**
- * `row` styles the chat row; `action` gives a row action (End chat) the row's
+ * `row` styles the chat row; `action` gives a row action (Done) the row's
  * text colour at rest, so it reads on the fill instead of muted grey, and the
  * row's text under the pointer too: the usual red would not read on every fill.
  */
 export interface RowTint {
 	row: string;
-	/** The row's text colour alone, for a row action with no hover colour of its own (Mark as done). */
+	/** The row's text colour alone, for a row action with no hover colour of its own (Archive). */
 	text: string;
 	action: string;
 }

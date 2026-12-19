@@ -4,11 +4,14 @@ import { daemonOf } from "../shared/daemon-ids";
 import { useAllSessions, useDaemons, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
+import { usePruneIdeas } from "./lib/board";
 import { onChatClosed } from "./lib/closed-chats";
+import { BoardPage } from "./components/BoardPage";
 import { ChatPage } from "./components/ChatPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
 import { NewChatHost } from "./components/NewChatDialog";
+import { ArchiveChatHost } from "./components/EndChat";
 import { AddProjectDialog, type RegisterProject } from "./components/AddProjectDialog";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
@@ -26,6 +29,7 @@ import { LoaderCircle } from "lucide-react";
  */
 type View =
 	| { kind: "home" }
+	| { kind: "board" }
 	| { kind: "project"; id: string; since: number }
 	| { kind: "session"; projectId: string; id: string; since: number };
 
@@ -58,6 +62,8 @@ export function App() {
 	);
 	// Here, not in the sidebar: a hidden sidebar unmounts, and chats still finish meanwhile.
 	const unseenChats = useUnseenChats(allSessions, view.kind === "session" ? view.id : null);
+	// Here too: the board's stored ideas are tidied whether or not it is open.
+	usePruneIdeas(allSessions);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
 	// Leave a page once its daemon's list, loaded after the page opened, no
@@ -67,7 +73,7 @@ export function App() {
 	const viewList = viewDaemonId ? byDaemon.get(viewDaemonId) : undefined;
 	const daemonGone = daemons !== null && viewDaemonId !== null && !projectDaemon;
 	useEffect(() => {
-		if (view.kind === "home" || project) return;
+		if (view.kind === "home" || view.kind === "board" || project) return;
 		if (daemonGone || (viewList && !viewList.loading && viewList.error === null && viewList.loadedAt > view.since)) setView({ kind: "home" });
 	}, [view, project, viewList, daemonGone]);
 
@@ -130,6 +136,8 @@ export function App() {
 				</div>
 			</Page>
 		);
+	} else if (view.kind === "board") {
+		page = <BoardPage projects={projects} sessions={allSessions} daemonLabels={daemonLabels} onOpenSession={(projectId, id) => go(() => openSession(projectId, id))} />;
 	} else if (project) {
 		page = (
 			<ProjectPage
@@ -181,6 +189,8 @@ export function App() {
 							selectedSessionId={view.kind === "session" ? view.id : null}
 							adding={adding}
 							onHome={() => go(() => setView({ kind: "home" }))}
+							boardSelected={view.kind === "board"}
+							onBoard={() => go(() => setView({ kind: "board" }))}
 							onSelect={(id) => go(() => openProject(id))}
 							onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
 							onAdd={addProject}
@@ -196,6 +206,7 @@ export function App() {
 					onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
 					onOpenProject={(id) => go(() => openProject(id))}
 					onAddProject={() => void addProject()}
+					onOpenBoard={() => go(() => setView({ kind: "board" }))}
 				/>
 				<AddProjectDialog
 					open={addOpen}
@@ -205,6 +216,7 @@ export function App() {
 					preferredDaemonId={viewDaemonId}
 					register={registerProject}
 				/>
+				<ArchiveChatHost />
 				<NewChatHost
 					projects={projects}
 					currentProjectId={project?.id ?? null}

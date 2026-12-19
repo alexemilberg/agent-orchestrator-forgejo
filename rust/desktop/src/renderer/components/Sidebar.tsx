@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, Folder, FolderPlus, FolderTree, FolderX, ListIcon, LoaderCircle, MessageSquarePlus, Plus, Settings } from "lucide-react";
+import { ChevronRight, Folder, FolderPlus, FolderTree, FolderX, ListIcon, LoaderCircle, MessageSquarePlus, Plus, Settings, SquareKanban } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Pressable } from "@/components/ui/pressable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { DaemonInfo, ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../../shared/daemon-ids";
 import { daemonsLabel, overallState, StatusGlyph, statusLabel } from "./DaemonPanel";
-import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
-import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { ChatRowActions, RecentChats } from "./SidebarRecent";
 import { setSidebarLayout, useSidebarLayout } from "../lib/recent-chats";
@@ -21,6 +21,7 @@ import { settingsShortcutLabel } from "../lib/shortcuts";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage, type DaemonProjects, type Daemons } from "../hooks";
 import { sidebarChats } from "../lib/ended-chats";
+import { laneOf, useIdeas } from "../lib/ideas";
 import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
 
 export function Sidebar({
@@ -35,6 +36,8 @@ export function Sidebar({
 	selectedSessionId,
 	adding,
 	onHome,
+	boardSelected,
+	onBoard,
 	onSelect,
 	onSelectSession,
 	onAdd,
@@ -57,6 +60,9 @@ export function Sidebar({
 	selectedSessionId: string | null;
 	adding: boolean;
 	onHome: () => void;
+	/** The idea board is on screen. */
+	boardSelected: boolean;
+	onBoard: () => void;
 	onSelect: (id: string) => void;
 	onSelectSession: (projectId: string, id: string) => void;
 	onAdd: () => void;
@@ -66,6 +72,7 @@ export function Sidebar({
 	// Claude's limits on the first daemon that is up: this computer's when it runs.
 	const usage = useClaudeUsage(readyDaemons[0]?.id ?? null);
 	const { expanded, toggle, expand, keepOnly } = useExpandedProjects();
+	const waitingIdeas = useIdeas().filter((i) => laneOf(i) === "ideas").length;
 	// Once a daemon's list has loaded, drop its removed projects from the remembered set.
 	// Not before, and not for a daemon that is down: an empty list then would forget its projects.
 	// Joined so the effect runs when the ids change, not on every new array (ids never contain "|").
@@ -79,8 +86,6 @@ export function Sidebar({
 	const groups: { daemon: DaemonInfo | null; projects: ProjectSummary[] }[] =
 		daemons && daemons.length > 1 ? daemons.map((d) => ({ daemon: d, projects: projects.filter((p) => daemonOf(p.id) === d.id) })) : [{ daemon: null, projects }];
 	const [width, setWidth, saveWidth] = useSidebarWidth();
-	/** The chat whose End chat confirmation is open. */
-	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
 	const layout = useSidebarLayout();
 	const flat = layout === "recent";
 
@@ -162,7 +167,7 @@ export function Sidebar({
 											<button
 												type="button"
 												aria-current={current ? "page" : undefined}
-												title={`${title} (${s.displayStatus})`}
+												title={`${title} (${statusText(s)})`}
 												onClick={() => onSelectSession(project.id, s.id)}
 												className={cn(
 													"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
@@ -177,7 +182,7 @@ export function Sidebar({
 												<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
 												<span className="truncate">{title}</span>
 											</button>
-											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} onEnd={() => setEnding({ id: s.id, title })} /> : null}
+											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} /> : null}
 										</li>
 									</ChatContextMenu>
 								);
@@ -214,6 +219,26 @@ export function Sidebar({
 				>
 					<span className="font-semibold">orc</span>
 				</button>
+			</div>
+
+			<div className="shrink-0 px-1.5 pb-1">
+				<Pressable
+					aria-current={boardSelected ? "page" : undefined}
+					onClick={onBoard}
+					className={cn(
+						"flex h-8 w-full items-center gap-[7px] rounded-md pr-2.5 pl-[7px] text-control text-muted-foreground",
+						"hover:bg-interactive-hover hover:text-foreground",
+						boardSelected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+					)}
+				>
+					<SquareKanban aria-hidden size={14} className="shrink-0" />
+					<span className="min-w-0 flex-1 truncate">Board</span>
+					{waitingIdeas > 0 ? (
+						<span className="text-caption text-passive tabular-nums" aria-label={`${waitingIdeas} ${waitingIdeas === 1 ? "idea" : "ideas"} waiting`}>
+							{waitingIdeas}
+						</span>
+					) : null}
+				</Pressable>
 			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
@@ -253,7 +278,6 @@ export function Sidebar({
 								unseenChats={unseenChats}
 								selectedSessionId={selectedSessionId}
 								onSelectSession={onSelectSession}
-								onEnd={setEnding}
 							/>
 						)
 					) : groups.length === 1 && groups[0].daemon === null ? (
@@ -311,10 +335,6 @@ export function Sidebar({
 					<Settings aria-hidden className="size-3.5" />
 				</Button>
 			</div>
-
-			{ending ? (
-				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
-			) : null}
 		</aside>
 	);
 }

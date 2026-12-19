@@ -74,7 +74,7 @@ import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings
 import { ComposerImages, MessageImages, rememberSentImages } from "./ChatImages";
 import { MAX_IMAGES, droppedImages, pastedImages, takeUpTo, toAttachment, type ImageAttachment } from "../lib/attachments";
 import { ContextMeter } from "./ContextMeter";
-import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
 import { TurnFiles } from "./TurnFiles";
 
@@ -103,7 +103,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 
 	// Only an ended chat refuses messages. Without a running agent (after a
 	// restart or a crash) a message starts it again and resumes the chat.
-	const disabledReason = session.isTerminated ? "This chat has ended." : null;
+	const disabledReason = session.isTerminated ? "This chat is done." : null;
 	const asleep = controller === "hibernated" || controller === "stopped";
 	const hasHistory = (conversation?.messages.length ?? 0) > 1;
 	const agentName = harnessName(session.harness);
@@ -176,7 +176,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 							<Tab
 								active={tabs.active === CHAT_TAB}
 								onSelect={() => setTabs((s) => selectTab(s, CHAT_TAB))}
-								title={[sessionTitle(session), session.branch, session.displayStatus].filter(Boolean).join(" · ")}
+								title={[sessionTitle(session), session.branch, statusText(session)].filter(Boolean).join(" · ")}
 								pinned
 								// Gives way to the diff tabs, down to a floor; then the strip scrolls under it.
 								className="min-w-40 max-w-[min(26rem,60%)] shrink"
@@ -184,7 +184,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								<SessionGlyph session={session} />
 								<span className="min-w-12 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
 								{session.branch ? <span className="min-w-0 max-w-[45%] shrink-[40] truncate font-mono text-caption text-muted-foreground">{session.branch}</span> : null}
-								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{session.displayStatus}</span>
+								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{statusText(session)}</span>
 							</Tab>
 							{tabs.tabs.map((tab) => (
 								<DiffTabButton
