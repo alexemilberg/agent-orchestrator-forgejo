@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PermissionModeChoice } from "../../shared/bridge";
-import { BUILT_IN_DEFAULTS, CHAT_DEFAULTS_KEY, fitDefaults, parseChatDefaults, readChatDefaults, setChatDefaults } from "./chat-defaults";
+import { BUILT_IN_DEFAULTS, CHAT_DEFAULTS_KEY, newChatSettings, parseChatDefaults, readChatDefaults, setChatDefaults } from "./chat-defaults";
 import { FALLBACK_PERMISSION_MODES } from "./composer-settings";
 
 const GROK: PermissionModeChoice[] = [
@@ -37,29 +37,45 @@ describe("parseChatDefaults", () => {
 	});
 });
 
-describe("fitDefaults", () => {
-	it("applies nothing until the agent's catalog has loaded", () => {
-		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, null)).toEqual({});
-		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, undefined)).toEqual({});
+describe("newChatSettings", () => {
+	const BOTH = { approvalMode: "accept-edits", planMode: true } as const;
+	// Claude Code's modes, as the daemon reports them.
+	const CLAUDE = FALLBACK_PERMISSION_MODES;
+
+	it("applies no default until the agent has reported its modes", () => {
+		expect(newChatSettings(BOTH, {}, null)).toEqual({});
+		expect(newChatSettings(BOTH, {}, undefined)).toEqual({});
+		// An agent reporting none says nothing of what it offers: Claude Code's fallback must not vouch for it.
+		expect(newChatSettings(BOTH, {}, [])).toEqual({});
 	});
 
-	it("fits to the picker's fallback when the agent reports no modes", () => {
-		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, [])).toEqual({ approvalMode: "accept-edits", planMode: true });
-		expect(fitDefaults({ approvalMode: "auto", planMode: false }, [])).toEqual({});
+	it("sends picks as made until the agent's modes are known", () => {
+		expect(newChatSettings(BOTH, { planMode: true, approvalMode: "default" }, null)).toEqual({ planMode: true, approvalMode: "default" });
 	});
 
 	it("leaves the agent's default alone", () => {
-		expect(fitDefaults(BUILT_IN_DEFAULTS, FALLBACK_PERMISSION_MODES)).toEqual({});
+		expect(newChatSettings(BUILT_IN_DEFAULTS, {}, CLAUDE)).toEqual({});
 	});
 
 	it("applies what the agent offers", () => {
-		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, FALLBACK_PERMISSION_MODES)).toEqual({ approvalMode: "accept-edits", planMode: true });
-		expect(fitDefaults({ approvalMode: "auto", planMode: false }, GROK)).toEqual({ approvalMode: "auto" });
+		expect(newChatSettings(BOTH, {}, CLAUDE)).toEqual({ approvalMode: "accept-edits", planMode: true });
+		expect(newChatSettings({ approvalMode: "auto", planMode: false }, {}, GROK)).toEqual({ approvalMode: "auto" });
 	});
 
 	it("drops what the agent does not offer", () => {
-		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, GROK)).toEqual({});
-		expect(fitDefaults({ approvalMode: "auto", planMode: true }, FALLBACK_PERMISSION_MODES)).toEqual({ planMode: true });
+		expect(newChatSettings(BOTH, {}, GROK)).toEqual({});
+		expect(newChatSettings({ approvalMode: "auto", planMode: true }, {}, CLAUDE)).toEqual({ planMode: true });
+	});
+
+	it("puts picks over the defaults", () => {
+		expect(newChatSettings(BOTH, { approvalMode: "bypass-permissions", planMode: false }, CLAUDE)).toEqual({ approvalMode: "bypass-permissions", planMode: false });
+		expect(newChatSettings(BOTH, { model: "opus" }, CLAUDE)).toEqual({ model: "opus", approvalMode: "accept-edits", planMode: true });
+	});
+
+	it("drops a pick the agent turns out not to offer", () => {
+		// Picked from the fallback menu while Grok's modes were loading.
+		expect(newChatSettings(BUILT_IN_DEFAULTS, { approvalMode: "accept-edits", planMode: true, model: "grok-4" }, GROK)).toEqual({ model: "grok-4" });
+		expect(newChatSettings(BUILT_IN_DEFAULTS, { approvalMode: "default", planMode: false }, GROK)).toEqual({ approvalMode: "default", planMode: false });
 	});
 });
 

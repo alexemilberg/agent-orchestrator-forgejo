@@ -14,7 +14,7 @@ import { MODES, ThemeSwatch } from "./AppearanceMenu";
 import { AppIcon } from "./OpenInButton";
 import { ServerSection } from "./ServerSettings";
 import { permissionIcon } from "./ComposerSettings";
-import { setChatDefaults, useChatDefaults } from "../lib/chat-defaults";
+import { APPROVAL_MODES, APPROVAL_MODE_LABELS, setChatDefaults, useChatDefaults, type ApprovalMode } from "../lib/chat-defaults";
 
 type SectionId = "appearance" | "chats" | "server" | "open-in";
 
@@ -191,13 +191,6 @@ function AppearanceSection() {
 	);
 }
 
-const APPROVAL_OPTIONS: { value: string; label: string }[] = [
-	{ value: "default", label: "Ask for approval" },
-	{ value: "accept-edits", label: "Accept edits" },
-	{ value: "auto", label: "Auto" },
-	{ value: "bypass-permissions", label: "Bypass permissions" },
-];
-
 function ChatsSection() {
 	const defaults = useChatDefaults();
 	return (
@@ -206,11 +199,11 @@ function ChatsSection() {
 				<Select
 					label="Permissions"
 					value={defaults.approvalMode}
-					options={APPROVAL_OPTIONS.map(({ value, label }) => {
+					options={APPROVAL_MODES.map((value) => {
 						const Icon = permissionIcon(value);
-						return { value, label, icon: <Icon aria-hidden className={cn("size-3.5 shrink-0", value === "bypass-permissions" && "text-warning")} /> };
+						return { value, label: APPROVAL_MODE_LABELS[value], icon: <Icon aria-hidden className={cn("size-3.5 shrink-0", value === "bypass-permissions" && "text-warning")} /> };
 					})}
-					onValueChange={(approvalMode) => setChatDefaults({ approvalMode })}
+					onValueChange={(approvalMode) => setChatDefaults({ approvalMode: approvalMode as ApprovalMode })}
 				/>
 			</SettingsRow>
 			<SettingsRow label="Start in plan mode" description="The agent plans before it changes anything. Where its agent has no plan mode, the chat starts without it.">

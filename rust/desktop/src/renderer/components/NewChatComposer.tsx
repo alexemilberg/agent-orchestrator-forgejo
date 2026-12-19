@@ -3,15 +3,15 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { TurnSettings } from "../../shared/bridge";
 import { useModelsState } from "../hooks";
-
-/** How long a new chat waits for its agent's modes before starting without them. */
-const CATALOG_WAIT_MS = 2500;
 import { daemonOf } from "../../shared/daemon-ids";
 import { api } from "../lib/api";
-import { BUILT_IN_DEFAULTS, fitDefaults, useChatDefaults } from "../lib/chat-defaults";
+import { isBuiltIn, newChatSettings, useChatDefaults } from "../lib/chat-defaults";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { useSlashMenu } from "./SlashCommandMenu";
+
+/** How long a new chat waits for its agent's modes before starting without the default. */
+const CATALOG_WAIT_MS = 2500;
 
 /**
  * The first message of a new chat, with its agent, model, permissions and
@@ -55,19 +55,19 @@ export function NewChatComposer({
 	const { catalog, settled } = useModelsState({ daemonId: daemonOf(projectId), agent: harness }, catalogKey, true);
 	const defaults = useChatDefaults();
 	// With a default mode set, wait a moment for the agent's choices before starting, so the chat starts in it.
-	const hasDefault = defaults.approvalMode !== BUILT_IN_DEFAULTS.approvalMode || defaults.planMode !== BUILT_IN_DEFAULTS.planMode;
+	// A slow or failed read starts the chat without it after a while rather than never.
 	const source = `${projectId}\n${harness}`;
 	const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
-	const pending = hasDefault && !settled && gaveUpOn !== source;
+	const pending = !isBuiltIn(defaults) && !settled && gaveUpOn !== source;
 	useEffect(() => {
 		if (!pending) return;
 		const timer = setTimeout(() => setGaveUpOn(source), CATALOG_WAIT_MS);
 		return () => clearTimeout(timer);
 	}, [pending, source]);
-	// Once the read has answered (or the wait is over) without a catalog, fit to
-	// the fallback modes the permission picker shows in its place.
-	const choices = settled || gaveUpOn === source ? (catalog?.permissionModes ?? []) : null;
-	const settings: TurnSettings = { ...fitDefaults(defaults, choices), ...picked };
+	// Fitted to the agent's own modes only; until they arrive, picks go as made.
+	const settings = newChatSettings(defaults, picked, catalog?.permissionModes);
+	// Enter or Start while waiting: start as soon as the wait is over.
+	const [queued, setQueued] = useState(false);
 	const changeSettings = (change: TurnSettings) => setPicked((s) => ({ ...s, ...change }));
 	// Another agent has its own models and modes: start again from its defaults.
 	const changeHarness = (next: string) => {
@@ -94,7 +94,15 @@ export function NewChatComposer({
 
 	const start = async () => {
 		const text = prompt.trim();
-		if (!text || starting || pending) return;
+		if (!text || starting) {
+			setQueued(false);
+			return;
+		}
+		if (pending) {
+			setQueued(true);
+			return;
+		}
+		setQueued(false);
 		busy(true);
 		setError(null);
 		const res = await api.createSession(projectId, text, startSettings(settings), harness);
@@ -106,6 +114,11 @@ export function NewChatComposer({
 			setError(res.error.message);
 		}
 	};
+	const startRef = useRef(start);
+	startRef.current = start;
+	useEffect(() => {
+		if (queued && !pending) void startRef.current();
+	}, [queued, pending]);
 
 	const textarea = (className: string, rows: number) => (
 		<textarea
@@ -135,10 +148,10 @@ export function NewChatComposer({
 		<>
 			<AgentModelPicker harness={harness} onHarnessChange={changeHarness} catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
 			<div className="flex shrink-0 items-center gap-1">
-				<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting || pending} />
-				<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting || pending} />
-				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || pending || disabled}>
-					{starting ? "Starting…" : pending ? "Loading…" : "Start chat"}
+				<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
+				<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
+				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || queued || disabled}>
+					{starting || queued ? "Starting…" : "Start chat"}
 				</Button>
 			</div>
 		</>

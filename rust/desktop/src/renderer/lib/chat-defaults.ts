@@ -10,21 +10,33 @@
  */
 import { useSyncExternalStore } from "react";
 import type { PermissionModeChoice, TurnSettings } from "../../shared/bridge";
-import { FALLBACK_PERMISSION_MODES, approvalChoices, offersPlan } from "./composer-settings";
+import { approvalChoices, offersPlan } from "./composer-settings";
 
 export const CHAT_DEFAULTS_KEY = "orc.chat-defaults";
 
+export const APPROVAL_MODES = ["default", "accept-edits", "auto", "bypass-permissions"] as const;
+export type ApprovalMode = (typeof APPROVAL_MODES)[number];
+
+/** How Settings names each approval mode. */
+export const APPROVAL_MODE_LABELS: Record<ApprovalMode, string> = {
+	default: "Ask for approval",
+	"accept-edits": "Accept edits",
+	auto: "Auto",
+	"bypass-permissions": "Bypass permissions",
+};
+
 export interface ChatDefaults {
-	/** `default`, `accept-edits`, `auto` or `bypass-permissions`. */
-	approvalMode: string;
+	approvalMode: ApprovalMode;
 	planMode: boolean;
 }
-
-export const APPROVAL_MODES = ["default", "accept-edits", "auto", "bypass-permissions"] as const;
 
 export const BUILT_IN_DEFAULTS: ChatDefaults = { approvalMode: "default", planMode: false };
 
 type ReadStorage = Pick<Storage, "getItem">;
+
+function isApprovalMode(value: unknown): value is ApprovalMode {
+	return typeof value === "string" && (APPROVAL_MODES as readonly string[]).includes(value);
+}
 
 export function parseChatDefaults(raw: string | null): ChatDefaults {
 	if (!raw) return BUILT_IN_DEFAULTS;
@@ -36,25 +48,31 @@ export function parseChatDefaults(raw: string | null): ChatDefaults {
 	}
 	if (!stored || typeof stored !== "object" || Array.isArray(stored)) return BUILT_IN_DEFAULTS;
 	const obj = stored as Record<string, unknown>;
-	const approvalMode = typeof obj.approvalMode === "string" && (APPROVAL_MODES as readonly string[]).includes(obj.approvalMode) ? obj.approvalMode : BUILT_IN_DEFAULTS.approvalMode;
-	return { approvalMode, planMode: obj.planMode === true };
+	return { approvalMode: isApprovalMode(obj.approvalMode) ? obj.approvalMode : BUILT_IN_DEFAULTS.approvalMode, planMode: obj.planMode === true };
+}
+
+/** Whether these are the defaults a chat has without any set. */
+export function isBuiltIn(defaults: ChatDefaults): boolean {
+	return defaults.approvalMode === BUILT_IN_DEFAULTS.approvalMode && defaults.planMode === BUILT_IN_DEFAULTS.planMode;
 }
 
 /**
- * The settings a new chat starts with for this agent: the defaults, less what
- * the agent does not offer, judged on the list the composer's picker shows
- * (its fallback when the agent reports none). Before the catalog has loaded
- * (`null`) nothing is applied, so a chat never starts in a mode the agent
- * refuses.
+ * The settings a new chat starts with: the defaults under what was picked for
+ * it, less what the agent does not offer. Only the agent's own reported modes
+ * (`offered`) can say what it offers; the picker's fallback list is Claude
+ * Code's and would wrongly vouch for other agents. So until they are known
+ * (`null`, or an agent that reports none) the defaults are not applied and
+ * picks are sent as made; once they are, a pick they lack is dropped too, so
+ * a chat never starts in a mode its agent refuses.
  */
-export function fitDefaults(defaults: ChatDefaults, reported: PermissionModeChoice[] | null | undefined): TurnSettings {
-	if (!reported) return {};
-	const choices = reported.length > 0 ? reported : FALLBACK_PERMISSION_MODES;
-	const out: TurnSettings = {};
-	if (defaults.approvalMode !== "default" && approvalChoices(choices).some((c) => c.approvalMode === defaults.approvalMode)) {
-		out.approvalMode = defaults.approvalMode;
-	}
-	if (defaults.planMode && offersPlan(choices)) out.planMode = true;
+export function newChatSettings(defaults: ChatDefaults, picked: TurnSettings, offered: PermissionModeChoice[] | null | undefined): TurnSettings {
+	if (!offered || offered.length === 0) return picked;
+	const out: TurnSettings = { ...picked };
+	if (!("approvalMode" in picked) && defaults.approvalMode !== "default") out.approvalMode = defaults.approvalMode;
+	if (!("planMode" in picked) && defaults.planMode) out.planMode = true;
+	// The agent's default (no approval mode) is always there to fall back on.
+	if (out.approvalMode && out.approvalMode !== "default" && !approvalChoices(offered).some((c) => c.approvalMode === out.approvalMode)) delete out.approvalMode;
+	if (out.planMode && !offersPlan(offered)) delete out.planMode;
 	return out;
 }
 
@@ -93,7 +111,12 @@ function notify(next: ChatDefaults): void {
 }
 
 function subscribe(listener: () => void): () => void {
-	if (listeners.size === 0 && typeof window !== "undefined") window.addEventListener("storage", onStorage);
+	if (listeners.size === 0) {
+		if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
+		// A change saved elsewhere between rendering and subscribing raised no
+		// event here: read afresh now that one would (React re-reads the snapshot).
+		if (saved) current = null;
+	}
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);

@@ -13,7 +13,8 @@ export type ModelsSource = { sessionId: string } | { daemonId: string; agent: st
  * chat's list follows its agent starting and its settings changing.
  */
 export function useModels(source: ModelsSource, key: string, enabled: boolean): ModelsResponse | null {
-	return useModelsState(source, key, enabled).catalog;
+	// A chat's pickers keep the last catalog while the next chat's loads, rather than flash the fallback.
+	return useModelsState(source, key, enabled).last;
 }
 
 export interface ModelsState {
@@ -21,11 +22,20 @@ export interface ModelsState {
 	catalog: ModelsResponse | null;
 	/** Whether a read for this source has answered, loaded or failed; true while disabled, as no read will come. */
 	settled: boolean;
+	/** The last catalog loaded, for this source or the one before it. */
+	last: ModelsResponse | null;
+}
+
+interface LoadedModels {
+	source: string;
+	/** Null when the read for `source` failed. */
+	catalog: ModelsResponse | null;
+	last: ModelsResponse | null;
 }
 
 /**
- * `useModels`, also saying whether the read has answered. A catalog read for
- * another source (the agent or daemon before a switch) is never returned: it
+ * `useModels`, also saying whether the read has answered. `catalog` is never
+ * a catalog read for another source (the agent or daemon before a switch): it
  * may offer modes this one does not. Reloads for the same source keep showing
  * the last catalog until the new one arrives.
  */
@@ -34,21 +44,25 @@ export function useModelsState(source: ModelsSource, key: string, enabled: boole
 	const daemonId = "daemonId" in source ? source.daemonId : null;
 	const agent = "agent" in source ? source.agent : null;
 	const sourceKey = sessionId ? `session:${sessionId}` : `agent:${daemonId ?? LOCAL_DAEMON}:${agent ?? "claude-code"}`;
-	const [loaded, setLoaded] = useState<{ source: string; catalog: ModelsResponse | null } | null>(null);
+	const [loaded, setLoaded] = useState<LoadedModels | null>(null);
 	useEffect(() => {
 		if (!enabled) return;
 		let current = true;
 		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels(daemonId ?? LOCAL_DAEMON, agent ?? "claude-code")).then((res) => {
 			if (!current) return;
-			// A failed reload keeps the catalog already shown for this source.
-			setLoaded((prev) => ({ source: sourceKey, catalog: res.ok ? res.data : prev?.source === sourceKey ? prev.catalog : null }));
+			setLoaded((prev) => ({
+				source: sourceKey,
+				// A failed reload keeps the catalog already shown for this source.
+				catalog: res.ok ? res.data : prev?.source === sourceKey ? prev.catalog : null,
+				last: res.ok ? res.data : (prev?.last ?? null),
+			}));
 		});
 		return () => {
 			current = false;
 		};
 	}, [sessionId, daemonId, agent, sourceKey, key, enabled]);
 	const mine = loaded?.source === sourceKey ? loaded : null;
-	return { catalog: mine?.catalog ?? null, settled: !enabled || mine !== null };
+	return { catalog: mine?.catalog ?? null, settled: !enabled || mine !== null, last: loaded?.last ?? null };
 }
 
 const NO_SKILLS: ConversationSkillsResponse = { skills: [], fromOtherProject: false };
