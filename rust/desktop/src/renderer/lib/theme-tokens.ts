@@ -1,4 +1,4 @@
-import { mixColor, relativeLuminance, withAlpha } from "./theme-color";
+import { contrastRatio, mixColor, relativeLuminance, withAlpha } from "./theme-color";
 import { THEMES, type ThemeDefinition, type ThemePalette } from "./theme-palettes";
 
 type Mode = "dark" | "light";
@@ -8,6 +8,50 @@ function textOn(fill: string): string {
 	const automatic = Math.sqrt(0.05 * 1.05) - 0.05;
 	const cutoff = automatic + (1 - automatic) * 0.22;
 	return relativeLuminance(fill) < cutoff ? "#ffffff" : "#000000";
+}
+
+/** WCAG AA for body text: the bar a row tint's text must clear on its fill. */
+export const ROW_TINT_MIN_CONTRAST = 4.5;
+
+/**
+ * Text for a status-coloured row: the fill's own hue, taken toward black or
+ * white just far enough to clear AA on the fill. A dark (or light) shade of
+ * the same hue sits better on the fill than plain black or white.
+ */
+function textOnTint(fill: string): string {
+	const contrast = (text: string) => contrastRatio(text, fill);
+	// The lightest step toward black or white that clears the bar keeps the most of the hue.
+	for (let amount = 0.5; amount <= 1.001; amount += 0.05) {
+		const passing = ["#000000", "#ffffff"]
+			.map((toward) => mixColor(fill, toward, Math.min(1, amount)))
+			.filter((text) => contrast(text) >= ROW_TINT_MIN_CONTRAST)
+			.sort((a, b) => contrast(b) - contrast(a));
+		if (passing.length > 0) return passing[0];
+	}
+	// A mid-tone fill neither clears: whichever of black and white reads better.
+	return contrast("#000000") >= contrast("#ffffff") ? "#000000" : "#ffffff";
+}
+
+/**
+ * The fills and text for sidebar chat rows that need noticing (see
+ * session-tint.ts), from the theme's own status hues: blue while working,
+ * amber while it asks, green for an unseen finished turn, red for an unseen
+ * error or exit. Under the pointer the fill moves away from the text, so the
+ * row answers without losing contrast.
+ */
+export function rowTintTokens(p: ThemePalette): Record<string, string> {
+	const fills = { working: p.blue, asking: mixColor(p.orange, p.yellow, 0.5), ready: p.green, failed: p.red };
+	return Object.fromEntries(
+		Object.entries(fills).flatMap(([name, fill]) => {
+			const text = textOnTint(fill);
+			const away = contrastRatio(text, "#000000") < contrastRatio(text, "#ffffff") ? "#ffffff" : "#000000";
+			return [
+				[`--row-tint-${name}`, fill],
+				[`--row-tint-${name}-hover`, mixColor(fill, away, 0.12)],
+				[`--row-tint-${name}-foreground`, text],
+			];
+		}),
+	);
 }
 
 /**
@@ -76,6 +120,7 @@ export function deriveThemeTokens(p: ThemePalette, mode: Mode): Record<string, s
 		"--color-status-ready": p.green,
 		"--color-status-merged": p.purple,
 		"--color-project-accent-violet": p.purple,
+		...rowTintTokens(p),
 
 		// ANSI black is the plate; white is the muted gray so light plates keep it visible.
 		"--color-term-black": p.bg,
