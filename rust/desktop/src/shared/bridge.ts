@@ -52,18 +52,20 @@ export interface ConnectionsView {
 	/** Whether this computer's own daemon runs. */
 	local: boolean;
 	/** The saved servers, also those switched off. */
-	servers: { id: string; url: string; hasToken: boolean; enabled: boolean }[];
+	servers: { id: string; url: string; name?: string; hasToken: boolean; enabled: boolean }[];
 	/** Set when `ORC_REMOTE_URL` chose the one daemon for this run; Settings cannot change anything then. */
 	fromEnv?: { url: string };
 }
 
 /**
  * A change Settings makes. A saved server is connected to only once it
- * answers with the token; `token` omitted keeps the saved one.
+ * answers with the token; `token` omitted keeps the saved one. `name` is what
+ * the app calls the server (empty: its address); changing only the name of a
+ * saved server does not reconnect to it.
  */
 export type ConnectionChange =
 	| { kind: "local"; enabled: boolean }
-	| { kind: "save-server"; id?: string; url: string; token?: string }
+	| { kind: "save-server"; id?: string; url: string; token?: string; name?: string }
 	| { kind: "server-enabled"; id: string; enabled: boolean }
 	| { kind: "remove-server"; id: string };
 

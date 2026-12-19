@@ -40,3 +40,6 @@ export function localId(qualified: string): string {
 export function validDaemonId(value: unknown): value is string {
 	return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 }
+
+/** The longest name a saved server can have. */
+export const MAX_SERVER_NAME = 64;

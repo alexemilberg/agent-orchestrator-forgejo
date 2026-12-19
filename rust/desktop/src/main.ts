@@ -20,11 +20,16 @@ import { DaemonHub, FailedBackend, type DaemonSpec } from "./main/daemon-hub";
 import { normalizeServerUrl, probeServer, RemoteDaemon, urlAddress } from "./main/remote";
 import {
 	connectionsView,
+	findServer,
+	isRenameOnly,
+	LOCAL_LABEL,
 	parseConnectionFile,
 	planDaemons,
 	removeServer,
+	renameServer,
 	savedToken,
 	saveServer,
+	serverNameError,
 	setLocal,
 	setServerEnabled,
 	type ConnectionFile,
@@ -165,9 +170,10 @@ async function writeConnectionFile(file: ConnectionFile): Promise<void> {
 /** The daemons in use, once the app is ready. */
 let plan: Plan = { daemons: [], fromEnv: false };
 
-/** How the app names a daemon: this computer, or the server's `host:port`. */
+/** How the app names a daemon: this computer, the server's saved name, or its `host:port`. */
 function daemonLabel(daemon: DaemonPlan): string {
-	if (daemon.kind === "local") return "This computer";
+	if (daemon.kind === "local") return LOCAL_LABEL;
+	if (daemon.name) return daemon.name;
 	if (!daemon.url) return "ORC_REMOTE_URL";
 	try {
 		return urlAddress(daemon.url);
@@ -287,11 +293,20 @@ ipcMain.handle(IPC.connectionsUpdate, async (event, raw: unknown): Promise<Conne
 			const url = normalizeServerUrl(change.url);
 			if (!url.ok) return { ok: false, message: url.reason };
 			const typed = typeof change.token === "string" ? change.token.trim() : "";
+			const name = typeof change.name === "string" ? change.name : undefined;
+			const input = { id, url: url.url, token: typed, name };
+			if (isRenameOnly(file, input, tokenCrypto)) {
+				const renamed = renameServer(file, id!, name);
+				return "error" in renamed ? { ok: false, message: renamed.error } : apply(renamed.file);
+			}
+			// A name that cannot be saved fails before the server is tried.
+			const nameError = name === undefined ? null : serverNameError(file, name, findServer(file, url.url, id)?.id);
+			if (nameError) return { ok: false, message: nameError };
 			const token = typed || savedToken(file, url.url, tokenCrypto, id);
 			if (!token) return { ok: false, message: "Enter this computer's token for the server." };
 			const probe = await probeServer(url.url, token);
 			if (!probe.ok) return { ok: false, message: probe.message, detail: probe.detail };
-			const saved = saveServer(file, { id, url: url.url, token }, tokenCrypto, () => randomUUID());
+			const saved = saveServer(file, { id, url: url.url, token, name }, tokenCrypto, () => randomUUID());
 			if ("error" in saved) return { ok: false, message: saved.error };
 			return apply(saved.file, probe.info.version);
 		}
