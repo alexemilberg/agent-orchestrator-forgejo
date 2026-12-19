@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.24.0...orc-v0.25.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** set the default conversation mode in settings ([#130](https://github.com/alexemilberg/agent-orchestrator-forgejo/issues/130)) ([081a301](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/081a3015ea4521fa9d28c31e7771b27782511e9e))
+
 ## [0.24.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.23.0...orc-v0.24.0) (2026-12-19)
 
 
