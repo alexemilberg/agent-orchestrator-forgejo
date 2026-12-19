@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.22.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.21.0...orc-v0.22.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** pulse the sidebar edge of a working chat ([65a0466](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/65a0466cfbcf10911dda24334c9f0194dc20cc3d))
+* **rust:** pulse the sidebar edge of a working chat ([3987c6a](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/3987c6aa2171f96e1e5af87f4af57fe099a9fdd3))
+
 ## [0.21.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.20.0...orc-v0.21.0) (2026-12-19)
 
 
