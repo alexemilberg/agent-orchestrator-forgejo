@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+	cleanServerName,
 	connectionsView,
+	isRenameOnly,
 	parseConnectionFile,
 	planDaemons,
 	removeServer,
+	renameServer,
 	savedToken,
 	saveServer,
+	serverNameError,
 	setLocal,
 	setServerEnabled,
 	type ConnectionFile,
@@ -26,8 +30,14 @@ const noCrypto: TokenCrypto = { available: () => false, encrypt: () => { throw n
 let ids = 0;
 const newId = () => `s${++ids}`;
 
-function saved(file: ConnectionFile, input: { id?: string; url: string; token?: string }, c = crypto): ConnectionFile {
+function saved(file: ConnectionFile, input: { id?: string; url: string; token?: string; name?: string }, c = crypto): ConnectionFile {
 	const res = saveServer(file, input, c, newId);
+	if ("error" in res) throw new Error(res.error);
+	return res.file;
+}
+
+function renamedFile(file: ConnectionFile, id: string, name: string): ConnectionFile {
+	const res = renameServer(file, id, name);
 	if ("error" in res) throw new Error(res.error);
 	return res.file;
 }
@@ -118,6 +128,72 @@ describe("connection settings", () => {
 		expect(saveServer(off, { id: "gone", url: "http://other:3301", token: "t" }, crypto, newId)).toEqual({ error: "That server is not saved any more." });
 		const two = saved(first, { url: "http://box:3301", token: "t" });
 		expect(saveServer(two, { id: two.servers[1].id, url: "http://srv:3301" }, crypto, newId)).toEqual({ error: "A server with this address is already saved." });
+	});
+
+	it("names a server, keeps the name across saves, and clears it with an empty one", () => {
+		let file = saved(parseConnectionFile(null), { url: "http://srv:3301", token: "orc_abc", name: "  Home \n server  " });
+		const id = file.servers[0].id;
+		expect(file.servers[0].name).toBe("Home server");
+		const round = parseConnectionFile(JSON.stringify(file));
+		expect(planDaemons(round, {}, crypto).daemons[1]).toEqual({ id, kind: "remote", url: "http://srv:3301", token: "orc_abc", name: "Home server" });
+		expect(connectionsView(round, planDaemons(round, {}, crypto)).servers[0]).toEqual({ id, url: "http://srv:3301", name: "Home server", hasToken: true, enabled: true });
+
+		file = saved(file, { id, url: "http://srv:4000" });
+		expect(file.servers[0]).toMatchObject({ url: "http://srv:4000", name: "Home server" });
+		file = saved(file, { id, url: "http://srv:4000", name: "  " });
+		expect(file.servers[0]).not.toHaveProperty("name");
+
+		const renamed = renamedFile(file, id, "x".repeat(100));
+		expect(renamed.servers[0].name).toHaveLength(64);
+		expect(renamed.servers[0]).toMatchObject({ url: "http://srv:4000", enabled: true, token: file.servers[0].token });
+		expect(renamedFile(renamed, id, "").servers[0]).not.toHaveProperty("name");
+		expect(renameServer(renamed, "nope", "x")).toEqual({ error: "That server is not saved any more." });
+		// Renaming leaves a switched-off server off.
+		const off = setServerEnabled(renamed, id, false)!;
+		expect(renamedFile(off, id, "Box").servers[0]).toMatchObject({ name: "Box", enabled: false });
+
+		// A name that is not a string, or blank, is no name.
+		const odd = parseConnectionFile(JSON.stringify({ local: true, servers: [{ id: "a", url: "http://a", token: "x", enabled: true, name: 5 }, { id: "b", url: "http://b", token: "x", name: " " }] }));
+		expect(odd.servers.every((s) => !("name" in s))).toBe(true);
+	});
+
+	it("cuts a long name by character, never inside an emoji", () => {
+		expect(cleanServerName(`${"a".repeat(63)}🚀🚀`)).toBe(`${"a".repeat(63)}🚀`);
+		expect(cleanServerName(`${"a".repeat(64)}🚀`)).toBe("a".repeat(64));
+	});
+
+	it("refuses a name another server has, or this computer's", () => {
+		let file = saved(parseConnectionFile(null), { url: "http://a:3301", token: "t", name: "Work" });
+		file = saved(file, { url: "http://b:3301", token: "t" });
+		const [a, b] = file.servers;
+		const taken = 'Another server is already called "Work".';
+		expect(saveServer(file, { id: b.id, url: b.url, name: " work " }, crypto, newId)).toEqual({ error: taken });
+		expect(saveServer(file, { url: "http://c:3301", token: "t", name: "WORK" }, crypto, newId)).toEqual({ error: taken });
+		expect(renameServer(file, b.id, "Work")).toEqual({ error: taken });
+		expect(renameServer(file, b.id, "this computer")).toEqual({ error: expect.stringContaining("this computer's name") });
+		expect(serverNameError(file, "Work", a.id)).toBeNull();
+		expect(serverNameError(file, "", b.id)).toBeNull();
+		// A server keeps its own name, also when only its case changes.
+		expect(renamedFile(file, a.id, "WORK").servers[0].name).toBe("WORK");
+		expect(saved(file, { id: a.id, url: a.url, name: "Work" }).servers[0].name).toBe("Work");
+	});
+
+	it("renames without reconnecting only when nothing but the name changes", () => {
+		const file = saved(parseConnectionFile(null), { url: "http://srv:3301", token: "orc_abc", name: "Home" });
+		const { id, url } = file.servers[0];
+		expect(isRenameOnly(file, { id, url, name: "Box" }, crypto)).toBe(true);
+		expect(isRenameOnly(file, { id, url, token: "  ", name: "Box" }, crypto)).toBe(true);
+		// The same name (after cleaning), or no name sent: a plain save, tested and switched on.
+		expect(isRenameOnly(file, { id, url, name: " Home " }, crypto)).toBe(false);
+		expect(isRenameOnly(file, { id, url }, crypto)).toBe(false);
+		// A new token or address, a new server, or one that is gone.
+		expect(isRenameOnly(file, { id, url, token: "orc_new", name: "Box" }, crypto)).toBe(false);
+		expect(isRenameOnly(file, { id, url: "http://srv:4000", name: "Box" }, crypto)).toBe(false);
+		expect(isRenameOnly(file, { url, name: "Box" }, crypto)).toBe(false);
+		expect(isRenameOnly(file, { id: "gone", url, name: "Box" }, crypto)).toBe(false);
+		// A token this computer cannot read: the save asks for it again.
+		const unreadable = parseConnectionFile(JSON.stringify({ local: true, servers: [{ id: "s", url, token: "garbage", enabled: true }] }));
+		expect(isRenameOnly(unreadable, { id: "s", url, name: "Box" }, crypto)).toBe(false);
 	});
 
 	it("keeps the token as is where encryption is unavailable", () => {
