@@ -79,4 +79,24 @@ describe("setChatDefaults", () => {
 		setChatDefaults({ approvalMode: "auto" });
 		expect(parseChatDefaults(items.get(CHAT_DEFAULTS_KEY) ?? null)).toEqual({ approvalMode: "auto", planMode: true });
 	});
+
+	it("builds on a change storage refused, once it saves again", () => {
+		const items = new Map<string, string>([[CHAT_DEFAULTS_KEY, JSON.stringify({ approvalMode: "default", planMode: false })]]);
+		let full = true;
+		vi.stubGlobal("window", {
+			localStorage: {
+				getItem: (k: string) => items.get(k) ?? null,
+				setItem: (k: string, v: string) => {
+					if (full) throw new Error("quota");
+					items.set(k, v);
+				},
+			},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		});
+		setChatDefaults({ planMode: true });
+		full = false;
+		setChatDefaults({ approvalMode: "auto" });
+		expect(parseChatDefaults(items.get(CHAT_DEFAULTS_KEY) ?? null)).toEqual({ approvalMode: "auto", planMode: true });
+	});
 });

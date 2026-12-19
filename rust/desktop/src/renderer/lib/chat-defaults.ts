@@ -76,6 +76,9 @@ export function readChatDefaults(store: ReadStorage | null = storage()): ChatDef
 
 let current: ChatDefaults | null = null;
 const listeners = new Set<() => void>();
+// Whether the last save reached storage. Once one fails, this window's memory
+// holds choices storage lacks, so it is what later changes build on.
+let saved = true;
 
 function snapshot(): ChatDefaults {
 	current ??= readChatDefaults();
@@ -83,7 +86,9 @@ function snapshot(): ChatDefaults {
 }
 
 function notify(next: ChatDefaults): void {
-	current = next;
+	// Unwatched, a cache can go stale (another window may change it), so it is
+	// kept only while watched, or while it holds choices storage could not take.
+	current = listeners.size > 0 || !saved ? next : null;
 	for (const listener of listeners) listener();
 }
 
@@ -94,23 +99,32 @@ function subscribe(listener: () => void): () => void {
 		listeners.delete(listener);
 		if (listeners.size > 0) return;
 		if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
-		// Unwatched, the cache can go stale (another window may change it): read afresh next time.
-		current = null;
+		if (saved) current = null;
 	};
 }
 
-// A change made in another window.
+// A change made in another window; `key` is null when it cleared storage.
 function onStorage(event: StorageEvent): void {
-	if (event.key === CHAT_DEFAULTS_KEY) notify(readChatDefaults());
+	if (event.key !== CHAT_DEFAULTS_KEY && event.key !== null) return;
+	saved = true;
+	notify(readChatDefaults());
 }
 
 export function setChatDefaults(change: Partial<ChatDefaults>): void {
-	// Merged into what is stored now, not the cache, so another window's change to the other field survives.
-	const next = { ...(storage() ? readChatDefaults() : snapshot()), ...change };
+	// Merged into what is stored now, not the cache, so another window's change
+	// to the other field survives; into memory once storage has refused a save.
+	const store = storage();
+	const next = { ...(store && saved ? readChatDefaults(store) : snapshot()), ...change };
 	try {
-		storage()?.setItem(CHAT_DEFAULTS_KEY, JSON.stringify(next));
+		if (store) {
+			store.setItem(CHAT_DEFAULTS_KEY, JSON.stringify(next));
+			saved = true;
+		} else {
+			saved = false;
+		}
 	} catch {
-		// Storage can be unavailable; the choice then lasts until the page reloads.
+		// Storage is full or unavailable; the choice then lasts until the page reloads.
+		saved = false;
 	}
 	notify(next);
 }

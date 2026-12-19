@@ -19,7 +19,7 @@ export function useModels(source: ModelsSource, key: string, enabled: boolean): 
 export interface ModelsState {
 	/** The source's catalog; null until it loads (never another source's). */
 	catalog: ModelsResponse | null;
-	/** Whether a read for this source has answered, loaded or failed. */
+	/** Whether a read for this source has answered, loaded or failed; true while disabled, as no read will come. */
 	settled: boolean;
 }
 
@@ -48,7 +48,7 @@ export function useModelsState(source: ModelsSource, key: string, enabled: boole
 		};
 	}, [sessionId, daemonId, agent, sourceKey, key, enabled]);
 	const mine = loaded?.source === sourceKey ? loaded : null;
-	return { catalog: mine?.catalog ?? null, settled: mine !== null };
+	return { catalog: mine?.catalog ?? null, settled: !enabled || mine !== null };
 }
 
 const NO_SKILLS: ConversationSkillsResponse = { skills: [], fromOtherProject: false };
