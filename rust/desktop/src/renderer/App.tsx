@@ -5,6 +5,7 @@ import { useAllSessions, useDaemons, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
 import { onChatClosed } from "./lib/closed-chats";
+import { BoardPage } from "./components/BoardPage";
 import { ChatPage } from "./components/ChatPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
@@ -26,6 +27,7 @@ import { LoaderCircle } from "lucide-react";
  */
 type View =
 	| { kind: "home" }
+	| { kind: "board" }
 	| { kind: "project"; id: string; since: number }
 	| { kind: "session"; projectId: string; id: string; since: number };
 
@@ -67,7 +69,7 @@ export function App() {
 	const viewList = viewDaemonId ? byDaemon.get(viewDaemonId) : undefined;
 	const daemonGone = daemons !== null && viewDaemonId !== null && !projectDaemon;
 	useEffect(() => {
-		if (view.kind === "home" || project) return;
+		if (view.kind === "home" || view.kind === "board" || project) return;
 		if (daemonGone || (viewList && !viewList.loading && viewList.error === null && viewList.loadedAt > view.since)) setView({ kind: "home" });
 	}, [view, project, viewList, daemonGone]);
 
@@ -130,6 +132,8 @@ export function App() {
 				</div>
 			</Page>
 		);
+	} else if (view.kind === "board") {
+		page = <BoardPage projects={projects} sessions={allSessions} daemonLabels={daemonLabels} onOpenSession={(projectId, id) => go(() => openSession(projectId, id))} />;
 	} else if (project) {
 		page = (
 			<ProjectPage
@@ -181,6 +185,8 @@ export function App() {
 							selectedSessionId={view.kind === "session" ? view.id : null}
 							adding={adding}
 							onHome={() => go(() => setView({ kind: "home" }))}
+							boardSelected={view.kind === "board"}
+							onBoard={() => go(() => setView({ kind: "board" }))}
 							onSelect={(id) => go(() => openProject(id))}
 							onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
 							onAdd={addProject}
@@ -196,6 +202,7 @@ export function App() {
 					onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
 					onOpenProject={(id) => go(() => openProject(id))}
 					onAddProject={() => void addProject()}
+					onOpenBoard={() => go(() => setView({ kind: "board" }))}
 				/>
 				<AddProjectDialog
 					open={addOpen}

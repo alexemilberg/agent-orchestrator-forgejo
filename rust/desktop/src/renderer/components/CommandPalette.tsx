@@ -12,6 +12,7 @@ import {
 	RotateCcw,
 	Settings,
 	Sun,
+	SquareKanban,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { ProjectSummary, SessionView } from "../../shared/bridge";
@@ -45,6 +46,7 @@ export function CommandPalette({
 	onOpenSession,
 	onOpenProject,
 	onAddProject,
+	onOpenBoard,
 }: {
 	projects: ProjectSummary[];
 	sessions: SessionView[];
@@ -54,6 +56,7 @@ export function CommandPalette({
 	onOpenSession: (projectId: string, id: string) => void;
 	onOpenProject: (id: string) => void;
 	onAddProject: () => void;
+	onOpenBoard: () => void;
 }) {
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -82,8 +85,8 @@ export function CommandPalette({
 	}, []);
 
 	const entries = useMemo(
-		() => buildItems({ projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onEnd: setEnding }),
-		[projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject],
+		() => buildItems({ projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onOpenBoard, onEnd: setEnding }),
+		[projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onOpenBoard],
 	);
 	const items = useMemo(() => filterEntries(entries, query), [entries, query]);
 	const searching = query.trim() !== "";
@@ -133,6 +136,7 @@ function buildItems({
 	onOpenSession,
 	onOpenProject,
 	onAddProject,
+	onOpenBoard,
 	onEnd,
 }: {
 	projects: ProjectSummary[];
@@ -143,6 +147,7 @@ function buildItems({
 	onOpenSession: (projectId: string, id: string) => void;
 	onOpenProject: (id: string) => void;
 	onAddProject: () => void;
+	onOpenBoard: () => void;
 	onEnd: (session: SessionView) => void;
 }): Item[] {
 	// No new-chat entries: starting a chat is Ctrl+N's job.
@@ -203,6 +208,7 @@ function buildItems({
 	}
 
 	items.push(
+		{ id: "act:board", group: "actions", label: "Open board", keywords: ["ideas", "kanban", "notes"], icon: SquareKanban, run: onOpenBoard },
 		{ id: "act:add-project", group: "actions", label: "Add project…", keywords: ["folder", "open", "repository"], icon: FolderPlus, run: onAddProject },
 		{ id: "act:settings", group: "actions", label: "Open settings", keywords: ["preferences"], icon: Settings, shortcut: settingsShortcutLabel(), run: openSettings },
 	);

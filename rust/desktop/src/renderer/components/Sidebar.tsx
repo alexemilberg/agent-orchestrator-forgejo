@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, CircleCheck, CircleStop, Folder, FolderX, LoaderCircle, Plus, RotateCcw, Settings } from "lucide-react";
+import { ChevronRight, CircleCheck, CircleStop, Folder, FolderX, LoaderCircle, Plus, RotateCcw, Settings, SquareKanban } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Pressable } from "@/components/ui/pressable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { DaemonInfo, ProjectSummary, SessionView } from "../../shared/bridge";
@@ -18,6 +19,7 @@ import { settingsShortcutLabel } from "../lib/shortcuts";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage, type DaemonProjects, type Daemons } from "../hooks";
 import { sidebarChats } from "../lib/ended-chats";
+import { laneOf, useIdeas } from "../lib/ideas";
 import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
 
 export function Sidebar({
@@ -32,6 +34,8 @@ export function Sidebar({
 	selectedSessionId,
 	adding,
 	onHome,
+	boardSelected,
+	onBoard,
 	onSelect,
 	onSelectSession,
 	onAdd,
@@ -54,6 +58,9 @@ export function Sidebar({
 	selectedSessionId: string | null;
 	adding: boolean;
 	onHome: () => void;
+	/** The idea board is on screen. */
+	boardSelected: boolean;
+	onBoard: () => void;
 	onSelect: (id: string) => void;
 	onSelectSession: (projectId: string, id: string) => void;
 	onAdd: () => void;
@@ -63,6 +70,7 @@ export function Sidebar({
 	// Claude's limits on the first daemon that is up: this computer's when it runs.
 	const usage = useClaudeUsage(readyDaemons[0]?.id ?? null);
 	const { expanded, toggle, expand, keepOnly } = useExpandedProjects();
+	const waitingIdeas = useIdeas().filter((i) => laneOf(i) === "ideas").length;
 	// Once a daemon's list has loaded, drop its removed projects from the remembered set.
 	// Not before, and not for a daemon that is down: an empty list then would forget its projects.
 	// Joined so the effect runs when the ids change, not on every new array (ids never contain "|").
@@ -236,6 +244,26 @@ export function Sidebar({
 				>
 					<span className="font-semibold">orc</span>
 				</button>
+			</div>
+
+			<div className="shrink-0 px-1.5 pb-1">
+				<Pressable
+					aria-current={boardSelected ? "page" : undefined}
+					onClick={onBoard}
+					className={cn(
+						"flex h-8 w-full items-center gap-[7px] rounded-md pr-2.5 pl-[7px] text-control text-muted-foreground",
+						"hover:bg-interactive-hover hover:text-foreground",
+						boardSelected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+					)}
+				>
+					<SquareKanban aria-hidden size={14} className="shrink-0" />
+					<span className="min-w-0 flex-1 truncate">Board</span>
+					{waitingIdeas > 0 ? (
+						<span className="text-caption text-passive tabular-nums" aria-label={`${waitingIdeas} ${waitingIdeas === 1 ? "idea" : "ideas"} waiting`}>
+							{waitingIdeas}
+						</span>
+					) : null}
+				</Pressable>
 			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
