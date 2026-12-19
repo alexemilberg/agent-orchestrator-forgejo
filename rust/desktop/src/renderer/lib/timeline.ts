@@ -72,7 +72,49 @@ function turnOf(item: TimelineItem): string | undefined {
 export type TimelineEntry =
 	| TimelineItem
 	| { key: string; kind: "work"; items: TimelineItem[] }
+	| ToolGroup
 	| { key: string; kind: "files"; turnId: string; files: TurnFile[] };
+
+type ActivityItem = Extract<TimelineItem, { kind: "activity" }>;
+
+/** Tool calls made one straight after another, shown as one row that opens to list them. */
+export interface ToolGroup {
+	key: string;
+	kind: "tools";
+	items: ActivityItem[];
+}
+
+/** A tool call: not reasoning, a plan, a decision or a system note. */
+function isToolCall(item: TimelineItem): item is ActivityItem {
+	if (item.kind !== "activity") return false;
+	const kind = item.activity.activityKind;
+	return kind !== "reasoning" && kind !== "plan" && kind !== "approval" && kind !== "system";
+}
+
+/**
+ * Puts each run of two or more tool calls in a row into one group, so a long
+ * stretch of work reads as a few lines. A single call, reasoning, notes and
+ * decisions stay rows of their own.
+ */
+export function groupToolCalls<T extends TimelineEntry>(entries: readonly T[]): (T | ToolGroup)[] {
+	const out: (T | ToolGroup)[] = [];
+	let run: (T & ActivityItem)[] = [];
+	const flush = () => {
+		if (run.length === 1) out.push(run[0]!);
+		else if (run.length > 1) out.push({ key: `tools:${run[0]!.key}`, kind: "tools", items: run });
+		run = [];
+	};
+	for (const entry of entries) {
+		if (entry.kind === "activity" && isToolCall(entry)) {
+			run.push(entry as T & ActivityItem);
+			continue;
+		}
+		flush();
+		out.push(entry);
+	}
+	flush();
+	return out;
+}
 
 /** One file a turn changed. Counts and status are absent when the agent reported only where it edited. */
 export interface TurnFile {
@@ -141,7 +183,7 @@ export function workLabel(items: readonly TimelineItem[]): string {
 		const kind = item.activity.activityKind;
 		if (kind === "reasoning") thought = true;
 		else if (kind === "plan") plan = true;
-		else if (kind !== "approval" && kind !== "system") tools += 1;
+		else if (isToolCall(item)) tools += 1;
 	}
 	const parts: string[] = [];
 	if (thought) parts.push("Thought");
@@ -154,7 +196,8 @@ export function workLabel(items: readonly TimelineItem[]): string {
 /** `activities`: all of the turn's, when this is its last stretch of rows; else null. */
 function presentTurn(items: TimelineItem[], turn: ConversationTurn | undefined, activities: readonly ConversationActivity[] | null): TimelineEntry[] {
 	const settled = Boolean(turn && turn.state !== "running" && turn.state !== "queued");
-	const folded = settled || trailingAnswerFinished(items) ? foldWork(items) : items;
+	// Until the answer is in, the work stays in the list, its runs of tool calls grouped.
+	const folded = settled || trailingAnswerFinished(items) ? foldWork(items) : groupToolCalls(items);
 	const files = settled && turn && activities ? turnFiles(turn, activities) : [];
 	if (files.length === 0) return folded;
 	const entry: TimelineEntry = { key: `files:${turn!.id}`, kind: "files", turnId: turn!.id, files };
