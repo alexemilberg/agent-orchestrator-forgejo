@@ -226,6 +226,19 @@ pub fn tool_info(name: &str, input: &Value, cwd: Option<&Path>) -> ToolInfo {
                 .collect(),
             vec![],
         ),
+        // The first question names it; the rest shows in the client's form.
+        "AskUserQuestion" => {
+            let count = input["questions"].as_array().map_or(0, Vec::len);
+            let first = input["questions"][0]["question"]
+                .as_str()
+                .filter(|q| !q.trim().is_empty());
+            let title = match (first, count) {
+                (Some(q), 1) => q.to_string(),
+                (Some(q), n) => format!("{q} (+{} more)", n - 1),
+                (None, _) => "Questions for you".into(),
+            };
+            info(title, "other", vec![], vec![])
+        }
         "Skill" => info(
             str_of(input, "skill")
                 .map(|s| format!("Load skill: {s}"))

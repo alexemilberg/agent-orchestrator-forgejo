@@ -131,6 +131,21 @@
 	--color-status-terminated-foreground: var(--chart-3);
 	--color-status-unknown: var(--chart-4);
 
+	/* Sidebar chat rows that need noticing (lib/session-tint.ts). Written out from
+	   rowTintTokens(Orchestrate dark) in lib/theme-tokens.ts; named themes derive their own. */
+	--row-tint-working: #60a5fa;
+	--row-tint-working-hover: #74b0fc;
+	--row-tint-working-foreground: #1b3453;
+	--row-tint-asking: #f89a39;
+	--row-tint-asking-hover: #faa758;
+	--row-tint-asking-foreground: #603910;
+	--row-tint-ready: #4ade80;
+	--row-tint-ready-hover: #69e390;
+	--row-tint-ready-foreground: #17552e;
+	--row-tint-failed: #ff6467;
+	--row-tint-failed-hover: #ff7a79;
+	--row-tint-failed-foreground: #551c1d;
+
 	/*
 	 * Comments on a shared Cloud session: a commented passage's tint, the
 	 * stronger tint while its thread is open, and a quote's edge in the comment
@@ -820,6 +835,20 @@
 	--color-status-in-review: #d97706;
 	--color-status-ready: #16a34a;
 	--color-status-merged: #9333ea;
+
+	/* rowTintTokens(Orchestrate light), as in the dark block. */
+	--row-tint-working: #2563eb;
+	--row-tint-working-hover: #1d52c6;
+	--row-tint-working-foreground: #e8f0ff;
+	--row-tint-asking: #c76823;
+	--row-tint-asking-hover: #cf7b44;
+	--row-tint-asking-foreground: #2b1202;
+	--row-tint-ready: #16a34a;
+	--row-tint-ready-hover: #45ae60;
+	--row-tint-ready-foreground: #022a0e;
+	--row-tint-failed: #e7000b;
+	--row-tint-failed-hover: #c30008;
+	--row-tint-failed-foreground: #ffffff;
 
 	--agent-tone-lightness: 0.6;
 	--agent-tone-chroma: 0.15;

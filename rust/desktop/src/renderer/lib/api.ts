@@ -9,6 +9,7 @@ import type {
 	ModelsResponse,
 	Project,
 	ProjectSummary,
+	QuestionAnswers,
 	SessionView,
 	TurnSettings,
 } from "../../shared/bridge";
@@ -137,8 +138,9 @@ export const api = {
 	getMessageImage: (id: string, messageId: string, index: number) =>
 		onSession<ImageContent>(id, "GET", `/conversation/messages/${encodeURIComponent(messageId)}/images/${index}`),
 	interrupt: (id: string) => onSession<unknown>(id, "POST", "/conversation/interrupt"),
-	resolveApproval: (id: string, requestId: string, decisionId: string) =>
-		onSession<unknown>(id, "POST", `/conversation/approvals/${encodeURIComponent(requestId)}/resolve`, { decisionId }),
+	/** `answers` goes with the decision on a question request (the approval's `detail.questions`). */
+	resolveApproval: (id: string, requestId: string, decisionId: string, answers?: QuestionAnswers) =>
+		onSession<unknown>(id, "POST", `/conversation/approvals/${encodeURIComponent(requestId)}/resolve`, answers ? { decisionId, answers } : { decisionId }),
 };
 
 /** `GET /api/v1/daemon`. */

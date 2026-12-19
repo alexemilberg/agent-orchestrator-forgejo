@@ -35,6 +35,10 @@ pub const RESOURCE_NOT_FOUND: i64 = -32002;
 /// cancelled anyway (Claude Code wedged, e.g. on a hung background task).
 const FORCE_CANCEL_GRACE: Duration = Duration::from_secs(30);
 
+/// The options an `AskUserQuestion` request offers: send the answers, or skip.
+const QUESTION_ANSWER: &str = "answer";
+const QUESTION_SKIP: &str = "skip";
+
 /// Result origins of cycles Claude Code runs on its own (a finished task's
 /// notification, a peer's message): their results answer no prompt unless
 /// they name it.
@@ -834,6 +838,10 @@ impl Session {
                 .ask_exit_plan(tool_call, input, &tool_use_id, suggestions)
                 .await;
         }
+        // Asked in every mode, bypass too: only the user can answer.
+        if name == "AskUserQuestion" {
+            return self.ask_question(tool_call, input, &tool_use_id).await;
+        }
         let mode = self.state().settings.as_ref().map(|s| s.mode.clone());
         if mode.as_deref() == Some("bypassPermissions") && request["matched_ask_rule"].is_null() {
             return Ok(json!({
@@ -882,6 +890,56 @@ impl Session {
         };
         result["toolUseID"] = json!(tool_use_id);
         Ok(result)
+    }
+
+    /// `AskUserQuestion`: the questions go to the client in the permission
+    /// request's `_meta.orc.questions`; the user's choices come back in the
+    /// outcome's `_meta.orc.answers` (question text → label, an array of
+    /// labels for a multi-select, or their own words) and reach Claude Code
+    /// as the tool's `updatedInput.answers`, beside the questions it asked.
+    async fn ask_question(
+        &self,
+        tool_call: Value,
+        input: Value,
+        tool_use_id: &str,
+    ) -> Result<Value, String> {
+        let questions = match &input["questions"] {
+            Value::Array(q) if !q.is_empty() => Value::Array(q.clone()),
+            _ => return Err("AskUserQuestion needs at least one question".into()),
+        };
+        let answer = self
+            .conn
+            .request(
+                "session/request_permission",
+                json!({
+                    "sessionId": self.id,
+                    "toolCall": tool_call,
+                    "options": [
+                        { "kind": "allow_once", "name": "Submit answers", "optionId": QUESTION_ANSWER },
+                        { "kind": "reject_once", "name": "Skip", "optionId": QUESTION_SKIP },
+                    ],
+                    "_meta": { "orc": { "questions": questions } },
+                }),
+            )
+            .await
+            .map_err(|e| format!("Tool use aborted: {}", e.message))?;
+        let outcome = &answer["outcome"];
+        if outcome["outcome"] != "selected" {
+            return Err("Tool use aborted".into());
+        }
+        let answers = &outcome["_meta"]["orc"]["answers"];
+        if outcome["optionId"] == QUESTION_ANSWER && answers.is_object() {
+            let mut updated = input;
+            updated["answers"] = answers.clone();
+            return Ok(
+                json!({ "behavior": "allow", "updatedInput": updated, "toolUseID": tool_use_id }),
+            );
+        }
+        Ok(json!({
+            "behavior": "deny",
+            "message": "The user skipped these questions. Continue with your best judgement, or ask in plain text.",
+            "toolUseID": tool_use_id,
+        }))
     }
 
     /// Leaving plan mode: the client picks the mode to continue in, or to

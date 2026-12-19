@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, CircleCheck, CircleStop, Folder, FolderX, LoaderCircle, Plus, RotateCcw, Settings, SquareKanban } from "lucide-react";
+import { ChevronRight, Folder, FolderPlus, FolderTree, FolderX, ListIcon, LoaderCircle, MessageSquarePlus, Plus, Settings, SquareKanban } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Pressable } from "@/components/ui/pressable";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -11,8 +11,11 @@ import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
-import { ChatContextMenu, setChatDone } from "./ChatContextMenu";
+import { ChatContextMenu } from "./ChatContextMenu";
+import { ChatRowActions, RecentChats } from "./SidebarRecent";
+import { setSidebarLayout, useSidebarLayout } from "../lib/recent-chats";
 import { UpdateControl } from "./UpdateControl";
+import { openNewChat } from "./NewChatDialog";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { openSettings } from "./SettingsDialog";
 import { settingsShortcutLabel } from "../lib/shortcuts";
@@ -86,6 +89,8 @@ export function Sidebar({
 	const [width, setWidth, saveWidth] = useSidebarWidth();
 	/** The chat whose End chat confirmation is open. */
 	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
+	const layout = useSidebarLayout();
+	const flat = layout === "recent";
 
 	useEffect(() => {
 		if (activeProjectId) expand(activeProjectId);
@@ -180,34 +185,7 @@ export function Sidebar({
 												<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
 												<span className="truncate">{title}</span>
 											</button>
-											{!s.isTerminated ? (
-												// Row actions show under the pointer or keyboard focus, as in the main app.
-												<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
-													{/* A done chat shows here only while it is on screen; this reopens it. */}
-													<Button
-														variant="quiet"
-														size="icon-xs"
-														aria-label={s.doneAt ? `Reopen ${title}` : `Mark ${title} as done`}
-														title={s.doneAt ? "Reopen" : "Mark as done"}
-														onClick={() => void setChatDone(s, !s.doneAt)}
-														// On a coloured row it takes the row's text colour, as End chat does.
-														className={tint?.text}
-													>
-														{s.doneAt ? <RotateCcw /> : <CircleCheck />}
-													</Button>
-													<Button
-														variant="quiet"
-														size="icon-xs"
-														aria-label={`End chat ${title}`}
-														title="End chat"
-														onClick={() => setEnding({ id: s.id, title })}
-														// On a coloured row it rests in the row's text colour; muted grey would not read on the fill.
-														className={tint ? tint.action : "hover:text-destructive focus-visible:text-destructive"}
-													>
-														<CircleStop />
-													</Button>
-												</div>
-											) : null}
+											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} onEnd={() => setEnding({ id: s.id, title })} /> : null}
 										</li>
 									</ChatContextMenu>
 								);
@@ -267,15 +245,46 @@ export function Sidebar({
 			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
-				<span className="text-caption text-muted-foreground">Projects</span>
-				<Button variant="quiet" size="icon-xs" aria-label="Add project" title="Add project" onClick={onAdd} disabled={!ready || adding}>
-					{adding ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <Plus />}
-				</Button>
+				<span className="text-caption text-muted-foreground">{flat ? "Chats" : "Projects"}</span>
+				<div className="flex items-center gap-0.5">
+					{/* Trial: the flat list of recent chats beside the project tree; this switches between them. */}
+					<Button
+						variant="quiet"
+						size="icon-xs"
+						aria-label={flat ? "Show chats by project" : "Show recent chats"}
+						title={flat ? "Show chats by project" : "Show recent chats"}
+						onClick={() => setSidebarLayout(flat ? "projects" : "recent")}
+					>
+						{flat ? <FolderTree /> : <ListIcon />}
+					</Button>
+					{flat ? (
+						<Button variant="quiet" size="icon-xs" aria-label="New chat" title="New chat" onClick={() => openNewChat()} disabled={!ready || projects.length === 0}>
+							<MessageSquarePlus />
+						</Button>
+					) : null}
+					<Button variant="quiet" size="icon-xs" aria-label="Add project" title="Add project" onClick={onAdd} disabled={!ready || adding}>
+						{adding ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : flat ? <FolderPlus /> : <Plus />}
+					</Button>
+				</div>
 			</div>
 
 			<ScrollArea className="min-h-0 flex-1">
-				<nav aria-label="Projects" className="px-1.5 pb-2">
-					{groups.length === 1 && groups[0].daemon === null ? (
+				<nav aria-label={flat ? "Chats" : "Projects"} className="px-1.5 pb-2">
+					{flat ? (
+						ready && !loading && projects.length === 0 ? (
+							<p className="m-0 px-1.5 py-1 text-caption text-passive">No projects yet</p>
+						) : (
+							<RecentChats
+								daemons={daemons}
+								projects={projects}
+								sessions={sessions}
+								unseenChats={unseenChats}
+								selectedSessionId={selectedSessionId}
+								onSelectSession={onSelectSession}
+								onEnd={setEnding}
+							/>
+						)
+					) : groups.length === 1 && groups[0].daemon === null ? (
 						ready && !loading && projects.length === 0 ? (
 							<p className="m-0 px-1.5 py-1 text-caption text-passive">No projects yet</p>
 						) : (

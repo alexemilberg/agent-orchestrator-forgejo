@@ -36,13 +36,15 @@ import {
 	X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { AgentQuestions } from "./AgentQuestions";
+import { approvalQuestions } from "../lib/agent-questions";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tab, TabStrip } from "@/components/ui/tab";
 import { cn } from "@/lib/utils";
 import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn, DaemonState, SessionView, TurnSettings } from "../../shared/bridge";
 import { isRemote, useConversation, useModels } from "../hooks";
 import { daemonOf } from "../../shared/daemon-ids";
-import { buildTimeline, presentTimeline, queuedMessages, workLabel, type TimelineItem } from "../lib/timeline";
+import { buildTimeline, groupToolCalls, presentTimeline, queuedMessages, workLabel, type TimelineItem, type ToolGroup } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
@@ -235,6 +237,8 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 									{entries.map((entry) =>
 										entry.kind === "work" ? (
 											<WorkBundle key={entry.key} items={entry.items} sessionId={session.id} />
+										) : entry.kind === "tools" ? (
+											<ToolGroupRow key={entry.key} group={entry} sessionId={session.id} />
 										) : entry.kind === "files" ? (
 											<TurnFiles key={entry.key} files={entry.files} root={root} onOpen={(file) => openFile(file.path, entry.turnId)} />
 										) : (
@@ -490,7 +494,32 @@ function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: st
 				{workLabel(items)}
 			</summary>
 			<div className="mt-2 ml-1.5 flex flex-col gap-2 border-l border-border pl-3">
-				{items.map((item) => (
+				{groupToolCalls(items).map((entry) =>
+					entry.kind === "tools" ? <ToolGroupRow key={entry.key} group={entry} sessionId={sessionId} /> : <TimelineItem key={entry.key} item={entry} sessionId={sessionId} />,
+				)}
+			</div>
+		</details>
+	);
+}
+
+/**
+ * Tool calls made back to back, as one row that opens to list them. While one
+ * runs, the row names it, so the work still reads as it happens.
+ */
+function ToolGroupRow({ group, sessionId }: { group: ToolGroup; sessionId: string }) {
+	const statuses = group.items.map((item) => item.activity.status);
+	const current = [...group.items].reverse().find((item) => item.activity.status === "running" || item.activity.status === "pending");
+	const status = current ? "running" : statuses.includes("failed") ? "failed" : "completed";
+	return (
+		<details className="group/tools text-label text-muted-foreground">
+			<summary className="flex cursor-pointer list-none items-center gap-2 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+				<ChevronRight aria-hidden size={14} className="shrink-0 transition-transform group-open/tools:rotate-90 motion-reduce:transition-none" />
+				<span className="shrink-0">{group.items.length} tool calls</span>
+				{current ? <span className="min-w-0 flex-1 truncate text-passive">{current.activity.summary}</span> : <span className="flex-1" />}
+				<ActivityStatus status={status} />
+			</summary>
+			<div className="mt-2 ml-1.5 flex flex-col gap-2 border-l border-border pl-3">
+				{group.items.map((item) => (
 					<TimelineItem key={item.key} item={item} sessionId={sessionId} />
 				))}
 			</div>
@@ -573,6 +602,7 @@ function ActivityItem({ activity, sessionId }: { activity: ConversationActivity;
 		);
 	}
 	if (activity.activityKind === "plan") return <PlanItem activity={activity} />;
+	if (activity.activityKind === "reasoning") return <ReasoningItem activity={activity} />;
 
 	const Icon = ACTIVITY_ICONS[activity.activityKind] ?? Wrench;
 	const body = typeof activity.detail?.text === "string" ? activity.detail.text.slice(0, 4000) : "";
@@ -601,6 +631,17 @@ function ActivityItem({ activity, sessionId }: { activity: ConversationActivity;
 	);
 }
 
+/** The agent's thinking, shown as it is written rather than behind a disclosure. */
+function ReasoningItem({ activity }: { activity: ConversationActivity }) {
+	const text = typeof activity.detail?.text === "string" ? activity.detail.text.trim() : "";
+	return (
+		<div className="flex items-start gap-2 text-label text-muted-foreground">
+			<Brain aria-hidden size={14} className={cn("mt-0.5 shrink-0", activity.status === "running" && "text-status-working")} />
+			<span className="min-w-0 flex-1 whitespace-pre-wrap">{text || activity.summary}</span>
+		</div>
+	);
+}
+
 function PlanItem({ activity }: { activity: ConversationActivity }) {
 	const entries = activity.detail?.entries ?? [];
 	return (
@@ -625,6 +666,13 @@ function PlanItem({ activity }: { activity: ConversationActivity }) {
 }
 
 function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
+	const agentName = useContext(AgentName);
+	const questions = approvalQuestions(activity.detail);
+	if (questions) return <AgentQuestions activity={activity} questions={questions} sessionId={sessionId} agentName={agentName} />;
+	return <PermissionItem activity={activity} sessionId={sessionId} />;
+}
+
+function PermissionItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
 	const agentName = useContext(AgentName);
 	const [deciding, setDeciding] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);

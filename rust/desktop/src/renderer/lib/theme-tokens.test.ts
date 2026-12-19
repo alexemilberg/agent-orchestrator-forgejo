@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { THEMES } from "./theme-palettes";
-import { buildThemeStylesheet, deriveThemeTokens } from "./theme-tokens";
+import { buildThemeStylesheet, deriveThemeTokens, ROW_TINT_MIN_CONTRAST, rowTintTokens } from "./theme-tokens";
+import { contrastRatio } from "./theme-color";
 
 const tokensCss = readFileSync(resolve(__dirname, "../tokens.css"), "utf8");
 
@@ -47,6 +48,30 @@ describe("theme tokens", () => {
 				expect(validating, `${theme.id}/${mode}`).not.toBe(tokens["--color-status-in-review"]);
 				expect(validating, `${theme.id}/${mode}`).not.toBe(tokens["--color-status-working"]);
 				expect(validating, `${theme.id}/${mode}`).not.toBe(tokens["--color-status-ready"]);
+			}
+		}
+	});
+
+	it("gives every theme's sidebar row tints text that clears AA, at rest and under the pointer", () => {
+		for (const theme of THEMES) {
+			for (const mode of ["dark", "light"] as const) {
+				const tokens = rowTintTokens(theme[mode]);
+				for (const name of ["working", "asking", "ready", "failed"]) {
+					const text = tokens[`--row-tint-${name}-foreground`];
+					for (const fill of [tokens[`--row-tint-${name}`], tokens[`--row-tint-${name}-hover`]]) {
+						expect(contrastRatio(text, fill), `${theme.id}/${mode}/${name}`).toBeGreaterThanOrEqual(ROW_TINT_MIN_CONTRAST);
+					}
+				}
+			}
+		}
+	});
+
+	it("writes Orchestrate's row tints into tokens.css as rowTintTokens derives them", () => {
+		const [dark, light] = [tokensCss.indexOf(":root,"), tokensCss.indexOf(':root[data-theme="light"] {')];
+		const blocks = { dark: tokensCss.slice(dark, light), light: tokensCss.slice(light) };
+		for (const mode of ["dark", "light"] as const) {
+			for (const [name, value] of Object.entries(rowTintTokens(THEMES[0][mode]))) {
+				expect(blocks[mode], `${mode} ${name}`).toContain(`${name}: ${value};`);
 			}
 		}
 	});

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import type { ConnectionChange, ConnectionsView, DaemonState } from "../../shared/bridge";
-import { ENV_DAEMON, LOCAL_DAEMON } from "../../shared/daemon-ids";
+import { ENV_DAEMON, LOCAL_DAEMON, MAX_SERVER_NAME } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
 import { useDaemons } from "../hooks";
 import { SettingsGroup, SettingsRow } from "./SettingsDialog";
@@ -35,12 +35,14 @@ export function ServerSection() {
 	const [view, setView] = useState<ConnectionsView | null>(null);
 	/** The saved server being edited; null while adding a new one. */
 	const [editing, setEditing] = useState<string | null>(null);
+	const [name, setName] = useState("");
 	const [url, setUrl] = useState("");
 	const [token, setToken] = useState("");
 	/** What is being changed: a daemon's id, or `form` for the form. */
 	const [busy, setBusy] = useState<string | null>(null);
 	const [error, setError] = useState<Problem | null>(null);
 	const [formError, setFormError] = useState<Problem | null>(null);
+	const nameId = useId();
 	const urlId = useId();
 	const tokenId = useId();
 
@@ -65,6 +67,7 @@ export function ServerSection() {
 
 	const resetForm = () => {
 		setEditing(null);
+		setName("");
 		setUrl("");
 		setToken("");
 		setFormError(null);
@@ -73,7 +76,7 @@ export function ServerSection() {
 	const save = async () => {
 		setBusy("form");
 		setFormError(null);
-		const res = await getBridge().updateConnections({ kind: "save-server", id: editing ?? undefined, url, token: token.trim() || undefined });
+		const res = await getBridge().updateConnections({ kind: "save-server", id: editing ?? undefined, url, token: token.trim() || undefined, name });
 		setBusy(null);
 		if (!res.ok) {
 			setFormError(res);
@@ -117,21 +120,32 @@ export function ServerSection() {
 				<SettingsGroup title="Servers">
 					{view.servers.map((server) => {
 						const state = server.enabled ? stateOf(server.id) : undefined;
+						const label = server.name ?? server.url;
+						const status = !server.enabled ? "Off" : state ? connectionSummary(state) : "Connecting…";
 						return (
 							<SettingsRow
 								key={server.id}
-								label={server.url}
-								description={!server.enabled ? "Off" : state ? connectionSummary(state) : "Connecting…"}
+								label={label}
+								description={
+									server.name ? (
+										<>
+											<span className="font-mono">{server.url}</span> · {status}
+										</>
+									) : (
+										status
+									)
+								}
 							>
 								<div className="flex items-center gap-1">
 									<Button
 										variant="quiet"
 										size="icon-xs"
-										aria-label={`Edit ${server.url}`}
+										aria-label={`Edit ${label}`}
 										title="Edit"
 										disabled={busy !== null}
 										onClick={() => {
 											setEditing(server.id);
+											setName(server.name ?? "");
 											setUrl(server.url);
 											setToken("");
 											setFormError(null);
@@ -142,7 +156,7 @@ export function ServerSection() {
 									<Button
 										variant="quiet"
 										size="icon-xs"
-										aria-label={`Remove ${server.url}`}
+										aria-label={`Remove ${label}`}
 										title="Remove"
 										disabled={busy !== null}
 										onClick={() => {
@@ -154,7 +168,7 @@ export function ServerSection() {
 										<Trash2 />
 									</Button>
 									<Switch
-										aria-label={`Run chats on ${server.url}`}
+										aria-label={`Run chats on ${label}`}
 										checked={server.enabled}
 										disabled={busy !== null}
 										onCheckedChange={(on) => void change(server.id, { kind: "server-enabled", id: server.id, enabled: on })}
@@ -182,6 +196,24 @@ export function ServerSection() {
 						void save();
 					}}
 				>
+					<div className="settings-row-bar flex-col items-stretch gap-1.5">
+						<label htmlFor={nameId} className="text-sm leading-5 text-settings-label">
+							Name <span className="text-settings-muted">(optional)</span>
+						</label>
+						<Input
+							id={nameId}
+							value={name}
+							disabled={busy !== null}
+							onChange={(e) => setName(e.target.value)}
+							placeholder="Home server"
+							maxLength={MAX_SERVER_NAME}
+							autoComplete="off"
+							aria-describedby={`${nameId}-hint`}
+						/>
+						<p id={`${nameId}-hint`} className="text-control leading-4 text-settings-muted">
+							What orc calls this server. Leave it empty to use its address.
+						</p>
+					</div>
 					<div className="settings-row-bar flex-col items-stretch gap-1.5">
 						<label htmlFor={urlId} className="text-sm leading-5 text-settings-label">
 							Address
@@ -230,7 +262,7 @@ export function ServerSection() {
 							</Button>
 						) : null}
 						<Button type="submit" disabled={busy !== null || !url.trim() || (!token.trim() && !keepsToken)}>
-							{busy === "form" ? "Connecting…" : edited ? "Save" : "Connect"}
+							{busy === "form" ? (edited ? "Saving…" : "Connecting…") : edited ? "Save" : "Connect"}
 						</Button>
 					</div>
 				</form>
