@@ -2685,7 +2685,10 @@ async fn the_native_driver_asks_questions_and_returns_the_answers() {
     })
     .await;
     let approval = activities(&conv, "approval")[0].clone();
-    assert_eq!(approval["summary"], "Which database should I use? (+1 more)");
+    assert_eq!(
+        approval["summary"],
+        "Which database should I use? (+1 more)"
+    );
     let questions = approval["detail"]["questions"].as_array().unwrap();
     assert_eq!(questions.len(), 2, "{approval:#}");
     assert_eq!(questions[1]["multiSelect"], true);
