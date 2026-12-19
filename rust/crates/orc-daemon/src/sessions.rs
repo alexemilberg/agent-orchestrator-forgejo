@@ -184,6 +184,11 @@ fn is_base64(data: &str) -> bool {
 pub struct ResolveInput {
     #[serde(default)]
     pub decision_id: String,
+    /// Rust-only: the answers to a question request (the approval's
+    /// `detail.questions`), question text → the chosen label or the user's own
+    /// words, or a list of them for a multi-select question.
+    #[serde(default)]
+    pub answers: Option<Value>,
 }
 
 fn not_found() -> ApiError {
@@ -956,6 +961,7 @@ impl Sessions {
         self.ask(id, move |reply| Command::Resolve {
             request_id,
             option_id: decision,
+            answers: input.answers,
             reply,
         })
         .await

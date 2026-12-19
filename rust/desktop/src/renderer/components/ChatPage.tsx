@@ -36,6 +36,8 @@ import {
 	X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { AgentQuestions } from "./AgentQuestions";
+import { approvalQuestions } from "../lib/agent-questions";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tab, TabStrip } from "@/components/ui/tab";
 import { cn } from "@/lib/utils";
@@ -625,6 +627,13 @@ function PlanItem({ activity }: { activity: ConversationActivity }) {
 }
 
 function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
+	const agentName = useContext(AgentName);
+	const questions = approvalQuestions(activity.detail);
+	if (questions) return <AgentQuestions activity={activity} questions={questions} sessionId={sessionId} agentName={agentName} />;
+	return <PermissionItem activity={activity} sessionId={sessionId} />;
+}
+
+function PermissionItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
 	const agentName = useContext(AgentName);
 	const [deciding, setDeciding] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);

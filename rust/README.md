@@ -90,7 +90,7 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]` |
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
-| `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204 |
+| `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204; Rust-only `answers` for a question request (see Questions below) |
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -277,6 +277,17 @@ thoughts a `reasoning` activity; tool calls an activity by tool kind
 `session_info_update` names the chat unless you named it;
 `session/request_permission` a pending `approval` activity with the agent's
 options, answered through the resolve endpoint.
+
+**Questions** (Claude Code's `AskUserQuestion`, our driver only) arrive as a
+permission request whose `_meta.orc.questions` holds the questions (each with
+`question`, `header`, `options` of `label`/`description`, `multiSelect`). The
+approval's `detail.questions` carries them, and they are never answered for the
+user, whatever the mode. Resolve with the allow option (`answer`) and
+`answers`, question text → the chosen label or the user's own words (a list
+for a multi-select); every question needs one (`CHAT_ANSWERS_REQUIRED`,
+`CHAT_ANSWERS_INVALID`). The reject option (`skip`) needs none. The answers go
+back in the outcome's `_meta.orc.answers`, reach Claude Code as the tool's
+`updatedInput.answers`, and are kept in the approval's `detail.answers`.
 
 **Events** are the Go ones: `session_created` (`{id, sessionId, projectId}`)
 and `session_updated` (`{id, sessionId, conversationId, activity,
