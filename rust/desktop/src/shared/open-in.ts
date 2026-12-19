@@ -32,7 +32,8 @@ export type OpenInResult = { ok: true; target: OpenTarget } | { ok: false; messa
 export function validateOpenInRequest(raw: unknown): { ok: true; sessionId: string; targetId?: string } | { ok: false; reason: string } {
 	if (!raw || typeof raw !== "object") return { ok: false, reason: "request is required" };
 	const { sessionId, targetId } = raw as Record<string, unknown>;
-	if (typeof sessionId !== "string" || !/^[\w.-]{1,200}$/.test(sessionId)) return { ok: false, reason: "session id is invalid" };
+	// Qualified (`<daemonId>:<id>`, shared/daemon-ids.ts): the main process opens only this computer's daemon's worktrees.
+	if (typeof sessionId !== "string" || !/^[\w-]{1,64}:[\w.-]{1,200}$/.test(sessionId)) return { ok: false, reason: "session id is invalid" };
 	if (targetId === undefined) return { ok: true, sessionId };
 	if (typeof targetId !== "string" || !/^[a-z0-9-]{1,64}$/.test(targetId)) return { ok: false, reason: "target id is invalid" };
 	return { ok: true, sessionId, targetId };

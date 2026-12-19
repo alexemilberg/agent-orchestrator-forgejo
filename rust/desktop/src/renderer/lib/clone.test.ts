@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CloneEvent } from "../../shared/bridge";
+import type { CloneEvent, CloneInput } from "../../shared/bridge";
 import { cloneStatus, repositoryName, startCloneRun } from "./clone";
 
 describe("cloneStatus", () => {
@@ -27,7 +27,7 @@ function fakeBridge() {
 	let listener: ((id: string, event: CloneEvent) => void) | null = null;
 	let resolveStart!: (id: string) => void;
 	const bridge = {
-		startClone: vi.fn(() => new Promise<string>((r) => (resolveStart = r))),
+		startClone: vi.fn((_daemonId: string, _input: CloneInput) => new Promise<string>((r) => (resolveStart = r))),
 		cancelClone: vi.fn(async () => {}),
 		onCloneEvent: vi.fn((l: (id: string, event: CloneEvent) => void) => {
 			listener = l;
@@ -43,7 +43,7 @@ describe("startCloneRun", () => {
 	it("keeps frames that arrive before the id, and ignores other clones", async () => {
 		const { bridge, emit, start, listening } = fakeBridge();
 		const progress = vi.fn();
-		const run = startCloneRun(bridge, { remoteUrl: "u" }, progress);
+		const run = startCloneRun(bridge, "local", { remoteUrl: "u" }, progress);
 		emit("c1", { progress: { phase: "receiving_objects", attempt: 1, percent: 5 } });
 		emit("other", { error: { error: "x", code: "X", message: "not mine" } });
 		start("c1");
@@ -52,11 +52,13 @@ describe("startCloneRun", () => {
 		await expect(run.done).resolves.toEqual({ result: { path: "/data/repos/u", remoteUrl: "u", preparationId: "p" } });
 		expect(progress).toHaveBeenCalledWith({ phase: "receiving_objects", attempt: 1, percent: 5 });
 		expect(listening()).toBe(false);
+		// On the daemon it was asked for.
+		expect(bridge.startClone.mock.calls[0]).toEqual(["local", { remoteUrl: "u" }]);
 	});
 
 	it("cancels on the daemon, also when cancelled before the id came back", async () => {
 		const first = fakeBridge();
-		const run = startCloneRun(first.bridge, { remoteUrl: "u" }, () => {});
+		const run = startCloneRun(first.bridge, "local", { remoteUrl: "u" }, () => {});
 		run.cancel();
 		await expect(run.done).resolves.toEqual({ cancelled: true });
 		first.start("c9");
@@ -64,7 +66,7 @@ describe("startCloneRun", () => {
 		expect(first.bridge.cancelClone).toHaveBeenCalledWith("c9");
 
 		const second = fakeBridge();
-		const later = startCloneRun(second.bridge, { remoteUrl: "u" }, () => {});
+		const later = startCloneRun(second.bridge, "local", { remoteUrl: "u" }, () => {});
 		second.start("c2");
 		await Promise.resolve();
 		later.cancel();

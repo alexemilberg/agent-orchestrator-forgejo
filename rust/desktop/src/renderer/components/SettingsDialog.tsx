@@ -17,7 +17,7 @@ type SectionId = "appearance" | "server" | "open-in";
 
 const SECTIONS: { id: SectionId; label: string; Icon: LucideIcon }[] = [
 	{ id: "appearance", label: "Appearance", Icon: Palette },
-	{ id: "server", label: "Server", Icon: Server },
+	{ id: "server", label: "Servers", Icon: Server },
 	{ id: "open-in", label: "Open in", Icon: SquareArrowOutUpRight },
 ];
 

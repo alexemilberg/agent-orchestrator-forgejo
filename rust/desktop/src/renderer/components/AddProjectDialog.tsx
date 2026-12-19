@@ -5,19 +5,28 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Pressable } from "@/components/ui/pressable";
 import { cn } from "@/lib/utils";
+import { Select } from "@/components/ui/select";
 import type { CloneProgress, DirListing } from "../../shared/bridge";
+import { LOCAL_DAEMON } from "../../shared/daemon-ids";
+import type { Daemons } from "../hooks";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { cloneStatus, repositoryName, startCloneRun, type CloneRun } from "../lib/clone";
 
-/** Registers a folder as a project; resolves with a message when it could not. */
-export type RegisterProject = (path: string, extra?: { name?: string; clonePreparationId?: string }) => Promise<{ ok: true } | { ok: false; message: string }>;
+/** Registers a folder on `daemonId`'s machine as a project; resolves with a message when it could not. */
+export type RegisterProject = (
+	daemonId: string,
+	path: string,
+	extra?: { name?: string; clonePreparationId?: string },
+) => Promise<{ ok: true } | { ok: false; message: string }>;
 
 type Step = { kind: "source" } | { kind: "clone" } | { kind: "folder"; purpose: "add" | "destination" };
 
 /**
  * Add project, one decision at a time (DESIGN.md, Add Project): where the
- * repository comes from, then that source's step.
+ * repository comes from, then that source's step. With several daemons up,
+ * the first step also picks the daemon the project goes on: its chats run
+ * there.
  *
  * - Clone a repository: on the daemon's machine, with git's progress; the
  *   checkout is registered once it is complete, or removed.
@@ -27,18 +36,25 @@ type Step = { kind: "source" } | { kind: "clone" } | { kind: "folder"; purpose: 
 export function AddProjectDialog({
 	open,
 	onOpenChange,
-	remote,
-	daemonHome,
+	daemons,
+	preferredDaemonId,
 	register,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	/** The app uses a server: folders are on its disk. */
-	remote: boolean;
-	/** The daemon's home, for naming where clones go by default. */
-	daemonHome: string | null;
+	daemons: Daemons;
+	/** The daemon offered first when it is up (the current project's). */
+	preferredDaemonId: string | null;
 	register: RegisterProject;
 }) {
+	const ready = (daemons ?? []).filter((d) => d.state.phase === "ready");
+	const [chosenId, setChosenId] = useState<string | null>(null);
+	const daemon = ready.find((d) => d.id === chosenId) ?? ready.find((d) => d.id === preferredDaemonId) ?? ready[0];
+	const daemonId = daemon?.id ?? LOCAL_DAEMON;
+	// A server's folders are on its disk: browsed through the daemon, not this computer's picker.
+	const remote = daemonId !== LOCAL_DAEMON;
+	const daemonHome = daemon?.state.phase === "ready" ? daemon.state.home : null;
+	const place = !remote ? "this computer" : (daemons?.length ?? 0) > 1 && daemon ? daemon.label : "the server";
 	const [step, setStep] = useState<Step>({ kind: "source" });
 	const [url, setUrl] = useState("");
 	const [destination, setDestination] = useState("");
@@ -50,6 +66,7 @@ export function AddProjectDialog({
 	// Each opening starts over.
 	useEffect(() => {
 		if (!open) return;
+		setChosenId(null);
 		setStep({ kind: "source" });
 		setUrl("");
 		setDestination("");
@@ -74,7 +91,7 @@ export function AddProjectDialog({
 	const addFolder = async (path: string) => {
 		setBusy(true);
 		setError(null);
-		const res = await register(path);
+		const res = await register(daemonId, path);
 		setBusy(false);
 		if (res.ok) onOpenChange(false);
 		else setError(res.message);
@@ -97,7 +114,7 @@ export function AddProjectDialog({
 		}
 		setBusy(true);
 		setProgress(null);
-		const started = startCloneRun(getBridge(), { remoteUrl: url, destinationParent: destination || undefined }, setProgress);
+		const started = startCloneRun(getBridge(), daemonId, { remoteUrl: url, destinationParent: destination || undefined }, setProgress);
 		run.current = started;
 		const outcome = await started.done;
 		if (run.current !== started) return;
@@ -112,14 +129,14 @@ export function AddProjectDialog({
 			return;
 		}
 		const { path, preparationId } = outcome.result;
-		const res = await register(path, { clonePreparationId: preparationId });
+		const res = await register(daemonId, path, { clonePreparationId: preparationId });
 		setBusy(false);
 		if (res.ok) {
 			onOpenChange(false);
 			return;
 		}
 		// Not a project after all: the checkout goes again.
-		await api.cleanupClone(path, preparationId);
+		await api.cleanupClone(daemonId, path, preparationId);
 		setError(res.message);
 	};
 
@@ -145,9 +162,24 @@ export function AddProjectDialog({
 		<Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
 			<DialogContent className="max-w-[min(560px,calc(100vw-24px))] gap-0 p-0 outline-none" showCloseButton={step.kind === "source"}>
 				{step.kind === "source" ? (
-					<SourceStep remote={remote} busy={busy} error={error} onClone={() => go({ kind: "clone" })} onOpenFolder={() => void openFolder()} />
+					<SourceStep
+						place={place}
+						remote={remote}
+						daemons={ready.length > 1 ? ready.map((d) => ({ value: d.id, label: d.label })) : null}
+						daemonId={daemonId}
+						onDaemon={(id) => {
+							setError(null);
+							setDestination("");
+							setChosenId(id);
+						}}
+						busy={busy}
+						error={error}
+						onClone={() => go({ kind: "clone" })}
+						onOpenFolder={() => void openFolder()}
+					/>
 				) : step.kind === "clone" ? (
 					<CloneStep
+						place={place}
 						remote={remote}
 						url={url}
 						destination={destination}
@@ -164,6 +196,8 @@ export function AddProjectDialog({
 					/>
 				) : (
 					<FolderStep
+						daemonId={daemonId}
+						place={place}
 						purpose={step.purpose}
 						start={step.purpose === "destination" ? destination || defaultParent || undefined : undefined}
 						busy={busy}
@@ -215,18 +249,45 @@ function FieldError({ id, message }: { id?: string; message: string | null }) {
 	);
 }
 
-function SourceStep({ remote, busy, error, onClone, onOpenFolder }: { remote: boolean; busy: boolean; error: string | null; onClone: () => void; onOpenFolder: () => void }) {
-	const where = remote ? "the server" : "this computer";
+function SourceStep({
+	place,
+	remote,
+	daemons,
+	daemonId,
+	onDaemon,
+	busy,
+	error,
+	onClone,
+	onOpenFolder,
+}: {
+	place: string;
+	remote: boolean;
+	/** The daemons to choose from; null when only one is up. */
+	daemons: { value: string; label: string }[] | null;
+	daemonId: string;
+	onDaemon: (id: string) => void;
+	busy: boolean;
+	error: string | null;
+	onClone: () => void;
+	onOpenFolder: () => void;
+}) {
+	const where = place;
 	return (
 		<>
 			<StepHeader title="Add project" description={`Where the project's repository comes from, on ${where}.`} />
+			{daemons ? (
+				<div className="flex items-center justify-between gap-3 px-4 pt-4">
+					<span className="text-control text-muted-foreground">Chats run on</span>
+					<Select label="Chats run on" value={daemonId} options={daemons} disabled={busy} onValueChange={onDaemon} />
+				</div>
+			) : null}
 			<div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
 				<SourceTile Icon={GitBranch} title="Clone a repository" line={`From a Git URL, onto ${where}.`} disabled={busy} onClick={onClone} />
 				<SourceTile
 					Icon={busy ? LoaderCircle : FolderOpen}
 					spin={busy}
 					title="Open a folder"
-					line={remote ? "A repository already on the server." : "A repository already on this computer."}
+					line={`A repository already on ${remote ? where : "this computer"}.`}
 					disabled={busy}
 					onClick={onOpenFolder}
 				/>
@@ -257,6 +318,7 @@ function SourceTile({ Icon, title, line, onClick, disabled, spin }: { Icon: type
 }
 
 function CloneStep({
+	place,
 	remote,
 	url,
 	destination,
@@ -271,6 +333,7 @@ function CloneStep({
 	onCancel,
 	onClone,
 }: {
+	place: string;
 	remote: boolean;
 	url: string;
 	destination: string;
@@ -299,7 +362,7 @@ function CloneStep({
 				if (!busy) onClone();
 			}}
 		>
-			<StepHeader title="Clone a repository" description={`Clone a Git repository onto ${remote ? "the server" : "this computer"} and add it as a project.`} onBack={onBack} backDisabled={busy} />
+			<StepHeader title="Clone a repository" description={`Clone a Git repository onto ${place} and add it as a project.`} onBack={onBack} backDisabled={busy} />
 			<div className="flex flex-col gap-4 px-4 pt-4 pb-1">
 				<div className="flex flex-col gap-2">
 					<label htmlFor={urlId} className="text-control font-semibold text-foreground">
@@ -348,7 +411,7 @@ function CloneStep({
 							<>
 								{busy ? "Cloning into " : "Clones into "}
 								<span className="font-mono break-all">{target}</span>
-								{remote ? " on the server." : "."}
+								{remote ? ` on ${place}.` : "."}
 							</>
 						) : (
 							"Private repositories use the Git credentials of the machine the daemon runs on."
@@ -377,6 +440,8 @@ function CloneStep({
 
 /** A browser over the daemon's folders (`GET /api/v1/fs/dirs`), for a server's disk. */
 function FolderStep({
+	daemonId,
+	place,
 	purpose,
 	start,
 	busy,
@@ -385,6 +450,9 @@ function FolderStep({
 	onCancel,
 	onChoose,
 }: {
+	/** Whose folders: a server's (or this computer's daemon's, for a clone's destination). */
+	daemonId: string;
+	place: string;
 	purpose: "add" | "destination";
 	start?: string;
 	busy: boolean;
@@ -400,9 +468,9 @@ function FolderStep({
 	const load = async (path?: string) => {
 		setLoading(true);
 		setListError(null);
-		let res = await api.listDirs(path);
+		let res = await api.listDirs(daemonId, path);
 		// A destination that does not exist yet starts from the home folder instead.
-		if (!res.ok && path && res.error.code === "FS_NOT_FOUND") res = await api.listDirs();
+		if (!res.ok && path && res.error.code === "FS_NOT_FOUND") res = await api.listDirs(daemonId);
 		setLoading(false);
 		if (res.ok) setListing(res.data);
 		else setListError(res.error.message);
@@ -415,7 +483,7 @@ function FolderStep({
 	return (
 		<div className="flex min-h-0 flex-col">
 			<StepHeader
-				title={purpose === "add" ? "Open a folder on the server" : "Choose where to clone"}
+				title={purpose === "add" ? `Open a folder on ${place}` : "Choose where to clone"}
 				description="Folders on the machine the daemon runs on."
 				onBack={onBack}
 				backDisabled={busy}

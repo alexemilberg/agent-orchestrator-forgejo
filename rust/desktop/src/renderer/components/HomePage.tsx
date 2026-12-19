@@ -1,11 +1,11 @@
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { DaemonState } from "../../shared/bridge";
-import { DaemonPanel } from "./DaemonPanel";
+import type { Daemons } from "../hooks";
+import { DaemonPanels } from "./DaemonPanel";
 import { Page, type Notice } from "./PageLayout";
 
 export function HomePage({
-	daemon,
+	daemons,
 	projectCount,
 	loading,
 	adding,
@@ -13,7 +13,7 @@ export function HomePage({
 	onDismissNotice,
 	onAdd,
 }: {
-	daemon: DaemonState;
+	daemons: Daemons;
 	projectCount: number;
 	loading: boolean;
 	adding: boolean;
@@ -21,7 +21,8 @@ export function HomePage({
 	onDismissNotice: () => void;
 	onAdd: () => void;
 }) {
-	const firstRun = daemon.phase === "ready" && !loading && projectCount === 0;
+	// No project on any daemon yet: offer to add one (to any daemon that is up).
+	const firstRun = (daemons ?? []).some((d) => d.state.phase === "ready") && !loading && projectCount === 0;
 	return (
 		<Page title="Home" notice={notice} onDismissNotice={onDismissNotice}>
 			{firstRun ? (
@@ -34,7 +35,7 @@ export function HomePage({
 					</Button>
 				</section>
 			) : (
-				<DaemonPanel state={daemon} />
+				<DaemonPanels daemons={daemons} />
 			)}
 		</Page>
 	);

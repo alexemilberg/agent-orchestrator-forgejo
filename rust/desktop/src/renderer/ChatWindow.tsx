@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { LoaderCircle } from "lucide-react";
 import type { ChatWindowTarget } from "../shared/chat-window";
+import { daemonOf } from "../shared/daemon-ids";
 import { useDaemonState, useSessions } from "./hooks";
 import { ChatPage } from "./components/ChatPage";
 import { statusLabel, StatusGlyph } from "./components/DaemonPanel";
@@ -11,11 +12,12 @@ import { WindowFrame } from "./components/WindowFrame";
 
 /**
  * One chat in a window of its own: the same frame and chat page as the main
- * window, without the project sidebar. It follows the daemon like the main
- * window does, so both stay live when the same chat is open in each.
+ * window, without the project sidebar. It follows the chat's daemon like the
+ * main window does, so both stay live when the same chat is open in each.
+ * The ids are qualified (`<daemonId>:<id>`).
  */
 export function ChatWindow({ projectId, sessionId }: ChatWindowTarget) {
-	const daemon = useDaemonState();
+	const daemon = useDaemonState(daemonOf(projectId));
 	const { sessions, loaded } = useSessions(projectId, daemon);
 	const session = sessions.find((s) => s.id === sessionId);
 	const title = session ? sessionTitle(session) : null;

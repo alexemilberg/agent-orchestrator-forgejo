@@ -1,9 +1,14 @@
-// The daemon the app uses right now: its own (`DaemonSupervisor`) or a
-// server's (`RemoteDaemon`), behind one surface. Switching stops the old one
-// (the local daemon, with its chats) before the new one starts, and state
-// reports from a replaced backend are dropped.
+// The daemons the app is connected to: its own (`DaemonSupervisor`) and any
+// number of servers (`RemoteDaemon`), side by side, each behind one surface
+// and named by its daemon id (`local`, `env` or a saved server's id).
+//
+// `sync` brings the set in line with the settings: daemons no longer wanted
+// stop, new ones start, and one whose connection changed (another address
+// or token) is replaced. Daemons that did not change keep running, with
+// their chats. State reports from a stopped or replaced backend are dropped.
 
-import type { DaemonRequest, DaemonResponse, DaemonState } from "../shared/bridge";
+import type { DaemonInfo, DaemonRequest, DaemonResponse, DaemonState } from "../shared/bridge";
+import { LOCAL_DAEMON } from "../shared/daemon-ids";
 
 export interface DaemonBackend {
 	getState(): DaemonState;
@@ -17,11 +22,28 @@ export interface DaemonBackend {
 /** Makes a backend that reports its state through `onState`. */
 export type BackendFactory = (onState: (state: DaemonState) => void) => DaemonBackend;
 
+/** One daemon the app should be connected to. */
+export interface DaemonSpec {
+	id: string;
+	/** How the app names it: "This computer", or the server's address. */
+	label: string;
+	/** Changes when the connection does (address, token); a new key replaces the backend. */
+	key: string;
+	make: BackendFactory;
+}
+
 export interface Ready {
 	baseUrl: string;
 	token: string;
-	/** Which daemon: `local`, or the server's URL. */
-	source: string;
+}
+
+export interface HubListener {
+	/** A daemon's state changed; `ready` is set while it can be reached. */
+	onState(id: string, state: DaemonState, ready: Ready | null): void;
+	/** A daemon was stopped and dropped. */
+	onRemoved(id: string): void;
+	/** The daemons, or one's state, changed. */
+	onList(daemons: DaemonInfo[]): void;
 }
 
 /** A backend that never starts, for a connection that cannot be made (an unreadable saved token). */
@@ -37,62 +59,103 @@ export class FailedBackend implements DaemonBackend {
 	async stop(): Promise<void> {}
 	async restart(): Promise<void> {}
 	async request(): Promise<DaemonResponse> {
-		return { status: 503, ok: false, body: { error: "unavailable", code: "DAEMON_NOT_READY", message: this.state.phase === "failed" ? this.state.message : "No daemon." } };
+		return notReady(this.state.phase === "failed" ? this.state.message : "No daemon.");
 	}
 }
 
+function notReady(message: string): DaemonResponse {
+	return { status: 503, ok: false, body: { error: "unavailable", code: "DAEMON_NOT_READY", message } };
+}
+
+interface Entry {
+	id: string;
+	label: string;
+	key: string;
+	backend: DaemonBackend;
+}
+
 export class DaemonHub {
-	private backend: DaemonBackend;
-	private source = "local";
-	private switching: Promise<void> = Promise.resolve();
+	private entries: Entry[] = [];
+	private syncing: Promise<void> = Promise.resolve();
 
-	constructor(private readonly onChange: (state: DaemonState, ready: Ready | null) => void) {
-		this.backend = new FailedBackend({ phase: "starting" });
+	constructor(private readonly listener: HubListener) {}
+
+	/** Every daemon, in the settings' order (this computer's first). */
+	list(): DaemonInfo[] {
+		return this.entries.map((e) => ({ id: e.id, label: e.label, state: e.backend.getState() }));
 	}
 
-	getState(): DaemonState {
-		return this.backend.getState();
+	has(id: string): boolean {
+		return this.entries.some((e) => e.id === id);
 	}
 
-	connection(): Ready | null {
-		const c = this.backend.connection();
-		return c ? { ...c, source: this.source } : null;
+	connection(id: string): Ready | null {
+		return this.entry(id)?.backend.connection() ?? null;
 	}
 
-	/** Whether the app uses a server rather than its own daemon. */
-	isRemote(): boolean {
-		return this.source !== "local";
+	/** Whether `id` is a server rather than this computer's daemon. */
+	isRemote(id: string): boolean {
+		return id !== LOCAL_DAEMON;
 	}
 
 	/**
-	 * Switches to the backend `make` builds (`source`: `local` or the server's
-	 * URL). Calls run one after another, so overlapping switches end on the last.
+	 * Makes the running daemons match `specs`. Calls run one after another, so
+	 * overlapping syncs end on the last.
 	 */
-	use(make: BackendFactory, source: string): Promise<void> {
-		this.switching = this.switching.then(async () => {
-			const old = this.backend;
-			let next: DaemonBackend | null = null;
-			next = make((state) => {
-				if (this.backend === next) this.onChange(state, this.connection());
+	sync(specs: DaemonSpec[]): Promise<void> {
+		this.syncing = this.syncing.then(async () => {
+			const wanted = new Map(specs.map((s) => [s.id, s]));
+			const keep = this.entries.filter((e) => wanted.get(e.id)?.key === e.key);
+			const drop = this.entries.filter((e) => !keep.includes(e));
+			// Out of the list first, so their last reports are dropped.
+			this.entries = keep;
+			await Promise.all(drop.map((e) => e.backend.stop()));
+			for (const e of drop) if (!wanted.has(e.id)) this.listener.onRemoved(e.id);
+
+			const started: Entry[] = [];
+			this.entries = specs.map((spec) => {
+				const kept = keep.find((e) => e.id === spec.id);
+				if (kept) return { ...kept, label: spec.label };
+				const entry: Entry = { id: spec.id, label: spec.label, key: spec.key, backend: undefined as unknown as DaemonBackend };
+				entry.backend = spec.make((state) => {
+					if (this.entries.some((e) => e.backend === entry.backend)) this.report(entry, state);
+				});
+				started.push(entry);
+				return entry;
 			});
-			await old.stop();
-			this.backend = next;
-			this.source = source;
-			this.onChange(next.getState(), this.connection());
-			next.start();
+			for (const entry of started) this.listener.onState(entry.id, entry.backend.getState(), entry.backend.connection());
+			this.listener.onList(this.list());
+			for (const entry of started) entry.backend.start();
 		});
-		return this.switching;
+		return this.syncing;
 	}
 
-	restart(): Promise<void> {
-		return this.backend.restart();
+	/** Waits for the sync under way, if any. */
+	settled(): Promise<void> {
+		return this.syncing;
 	}
 
-	stop(): Promise<void> {
-		return this.backend.stop();
+	restart(id: string): Promise<void> {
+		return this.entry(id)?.backend.restart() ?? Promise.resolve();
 	}
 
-	request(req: DaemonRequest): Promise<DaemonResponse> {
-		return this.backend.request(req);
+	/** Stops every daemon (quitting, installing an update). */
+	async stopAll(): Promise<void> {
+		await this.syncing;
+		await Promise.all(this.entries.map((e) => e.backend.stop()));
+	}
+
+	request(id: string, req: DaemonRequest): Promise<DaemonResponse> {
+		const entry = this.entry(id);
+		return entry ? entry.backend.request(req) : Promise.resolve(notReady("That daemon is not connected to this app any more."));
+	}
+
+	private entry(id: string): Entry | undefined {
+		return this.entries.find((e) => e.id === id);
+	}
+
+	private report(entry: Entry, state: DaemonState): void {
+		this.listener.onState(entry.id, state, entry.backend.connection());
+		this.listener.onList(this.list());
 	}
 }

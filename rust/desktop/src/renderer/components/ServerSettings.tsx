@@ -1,170 +1,240 @@
 import { useEffect, useId, useState } from "react";
+import { Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
-import type { ConnectionView, DaemonState } from "../../shared/bridge";
+import { Switch } from "@/components/ui/switch";
+import type { ConnectionChange, ConnectionsView, DaemonState } from "../../shared/bridge";
+import { ENV_DAEMON, LOCAL_DAEMON } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
-import { useDaemonState } from "../hooks";
+import { useDaemons } from "../hooks";
 import { SettingsGroup, SettingsRow } from "./SettingsDialog";
 
-type Mode = "local" | "remote";
-
-/** One line on where the app is connected now. */
+/** One line on a daemon's connection now. */
 export function connectionSummary(state: DaemonState): string {
-	const where = state.remote ? "the server" : "this computer's daemon";
 	switch (state.phase) {
 		case "starting":
-			return state.remote ? `Connecting to ${state.remote.url}…` : "Starting this computer's daemon…";
+			return state.remote ? "Connecting…" : "Starting…";
 		case "ready":
-			return `Connected to ${state.remote ? state.address : where}, orc ${state.version}.`;
+			return `Connected, orc ${state.version}.`;
 		case "failed":
 			return state.message;
 	}
 }
 
+type Problem = { message: string; detail?: string };
+
 /**
- * Settings → Server: run chats with this computer's own daemon, or with an
- * `orcd` on another machine (its address and this computer's device token,
- * from `orcd token create`). A server is used only once it answers with the
- * token; switching stops this computer's daemon and its chats.
+ * Settings → Servers: which daemons the app runs chats on. This computer's
+ * own daemon and any number of `orcd` servers (an address and this
+ * computer's device token, from `orcd token create`) can be on at once; each
+ * project lives on one of them. A server is saved only once it answers with
+ * the token. Turning a daemon off stops its chats.
  */
 export function ServerSection() {
-	const daemon = useDaemonState();
-	const [view, setView] = useState<ConnectionView | null>(null);
-	const [mode, setMode] = useState<Mode>("local");
+	const daemons = useDaemons();
+	const [view, setView] = useState<ConnectionsView | null>(null);
+	/** The saved server being edited; null while adding a new one. */
+	const [editing, setEditing] = useState<string | null>(null);
 	const [url, setUrl] = useState("");
 	const [token, setToken] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
+	/** What is being changed: a daemon's id, or `form` for the form. */
+	const [busy, setBusy] = useState<string | null>(null);
+	const [error, setError] = useState<Problem | null>(null);
+	const [formError, setFormError] = useState<Problem | null>(null);
 	const urlId = useId();
 	const tokenId = useId();
 
-	const load = async () => {
-		const next = await getBridge().getConnection();
-		setView(next);
-		setMode(next.mode);
-		setUrl(next.server?.url ?? "");
-	};
+	const load = async () => setView(await getBridge().getConnections());
 	useEffect(() => {
 		void load();
 	}, []);
 
-	const locked = view?.fromEnv === true;
-	const savedSameServer = view?.server?.hasToken === true && view.server.url === url.trim();
+	const locked = view?.fromEnv !== undefined;
+	const stateOf = (id: string): DaemonState | undefined => daemons?.find((d) => d.id === id)?.state;
+	const edited = editing ? view?.servers.find((s) => s.id === editing) : undefined;
+	const keepsToken = edited?.hasToken === true;
 
-	const switchToLocal = async () => {
-		setBusy(true);
+	const change = async (key: string, next: ConnectionChange) => {
+		setBusy(key);
 		setError(null);
-		const res = await getBridge().setConnection({ mode: "local" });
-		setBusy(false);
+		const res = await getBridge().updateConnections(next);
+		setBusy(null);
 		if (!res.ok) setError(res);
 		await load();
 	};
 
-	const connect = async () => {
-		setBusy(true);
-		setError(null);
-		const res = await getBridge().setConnection({ mode: "remote", url, token: token.trim() || undefined });
-		setBusy(false);
+	const resetForm = () => {
+		setEditing(null);
+		setUrl("");
+		setToken("");
+		setFormError(null);
+	};
+
+	const save = async () => {
+		setBusy("form");
+		setFormError(null);
+		const res = await getBridge().updateConnections({ kind: "save-server", id: editing ?? undefined, url, token: token.trim() || undefined });
+		setBusy(null);
 		if (!res.ok) {
-			setError(res);
+			setFormError(res);
 			return;
 		}
-		setToken("");
+		resetForm();
 		await load();
 	};
 
-	const onMode = (next: string) => {
-		setError(null);
-		setMode(next as Mode);
-		// Back to this computer at once; a server waits for Connect.
-		if (next === "local" && view?.mode === "remote") void switchToLocal();
-	};
-
-	return (
-		<>
+	if (locked) {
+		const state = stateOf(ENV_DAEMON);
+		return (
 			<SettingsGroup>
-				<SettingsRow label="Run chats on" description={locked ? "Set by ORC_REMOTE_URL for this run." : undefined}>
-					<Select
-						label="Run chats on"
-						value={mode}
-						disabled={locked || busy}
-						options={[
-							{ value: "local", label: "This computer" },
-							{ value: "remote", label: "A server" },
-						]}
-						onValueChange={onMode}
-					/>
-				</SettingsRow>
-				<SettingsRow label="Status">
+				<SettingsRow label={view?.fromEnv?.url || "ORC_REMOTE_URL"} description="Set by ORC_REMOTE_URL for this run. Start orc without it to choose servers here.">
 					<span role="status" className="text-right text-control text-settings-muted">
-						{connectionSummary(daemon)}
+						{state ? connectionSummary(state) : "…"}
 					</span>
 				</SettingsRow>
 			</SettingsGroup>
+		);
+	}
 
-			{mode === "remote" ? (
-				<SettingsGroup>
-					<form
-						className="flex flex-col"
-						onSubmit={(e) => {
-							e.preventDefault();
-							void connect();
-						}}
-					>
-						<div className="settings-row-bar flex-col items-stretch gap-1.5">
-							<label htmlFor={urlId} className="text-sm leading-5 text-settings-label">
-								Address
-							</label>
-							<Input
-								id={urlId}
-								value={url}
-								disabled={locked || busy}
-								onChange={(e) => setUrl(e.target.value)}
-								placeholder="http://192.168.1.50:3301"
-								spellCheck={false}
-								autoComplete="off"
-								className="font-mono"
-							/>
-						</div>
-						<div className="settings-row-bar flex-col items-stretch gap-1.5">
-							<label htmlFor={tokenId} className="text-sm leading-5 text-settings-label">
-								Device token
-							</label>
-							<Input
-								id={tokenId}
-								type="password"
-								value={token}
-								disabled={locked || busy}
-								onChange={(e) => setToken(e.target.value)}
-								placeholder={savedSameServer ? "Saved; enter a new one to replace it" : "orc_…"}
-								spellCheck={false}
-								autoComplete="off"
-								className="font-mono"
-								aria-describedby={`${tokenId}-hint`}
-							/>
-							<p id={`${tokenId}-hint`} className="text-control leading-4 text-settings-muted">
-								Make one on the server with <code className="font-mono">orcd token create {"<name>"}</code>.
-							</p>
-						</div>
-						<div className="settings-row-bar flex-row items-center justify-end gap-2">
-							{error ? (
-								<p role="alert" className="mr-auto min-w-0 text-control text-error">
-									{error.message}
-									{error.detail ? <span className="block text-settings-muted">{error.detail}</span> : null}
-								</p>
-							) : null}
-							<Button type="submit" disabled={locked || busy || !url.trim() || (!token.trim() && !savedSameServer)}>
-								{busy ? "Connecting…" : view?.mode === "remote" && view.server?.url === url.trim() ? "Reconnect" : "Connect"}
-							</Button>
-						</div>
-					</form>
+	const localState = stateOf(LOCAL_DAEMON);
+	return (
+		<>
+			<SettingsGroup>
+				<SettingsRow
+					label="This computer"
+					description={view?.local && localState ? connectionSummary(localState) : "Off. Its projects and chats are hidden while it is off."}
+				>
+					<Switch
+						aria-label="Run chats on this computer"
+						checked={view?.local ?? false}
+						disabled={!view || busy !== null}
+						onCheckedChange={(on) => void change(LOCAL_DAEMON, { kind: "local", enabled: on })}
+					/>
+				</SettingsRow>
+			</SettingsGroup>
+
+			{view && view.servers.length > 0 ? (
+				<SettingsGroup title="Servers">
+					{view.servers.map((server) => {
+						const state = server.enabled ? stateOf(server.id) : undefined;
+						return (
+							<SettingsRow
+								key={server.id}
+								label={server.url}
+								description={!server.enabled ? "Off" : state ? connectionSummary(state) : "Connecting…"}
+							>
+								<div className="flex items-center gap-1">
+									<Button
+										variant="quiet"
+										size="icon-xs"
+										aria-label={`Edit ${server.url}`}
+										title="Edit"
+										disabled={busy !== null}
+										onClick={() => {
+											setEditing(server.id);
+											setUrl(server.url);
+											setToken("");
+											setFormError(null);
+										}}
+									>
+										<Pencil />
+									</Button>
+									<Button
+										variant="quiet"
+										size="icon-xs"
+										aria-label={`Remove ${server.url}`}
+										title="Remove"
+										disabled={busy !== null}
+										onClick={() => {
+											if (editing === server.id) resetForm();
+											void change(server.id, { kind: "remove-server", id: server.id });
+										}}
+										className="hover:text-destructive focus-visible:text-destructive"
+									>
+										<Trash2 />
+									</Button>
+									<Switch
+										aria-label={`Run chats on ${server.url}`}
+										checked={server.enabled}
+										disabled={busy !== null}
+										onCheckedChange={(on) => void change(server.id, { kind: "server-enabled", id: server.id, enabled: on })}
+										className="ml-1"
+									/>
+								</div>
+							</SettingsRow>
+						);
+					})}
 				</SettingsGroup>
-			) : error ? (
+			) : null}
+
+			{error ? (
 				<p role="alert" className="-mt-3 px-(--settings-row-inset) text-control text-error">
 					{error.message}
+					{error.detail ? <span className="block text-settings-muted">{error.detail}</span> : null}
 				</p>
 			) : null}
+
+			<SettingsGroup title={edited ? "Edit server" : "Add a server"}>
+				<form
+					className="flex flex-col"
+					onSubmit={(e) => {
+						e.preventDefault();
+						void save();
+					}}
+				>
+					<div className="settings-row-bar flex-col items-stretch gap-1.5">
+						<label htmlFor={urlId} className="text-sm leading-5 text-settings-label">
+							Address
+						</label>
+						<Input
+							id={urlId}
+							value={url}
+							disabled={busy !== null}
+							onChange={(e) => setUrl(e.target.value)}
+							placeholder="http://192.168.1.50:3301"
+							spellCheck={false}
+							autoComplete="off"
+							className="font-mono"
+						/>
+					</div>
+					<div className="settings-row-bar flex-col items-stretch gap-1.5">
+						<label htmlFor={tokenId} className="text-sm leading-5 text-settings-label">
+							Device token
+						</label>
+						<Input
+							id={tokenId}
+							type="password"
+							value={token}
+							disabled={busy !== null}
+							onChange={(e) => setToken(e.target.value)}
+							placeholder={keepsToken ? "Saved; enter a new one to replace it" : "orc_…"}
+							spellCheck={false}
+							autoComplete="off"
+							className="font-mono"
+							aria-describedby={`${tokenId}-hint`}
+						/>
+						<p id={`${tokenId}-hint`} className="text-control leading-4 text-settings-muted">
+							Make one on the server with <code className="font-mono">orcd token create {"<name>"}</code>.
+						</p>
+					</div>
+					<div className="settings-row-bar flex-row items-center justify-end gap-2">
+						{formError ? (
+							<p role="alert" className="mr-auto min-w-0 text-control text-error">
+								{formError.message}
+								{formError.detail ? <span className="block text-settings-muted">{formError.detail}</span> : null}
+							</p>
+						) : null}
+						{edited ? (
+							<Button type="button" variant="secondary" disabled={busy !== null} onClick={resetForm}>
+								Cancel
+							</Button>
+						) : null}
+						<Button type="submit" disabled={busy !== null || !url.trim() || (!token.trim() && !keepsToken)}>
+							{busy === "form" ? "Connecting…" : edited ? "Save" : "Connect"}
+						</Button>
+					</div>
+				</form>
+			</SettingsGroup>
 		</>
 	);
 }

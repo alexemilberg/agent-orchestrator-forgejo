@@ -40,4 +40,9 @@ describe("nextUnseen", () => {
 	it("forgets chats that are gone", () => {
 		expect(nextUnseen(new Set(["gone"]), new Map(), [{ id: "a", status: "idle" }], none).size).toBe(0);
 	});
+
+	it("keeps the marks of a daemon whose chats are not listed (down or loading)", () => {
+		const next = nextUnseen(new Set(["srv:x", "local:gone"]), new Map(), [{ id: "local:a", status: "idle" }], none);
+		expect([...next]).toEqual(["srv:x"]);
+	});
 });

@@ -59,7 +59,12 @@ export interface CloneRun {
  * Starts a clone through the bridge and follows it. Frames can arrive before
  * the clone's id does, so they are held until it is known.
  */
-export function startCloneRun(bridge: Pick<OrcBridge, "startClone" | "cancelClone" | "onCloneEvent">, input: CloneInput, onProgress: (progress: CloneProgress) => void): CloneRun {
+export function startCloneRun(
+	bridge: Pick<OrcBridge, "startClone" | "cancelClone" | "onCloneEvent">,
+	daemonId: string,
+	input: CloneInput,
+	onProgress: (progress: CloneProgress) => void,
+): CloneRun {
 	let id: string | null = null;
 	let settled = false;
 	const early: [string, CloneEvent][] = [];
@@ -83,7 +88,7 @@ export function startCloneRun(bridge: Pick<OrcBridge, "startClone" | "cancelClon
 		else if (cloneId === id) handle(event);
 	});
 
-	bridge.startClone(input).then(
+	bridge.startClone(daemonId, input).then(
 		(cloneId) => {
 			id = cloneId;
 			if (settled) {

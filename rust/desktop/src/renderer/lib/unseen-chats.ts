@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionView } from "../../shared/bridge";
+import { daemonOf, LOCAL_DAEMON, qualify } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
 
 const UNSEEN_KEY = "orc.sidebar.unseen-chats";
@@ -17,7 +18,9 @@ export function nextUnseen(
 	onScreen: ReadonlySet<string>,
 ): Set<string> {
 	const live = new Set(sessions.map((s) => s.id));
-	const next = new Set([...unseen].filter((id) => live.has(id)));
+	// A daemon with no chats in the list is down or still loading: its marks stay.
+	const listed = new Set(sessions.map((s) => daemonOf(s.id)));
+	const next = new Set([...unseen].filter((id) => live.has(id) || !listed.has(daemonOf(id))));
 	for (const s of sessions) {
 		if (onScreen.has(s.id) || s.status === "working") next.delete(s.id);
 		else if (previous.get(s.id) === "working") next.add(s.id);
@@ -59,6 +62,8 @@ export function useChatWindows(): readonly string[] {
 /**
  * {@link nextUnseen} over the live session list, kept across restarts. A chat
  * counts as on screen when it is `selectedId` here or has a window of its own.
+ * Ids are qualified (`<daemonId>:<id>`); ones stored before several daemons
+ * have no daemon in front and were this computer's.
  */
 export function useUnseenChats(sessions: readonly SessionView[], selectedId: string | null): ReadonlySet<string> {
 	const chatWindows = useChatWindows();
@@ -67,7 +72,8 @@ export function useUnseenChats(sessions: readonly SessionView[], selectedId: str
 	const [unseen, setUnseen] = useState<Set<string>>(() => {
 		try {
 			const stored: unknown = JSON.parse(localStorage.getItem(UNSEEN_KEY) ?? "[]");
-			return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
+			const ids = Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+			return new Set(ids.map((id) => (id.includes(":") ? id : qualify(LOCAL_DAEMON, id))));
 		} catch {
 			return new Set();
 		}
