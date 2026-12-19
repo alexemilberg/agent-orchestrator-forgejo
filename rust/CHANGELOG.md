@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.18.0...orc-v0.19.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** connect the desktop app to several daemons at once ([77ee32b](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/77ee32b552f27249dce4ac088f766129990270df))
+
 ## [0.18.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.17.0...orc-v0.18.0) (2026-12-18)
 
 
