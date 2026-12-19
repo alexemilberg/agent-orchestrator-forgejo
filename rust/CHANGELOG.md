@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.20.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.19.0...orc-v0.20.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** add a flat sidebar of recent chats ([d53717b](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d53717b6d319f03afc76986a37ce8c4b290a0843))
+* **rust:** add a flat sidebar of recent chats ([8615ac1](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/8615ac1f457b934cb9647a86b24940c866d3c8d5))
+* **rust:** answer Claude Code's multiple-choice questions in the chat ([e619f4f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/e619f4f08684165be1ad9df4a334fb4229213df5))
+* **rust:** answer Claude Code's multiple-choice questions in the chat ([4ae6944](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4ae69446379317e30c7964e67c5640c1f48df194))
+
 ## [0.19.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.18.0...orc-v0.19.0) (2026-12-19)
 
 
