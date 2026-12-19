@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.23.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.22.0...orc-v0.23.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** name saved servers ([4241dbe](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4241dbe34e68717470001275907d83f323c1b64b))
+* **rust:** name saved servers ([b24923d](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/b24923d8a8b184c7231acbba778bb99b14a976b8))
+
 ## [0.22.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.21.0...orc-v0.22.0) (2026-12-19)
 
 
