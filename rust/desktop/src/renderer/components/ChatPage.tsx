@@ -74,7 +74,7 @@ import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings
 import { ComposerImages, MessageImages, rememberSentImages } from "./ChatImages";
 import { MAX_IMAGES, droppedImages, pastedImages, takeUpTo, toAttachment, type ImageAttachment } from "../lib/attachments";
 import { ContextMeter } from "./ContextMeter";
-import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
 import { TurnFiles } from "./TurnFiles";
 
@@ -103,7 +103,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 
 	// Only an ended chat refuses messages. Without a running agent (after a
 	// restart or a crash) a message starts it again and resumes the chat.
-	const disabledReason = session.isTerminated ? "This chat has ended." : null;
+	const disabledReason = session.isTerminated ? "This chat is done." : null;
 	const asleep = controller === "hibernated" || controller === "stopped";
 	const hasHistory = (conversation?.messages.length ?? 0) > 1;
 	const agentName = harnessName(session.harness);
@@ -113,7 +113,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			? "Send another message (it waits for this turn)"
 			: `Message ${agentName}`;
 
-	const rail = useSessionRail(session.id);
+	const rail = useSessionRail(session.id, session.createdAt);
 	const peek = useEdgePeek("right", !rail.open);
 	const headerToggle = useHeaderSidebarToggle();
 	// Why opening the worktree in an app failed; cleared on the next try or another chat.
@@ -176,7 +176,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 							<Tab
 								active={tabs.active === CHAT_TAB}
 								onSelect={() => setTabs((s) => selectTab(s, CHAT_TAB))}
-								title={[sessionTitle(session), session.branch, session.displayStatus].filter(Boolean).join(" · ")}
+								title={[sessionTitle(session), session.branch, statusText(session)].filter(Boolean).join(" · ")}
 								pinned
 								// Gives way to the diff tabs, down to a floor; then the strip scrolls under it.
 								className="min-w-40 max-w-[min(26rem,60%)] shrink"
@@ -184,7 +184,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								<SessionGlyph session={session} />
 								<span className="min-w-12 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
 								{session.branch ? <span className="min-w-0 max-w-[45%] shrink-[40] truncate font-mono text-caption text-muted-foreground">{session.branch}</span> : null}
-								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{session.displayStatus}</span>
+								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{statusText(session)}</span>
 							</Tab>
 							{tabs.tabs.map((tab) => (
 								<DiffTabButton
@@ -308,13 +308,14 @@ function prefsStorage(): Storage | null {
  * the shared width. Open and the sections are read again when the chat
  * changes, so one chat cannot carry another's rail across.
  */
-function useSessionRail(sessionId: string) {
-	const [view, setView] = useState<RailView>(() => railView(loadInspectorPrefs(prefsStorage()), sessionId));
+function useSessionRail(sessionId: string, createdAt: string) {
+	const chat = { id: sessionId, createdAt };
+	const [view, setView] = useState<RailView>(() => railView(loadInspectorPrefs(prefsStorage()), chat));
 	const latest = useRef(view);
 	const shown = useRef(sessionId);
 	if (shown.current !== sessionId) {
 		shown.current = sessionId;
-		const next = railView(loadInspectorPrefs(prefsStorage()), sessionId);
+		const next = railView(loadInspectorPrefs(prefsStorage()), chat);
 		latest.current = next;
 		setView(next);
 	} else {
@@ -332,7 +333,7 @@ function useSessionRail(sessionId: string) {
 
 	const setOpen = (open: boolean) => {
 		if (latest.current.open === open) return;
-		commit((prefs) => withSessionOpen(prefs, sessionId, open), { ...latest.current, open });
+		commit((prefs) => withSessionOpen(prefs, chat, open), { ...latest.current, open });
 	};
 	// Ctrl+Shift+B (Shift+Cmd+B on macOS) shows or hides the rail.
 	const toggleOpen = useRef(() => {});
@@ -348,7 +349,7 @@ function useSessionRail(sessionId: string) {
 	}, []);
 	const toggleSection = (section: InspectorSection) => {
 		const sections = { ...latest.current.sections, [section]: !latest.current.sections[section] };
-		commit((prefs) => withSectionToggled(prefs, sessionId, section), { ...latest.current, sections });
+		commit((prefs) => withSectionToggled(prefs, chat, section), { ...latest.current, sections });
 	};
 	// A drag updates the width live and stores it once, when the drag ends.
 	const setWidth = (width: number) => {

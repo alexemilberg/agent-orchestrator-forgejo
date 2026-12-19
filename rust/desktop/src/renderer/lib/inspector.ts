@@ -1,4 +1,5 @@
 import type { ConversationActivity, ConversationSnapshot, ConversationTurn, DiffFile, SessionView } from "../../shared/bridge";
+import { endsAtLabel } from "./ended-chats";
 
 /**
  * What the chat's right rail shows, worked out from the conversation snapshot
@@ -78,14 +79,15 @@ const TOOL_KINDS = new Set(["command", "file_change", "mcp_tool"]);
 const ENDED_TURN = new Set(["completed", "failed", "interrupted", "cancelled"]);
 
 export function chatStatus(session: SessionView, conversation: ConversationSnapshot | null): ChatStatus {
-	if (session.isTerminated) return { tone: "ended", label: "Ended", hint: "This chat has ended." };
+	if (session.isTerminated) return { tone: "ended", label: "Done", hint: "This chat is done: the agent has stopped." };
 	if (session.provisionError) return { tone: "ended", label: "Did not start", hint: "The agent could not be started." };
 	if (conversation?.activities.some((a) => a.activityKind === "approval" && a.status === "pending")) {
 		return { tone: "waiting", label: "Waiting for you", hint: "Claude Code asks for permission." };
 	}
 	const controller = conversation?.controller ?? "connecting";
 	if (controller === "busy" || conversation?.turns.some((t) => t.state === "running")) return { tone: "working", label: "Working" };
-	if (session.doneAt) return { tone: "idle", label: "Done", hint: "A message reopens it." };
+	if (session.endsAt) return { tone: "idle", label: "Done", hint: `Ends ${endsAtLabel(session.endsAt)}, and its worktree is removed. A message keeps it open.` };
+	if (session.doneAt) return { tone: "idle", label: "Archived", hint: "A message brings it back." };
 	if (controller === "connecting") return { tone: "starting", label: "Starting" };
 	if (controller === "hibernated" || controller === "stopped") {
 		return { tone: "asleep", label: "Not running", hint: "A message starts the agent again and resumes the chat." };

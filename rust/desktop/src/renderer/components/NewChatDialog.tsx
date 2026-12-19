@@ -15,6 +15,10 @@ import { NewChatComposer } from "./NewChatComposer";
 interface Request {
 	open: boolean;
 	projectId?: string;
+	/** The first message, written already (an idea from the board). */
+	prompt?: string;
+	/** Called instead of opening the chat once it starts (the board stays on screen). */
+	onStarted?: (projectId: string, sessionId: string) => void;
 	seq: number;
 }
 let request: Request = { open: false, seq: 0 };
@@ -24,7 +28,7 @@ function setRequest(next: Request) {
 	listeners.forEach((l) => l());
 }
 
-export function openNewChat(options: { projectId?: string } = {}): void {
+export function openNewChat(options: Pick<Request, "projectId" | "prompt" | "onStarted"> = {}): void {
 	setRequest({ open: true, ...options, seq: request.seq + 1 });
 }
 
@@ -142,13 +146,14 @@ export function NewChatHost({
 						key={`${req.seq}:${project.id}`}
 						projectId={project.id}
 						catalogKey={String(req.seq)}
+						initialPrompt={req.prompt}
 						autoFocus
 						variant="command"
 						onStarting={setStarting}
 						onStarted={(sessionId) => {
 							lastProjectId = project.id;
 							setRequest({ ...request, open: false });
-							onStarted(project.id, sessionId);
+							(req.onStarted ?? onStarted)(project.id, sessionId);
 						}}
 					/>
 				</DialogContent>

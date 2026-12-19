@@ -9,7 +9,7 @@ import type { SessionView } from "../../shared/bridge";
  * carry the meaning; the label is for assistive technology and tooltips.
  */
 export function SessionGlyph({ session, className }: { session: Pick<SessionView, "status" | "displayStatus">; className?: string }) {
-	const label = session.displayStatus;
+	const label = statusText(session);
 	switch (session.status) {
 		case "working":
 			return (
@@ -41,4 +41,12 @@ export function SessionGlyph({ session, className }: { session: Pick<SessionView
 /** A chat's name, or a stand-in until it has one. */
 export function sessionTitle(session: Pick<SessionView, "displayName" | "id">): string {
 	return session.displayName.trim() || `Chat ${session.id.split("-").pop() ?? ""}`.trim();
+}
+
+/**
+ * A chat's status as the app words it: the daemon's label, except that an
+ * ended chat reads Done (the API keeps the Go daemon's "Terminated").
+ */
+export function statusText(session: Pick<SessionView, "status" | "displayStatus">): string {
+	return session.status === "terminated" ? "Done" : session.displayStatus;
 }

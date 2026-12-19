@@ -13,15 +13,17 @@ export interface Notice {
 	subject?: string;
 }
 
-/** The center surface: a 36px topbar, then one centered column. */
+/** The center surface: a 36px topbar, then one centered column, or with `fill` the whole area (the board). */
 export function Page({
 	title,
 	actions,
 	notice,
 	onDismissNotice,
+	fill = false,
 	children,
 }: {
 	title: string;
+	fill?: boolean;
 	actions?: ReactNode;
 	notice?: Notice | null;
 	onDismissNotice?: () => void;
@@ -37,12 +39,16 @@ export function Page({
 				</div>
 				{actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
 			</header>
-			<div className="flex flex-1 justify-center overflow-auto px-6 py-10">
-				<div className="flex w-full max-w-[640px] flex-col gap-6">
-					{notice ? <NoticeBanner notice={notice} onDismiss={onDismissNotice} /> : null}
-					{children}
+			{fill ? (
+				<div className="flex min-h-0 flex-1 flex-col">{children}</div>
+			) : (
+				<div className="flex flex-1 justify-center overflow-auto px-6 py-10">
+					<div className="flex w-full max-w-[640px] flex-col gap-6">
+						{notice ? <NoticeBanner notice={notice} onDismiss={onDismissNotice} /> : null}
+						{children}
+					</div>
 				</div>
-			</div>
+			)}
 		</>
 	);
 }

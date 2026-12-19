@@ -202,8 +202,10 @@ export interface SessionView {
 	lastTurnError?: string;
 	/** Set while the agent is stopped but the conversation can be resumed (after a restart). */
 	hibernatedAt?: string;
-	/** Rust-only. Set while the user has marked the chat done; a message reopens it. */
+	/** Rust-only. Set while the chat is archived (the API calls it done); a message brings it back. */
 	doneAt?: string;
+	/** Rust-only. Set once the chat is marked done: when the daemon ends it and cleans up its worktree. A message calls it off. */
+	endsAt?: string;
 	/** `orchestrator/<session id>`, once the worktree's branch exists. */
 	branch?: string;
 	workspacePath?: string;

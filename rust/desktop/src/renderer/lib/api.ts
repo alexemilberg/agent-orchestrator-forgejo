@@ -127,6 +127,9 @@ export const api = {
 	/** Marks the chat done (`true`) or reopens it. */
 	setDone: async (id: string, done: boolean) =>
 		map(await onSession<{ session: SessionView }>(id, done ? "POST" : "DELETE", "/done"), (d) => ({ session: qualifySession(target(id).daemonId, d.session) })),
+	/** Marks the chat done (`true`): the daemon ends it and cleans up its worktree 12 hours later. `false` takes that back. */
+	setFinished: async (id: string, finished: boolean) =>
+		map(await onSession<{ session: SessionView }>(id, finished ? "POST" : "DELETE", "/finish"), (d) => ({ session: qualifySession(target(id).daemonId, d.session) })),
 	endSession: (id: string) => onSession<{ ok: boolean; sessionId: string }>(id, "DELETE", ""),
 	getConversation: async (id: string) => map(await onSession<ConversationSnapshot>(id, "GET", "/conversation"), (d) => ({ ...d, sessionId: id })),
 	/** One file's edits; `turnId` limits them to that turn. */

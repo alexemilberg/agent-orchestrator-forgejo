@@ -41,7 +41,7 @@ type Emit = (type: string, projectId: string, sessionId: string) => void;
 const now = () => new Date().toISOString();
 
 function view(id: string, projectId: string, displayName: string, status = "idle"): SessionView {
-	const labels: Record<string, string> = { idle: "Idle", working: "Working", needs_input: "Needs input", done: "Done", terminated: "Terminated" };
+	const labels: Record<string, string> = { idle: "Idle", working: "Working", needs_input: "Needs input", done: "Archived", terminated: "Terminated" };
 	return {
 		id,
 		projectId,
@@ -231,11 +231,29 @@ export function createPreviewChats(emit: Emit) {
 			}
 			if (parts.length === 3 && parts[2] === "done") {
 				if (req.method === "POST" && chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
+				// Archiving calls off a scheduled end, as the daemon does: the two are exclusive.
 				const done = req.method === "POST";
-				if (done !== Boolean(chat.view.doneAt)) {
+				if (done !== Boolean(chat.view.doneAt) || (done && chat.view.endsAt)) {
 					const busy = chat.view.status === "working" || chat.view.status === "needs_input";
 					touch(chat, busy ? chat.view.status : done ? "done" : "idle");
-					if (done) chat.view.doneAt = now();
+					delete chat.view.endsAt;
+					if (done) chat.view.doneAt ??= now();
+					else delete chat.view.doneAt;
+				}
+				return ok(200, { session: chat.view });
+			}
+			if (parts.length === 3 && parts[2] === "finish") {
+				if (chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
+				// Marking done unarchives, as the daemon does; taking it back leaves an open chat.
+				const finish = req.method === "POST";
+				if (finish !== Boolean(chat.view.endsAt) || (finish && chat.view.doneAt)) {
+					const busy = chat.view.status === "working" || chat.view.status === "needs_input";
+					touch(chat, busy ? chat.view.status : finish ? "done" : "idle");
+					delete chat.view.doneAt;
+					if (finish) {
+						chat.view.endsAt ??= new Date(Date.now() + 12 * 3600_000).toISOString();
+						if (!busy) chat.view.displayStatus = "Done";
+					} else delete chat.view.endsAt;
 				}
 				return ok(200, { session: chat.view });
 			}
