@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { TurnSettings } from "../../shared/bridge";
 import { useModels } from "../hooks";
+import { daemonOf } from "../../shared/daemon-ids";
 import { api } from "../lib/api";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
@@ -39,7 +40,8 @@ export function NewChatComposer({
 	const [error, setError] = useState<string | null>(null);
 	const [harness, setHarness] = useState("claude-code");
 	const [settings, setSettings] = useState<TurnSettings>({});
-	const catalog = useModels(null, catalogKey, true, harness);
+	// The project's daemon: the chat runs where the project is.
+	const catalog = useModels({ daemonId: daemonOf(projectId), agent: harness }, catalogKey, true);
 	const changeSettings = (change: TurnSettings) => setSettings((s) => ({ ...s, ...change }));
 	// Another agent has its own models and modes: start again from its defaults.
 	const changeHarness = (next: string) => {

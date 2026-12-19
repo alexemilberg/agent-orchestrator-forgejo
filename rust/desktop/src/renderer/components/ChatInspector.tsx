@@ -12,6 +12,8 @@ import { ChangeCounts, StatusMark } from "./ChangeMarks";
 import { FilePath } from "./FilePath";
 import { ShowAllFiles } from "./TurnFiles";
 import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
+import { isRemote } from "../hooks";
+import { LOCAL_DAEMON } from "../../shared/daemon-ids";
 
 /** Changed files the rail lists before "Show all"; the rest open in place. */
 export const RAIL_FILES_SHOWN = 5;
@@ -176,7 +178,7 @@ export function ChatInspector({
 						{conversation?.settings?.model ? <Fact label="Model" value={conversation.settings.model} mono /> : null}
 						<Fact label="Started" value={feedTime(session.createdAt)} />
 					</dl>
-					{folder && !folderGone ? <OpenFolder folder={folder} /> : null}
+					{folder && !folderGone && !isRemote(session.id) ? <OpenFolder folder={folder} /> : null}
 				</Section>
 			</div>
 		</aside>
@@ -323,11 +325,12 @@ function FeedRow({ event, onJump }: { event: FeedEvent; onJump: (activityId: str
 	);
 }
 
+/** Only for this computer's chats: a server's folder is on its disk, not this one. */
 function OpenFolder({ folder }: { folder: string }) {
 	const [error, setError] = useState<string | null>(null);
 	const open = async () => {
 		setError(null);
-		const res = await getBridge().openPath(folder);
+		const res = await getBridge().openPath(LOCAL_DAEMON, folder);
 		if (!res.ok) setError(res.message ?? "Could not open the folder.");
 	};
 	return (

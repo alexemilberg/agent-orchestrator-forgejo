@@ -1,11 +1,13 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { APP_ID } from "./shared/app-id";
-import { IPC, type ChangeEvent, type DaemonState, type SessionView } from "./shared/bridge";
+import { IPC, type ChangeEvent, type CloneEvent, type ConnectionChange, type ConnectionResult, type ConnectionsView, type SessionView } from "./shared/bridge";
+import { LOCAL_DAEMON, splitQualified, validDaemonId } from "./shared/daemon-ids";
 import { validateOpenInRequest, validateTargetId, type OpenInResult } from "./shared/open-in";
 import { launchCommand } from "./main/launch-command";
 import { readNativeAppIcon } from "./main/native-app-icon";
@@ -14,7 +16,29 @@ import { chatWindowBounds, chatWindowQuery, validateChatWindowTarget, type ChatW
 import { DEFAULT_WINDOW_THEME, validateWindowTheme, type WindowTheme } from "./shared/window-theme";
 import { browserWindowChrome, isWindowControl, validateWindowBounds, WINDOW_DEFAULT, WINDOW_MIN, type CursorPoint, type DesktopWindowState } from "./shared/window-chrome";
 import { DaemonSupervisor } from "./main/daemon";
+import { DaemonHub, FailedBackend, type DaemonSpec } from "./main/daemon-hub";
+import { normalizeServerUrl, probeServer, RemoteDaemon, urlAddress } from "./main/remote";
+import {
+	connectionsView,
+	findServer,
+	isRenameOnly,
+	LOCAL_LABEL,
+	parseConnectionFile,
+	planDaemons,
+	removeServer,
+	renameServer,
+	savedToken,
+	saveServer,
+	serverNameError,
+	setLocal,
+	setServerEnabled,
+	type ConnectionFile,
+	type DaemonPlan,
+	type Plan,
+	type TokenCrypto,
+} from "./main/connection-settings";
 import { EventStream } from "./main/event-stream";
+import { streamClone, validateCloneInput } from "./main/clone-stream";
 import { AppUpdater } from "./main/updater";
 import { earlierStateRoot, resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, stateRoot, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
 
@@ -81,28 +105,120 @@ const chatWindows = new Map<string, BrowserWindow>();
 /** Every window this app made. Only these may call the IPC handlers. */
 const appWindows = new Set<BrowserWindow>();
 
-/** Sends to every open window: each one shows the same daemon. */
+/** Sends to every open window: each one shows the same daemons. */
 function broadcast(channel: string, payload: unknown): void {
 	for (const win of appWindows) {
 		if (!win.isDestroyed()) win.webContents.send(channel, payload);
 	}
 }
 
-// Live changes from the daemon, forwarded to every window.
-const events = new EventStream({
-	onEvent: (event: ChangeEvent) => broadcast(IPC.event, event),
+// Live changes from each daemon, forwarded to every window with the
+// daemon's id, so the renderer knows whose project or chat changed.
+const eventStreams = new Map<string, EventStream>();
+
+function stopEventStreams(): void {
+	for (const stream of eventStreams.values()) stream.stop();
+}
+
+// The daemons in use: this app's own and the servers' (Settings → Servers).
+const daemons = new DaemonHub({
+	onState: (id, _state, ready) => {
+		let stream = eventStreams.get(id);
+		if (!ready) {
+			stream?.stop();
+			return;
+		}
+		if (!stream) {
+			stream = new EventStream({ onEvent: (event: ChangeEvent) => broadcast(IPC.event, { ...event, daemonId: id }) });
+			eventStreams.set(id, stream);
+		}
+		// The address goes into the source: another server under the same id starts again from its head.
+		stream.start(ready.baseUrl, ready.token, `${id} ${ready.baseUrl}`);
+	},
+	onRemoved: (id) => {
+		eventStreams.get(id)?.stop();
+		eventStreams.delete(id);
+	},
+	onList: (list) => broadcast(IPC.daemonsChanged, list),
 });
 
-const daemon = new DaemonSupervisor({
-	home: resolveDaemonHome(process.env, os.homedir(), app.isPackaged),
-	resolveBinary: daemonBinary,
-	onState: (state: DaemonState) => {
-		broadcast(IPC.stateChanged, state);
-		const connection = daemon.connection();
-		if (connection) events.start(connection.port, connection.token);
-		else events.stop();
-	},
-});
+/** Under userData, which is pinned under ~/.orc. */
+function connectionFilePath(): string {
+	return path.join(app.getPath("userData"), "connection.json");
+}
+
+/** The server token's encryption: the OS keychain through safeStorage (usable once the app is ready). */
+const tokenCrypto: TokenCrypto = {
+	available: () => safeStorage.isEncryptionAvailable(),
+	encrypt: (text) => safeStorage.encryptString(text).toString("base64"),
+	decrypt: (stored) => safeStorage.decryptString(Buffer.from(stored, "base64")),
+};
+
+function readConnectionFile(): ConnectionFile {
+	try {
+		return parseConnectionFile(readFileSync(connectionFilePath(), "utf8"));
+	} catch {
+		return parseConnectionFile(null);
+	}
+}
+
+async function writeConnectionFile(file: ConnectionFile): Promise<void> {
+	// Owner-only: it may hold a token that could not be encrypted.
+	await writeFile(connectionFilePath(), `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** The daemons in use, once the app is ready. */
+let plan: Plan = { daemons: [], fromEnv: false };
+
+/** How the app names a daemon: this computer, the server's saved name, or its `host:port`. */
+function daemonLabel(daemon: DaemonPlan): string {
+	if (daemon.kind === "local") return LOCAL_LABEL;
+	if (daemon.name) return daemon.name;
+	if (!daemon.url) return "ORC_REMOTE_URL";
+	try {
+		return urlAddress(daemon.url);
+	} catch {
+		return daemon.url;
+	}
+}
+
+function daemonSpec(daemon: DaemonPlan): DaemonSpec {
+	const label = daemonLabel(daemon);
+	switch (daemon.kind) {
+		case "local":
+			return {
+				id: daemon.id,
+				label,
+				key: "local",
+				make: (onState) =>
+					new DaemonSupervisor({
+						home: resolveDaemonHome(process.env, os.homedir(), app.isPackaged),
+						resolveBinary: daemonBinary,
+						onState,
+					}),
+			};
+		case "remote":
+			return {
+				id: daemon.id,
+				label,
+				key: `remote ${daemon.url} ${daemon.token}`,
+				make: (onState) => new RemoteDaemon({ url: daemon.url, token: daemon.token, appVersion: app.getVersion(), onState }),
+			};
+		case "failed":
+			return {
+				id: daemon.id,
+				label,
+				key: `failed ${daemon.url} ${daemon.message}`,
+				make: () => new FailedBackend({ phase: "failed", message: daemon.message, reason: "unauthorized", remote: { url: daemon.url } }),
+			};
+	}
+}
+
+/** Connects to the saved (or environment's) daemons: new ones start, dropped ones stop, the rest keep running. */
+function applyConnections(): Promise<void> {
+	plan = planDaemons(readConnectionFile(), process.env, tokenCrypto);
+	return daemons.sync(plan.daemons.map(daemonSpec));
+}
 
 // Updates from this repository's orc-v* releases. ORC_RELEASE_REPO is baked in
 // at build time (vite.main.config.ts); without it the updater stays off.
@@ -112,8 +228,8 @@ const updater = new AppUpdater({
 	onState: (state) => broadcast(IPC.updateState, state),
 	// The update replaces orcd, so the daemon (and its chats) stop first.
 	beforeInstall: async () => {
-		events.stop();
-		await daemon.stop();
+		stopEventStreams();
+		await daemons.stopAll();
 	},
 });
 
@@ -124,14 +240,79 @@ function senderWindow(event: IpcMainInvokeEvent): BrowserWindow {
 	return win;
 }
 
-ipcMain.handle(IPC.getState, (event) => {
+/** A daemon id from the renderer: one the app is connected to, or null. */
+function connectedDaemon(raw: unknown): string | null {
+	return validDaemonId(raw) && daemons.has(raw) ? raw : null;
+}
+
+ipcMain.handle(IPC.daemonsGet, (event) => {
 	senderWindow(event);
-	return daemon.getState();
+	return daemons.list();
 });
 
-ipcMain.handle(IPC.restart, async (event) => {
+ipcMain.handle(IPC.restart, async (event, raw: unknown) => {
 	senderWindow(event);
-	await daemon.restart();
+	const id = connectedDaemon(raw);
+	if (id) await daemons.restart(id);
+});
+
+ipcMain.handle(IPC.connectionsGet, (event): ConnectionsView => {
+	senderWindow(event);
+	return connectionsView(readConnectionFile(), plan);
+});
+
+/**
+ * Changes which daemons the app connects to. A server is saved (and
+ * connected to) only once it answers with the token; one that cannot be
+ * reached or refuses the token is not, and the message says why.
+ */
+ipcMain.handle(IPC.connectionsUpdate, async (event, raw: unknown): Promise<ConnectionResult> => {
+	senderWindow(event);
+	if (plan.fromEnv) {
+		return { ok: false, message: "ORC_REMOTE_URL chose the server for this run; start orc without it to change servers here." };
+	}
+	const change = raw as Partial<ConnectionChange> | null;
+	const file = readConnectionFile();
+	const apply = async (next: ConnectionFile, version?: string): Promise<ConnectionResult> => {
+		await writeConnectionFile(next);
+		await applyConnections();
+		return { ok: true, ...(version ? { version } : {}) };
+	};
+	switch (change?.kind) {
+		case "local":
+			return apply(setLocal(file, change.enabled === true));
+		case "server-enabled": {
+			const next = typeof change.id === "string" ? setServerEnabled(file, change.id, change.enabled === true) : null;
+			return next ? apply(next) : { ok: false, message: "That server is not saved any more." };
+		}
+		case "remove-server":
+			return typeof change.id === "string" ? apply(removeServer(file, change.id)) : { ok: false, message: "That server is not saved any more." };
+		case "save-server": {
+			if (typeof change.url !== "string") return { ok: false, message: "Enter the server's address." };
+			const id = typeof change.id === "string" ? change.id : undefined;
+			const url = normalizeServerUrl(change.url);
+			if (!url.ok) return { ok: false, message: url.reason };
+			const typed = typeof change.token === "string" ? change.token.trim() : "";
+			const name = typeof change.name === "string" ? change.name : undefined;
+			const input = { id, url: url.url, token: typed, name };
+			if (isRenameOnly(file, input, tokenCrypto)) {
+				const renamed = renameServer(file, id!, name);
+				return "error" in renamed ? { ok: false, message: renamed.error } : apply(renamed.file);
+			}
+			// A name that cannot be saved fails before the server is tried.
+			const nameError = name === undefined ? null : serverNameError(file, name, findServer(file, url.url, id)?.id);
+			if (nameError) return { ok: false, message: nameError };
+			const token = typed || savedToken(file, url.url, tokenCrypto, id);
+			if (!token) return { ok: false, message: "Enter this computer's token for the server." };
+			const probe = await probeServer(url.url, token);
+			if (!probe.ok) return { ok: false, message: probe.message, detail: probe.detail };
+			const saved = saveServer(file, { id, url: url.url, token, name }, tokenCrypto, () => randomUUID());
+			if ("error" in saved) return { ok: false, message: saved.error };
+			return apply(saved.file, probe.info.version);
+		}
+		default:
+			return { ok: false, message: "Unknown connection change." };
+	}
 });
 
 ipcMain.handle(IPC.updateGetState, (event) => {
@@ -149,23 +330,63 @@ ipcMain.handle(IPC.updateInstall, (event) => {
 	return updater.install();
 });
 
-ipcMain.handle(IPC.request, (event, raw: unknown) => {
+ipcMain.handle(IPC.request, (event, rawDaemon: unknown, raw: unknown) => {
 	senderWindow(event);
 	const checked = validateDaemonRequest(raw);
 	if (!checked.ok) {
 		return { status: 400, ok: false, body: { error: "bad_request", code: "INVALID_BRIDGE_REQUEST", message: checked.reason } };
 	}
-	return daemon.request(checked.req);
+	if (!validDaemonId(rawDaemon)) {
+		return { status: 400, ok: false, body: { error: "bad_request", code: "INVALID_BRIDGE_REQUEST", message: "daemon id is invalid" } };
+	}
+	return daemons.request(rawDaemon, checked.req);
 });
 
+// Clones: the daemon's progress stream, followed here and forwarded to the
+// window that started it. A window that closes cancels its clones.
+const clones = new Map<string, { abort: AbortController; win: BrowserWindow }>();
+
+ipcMain.handle(IPC.cloneStart, (event, rawDaemon: unknown, raw: unknown): string => {
+	const win = senderWindow(event);
+	const checked = validateCloneInput(raw);
+	if (!checked.ok) throw new Error(checked.reason);
+	const daemonId = connectedDaemon(rawDaemon);
+	const ready = daemonId ? daemons.connection(daemonId) : null;
+	const cloneId = randomUUID();
+	const send = (frame: CloneEvent) => {
+		if (!win.isDestroyed()) win.webContents.send(IPC.cloneEvent, cloneId, frame);
+	};
+	if (!ready) {
+		// After the id is back with the renderer, so it is listening for it.
+		setTimeout(() => send({ error: { error: "unavailable", code: "DAEMON_NOT_READY", message: "The daemon is not connected." } }), 0);
+		return cloneId;
+	}
+	const abort = new AbortController();
+	clones.set(cloneId, { abort, win });
+	win.once("closed", () => abort.abort());
+	void streamClone(ready.baseUrl, ready.token, checked.input, abort.signal, send).finally(() => clones.delete(cloneId));
+	return cloneId;
+});
+
+ipcMain.handle(IPC.cloneCancel, (event, raw: unknown) => {
+	const win = senderWindow(event);
+	const clone = typeof raw === "string" ? clones.get(raw) : undefined;
+	if (clone && clone.win === win) clone.abort.abort();
+});
+
+/** Refused for a server's folders: they are on its disk, not this one. */
+const REMOTE_ONLY_HERE = "This works only with the daemon on this computer: the folder is on the server.";
+
+// Only for this computer's daemon: the renderer asks only when adding a project to it.
 ipcMain.handle(IPC.pickFolder, async (event) => {
 	const win = senderWindow(event);
 	const result = await dialog.showOpenDialog(win, { title: "Add project", properties: ["openDirectory"] });
 	return result.canceled ? null : (result.filePaths[0] ?? null);
 });
 
-ipcMain.handle(IPC.openPath, async (event, raw: unknown) => {
+ipcMain.handle(IPC.openPath, async (event, rawDaemon: unknown, raw: unknown) => {
 	senderWindow(event);
+	if (rawDaemon !== LOCAL_DAEMON) return { ok: false, message: REMOTE_ONLY_HERE };
 	const checked = validateOpenPath(raw);
 	if (!checked.ok) return { ok: false, message: checked.reason };
 	const error = await shell.openPath(checked.path);
@@ -264,9 +485,9 @@ function launchEnv(): NodeJS.ProcessEnv {
 	return env;
 }
 
-/** The chat's worktree folder, from the daemon. */
+/** The chat's worktree folder, from this computer's daemon. */
 async function sessionWorktree(sessionId: string): Promise<string> {
-	const res = await daemon.request({ method: "GET", path: `/api/v1/sessions/${encodeURIComponent(sessionId)}` });
+	const res = await daemons.request(LOCAL_DAEMON, { method: "GET", path: `/api/v1/sessions/${encodeURIComponent(sessionId)}` });
 	if (!res.ok) {
 		const message = (res.body as { message?: unknown } | null)?.message;
 		throw new Error(typeof message === "string" && message ? message : "The chat could not be found.");
@@ -287,8 +508,11 @@ ipcMain.handle(IPC.openSessionIn, async (event, raw: unknown): Promise<OpenInRes
 	senderWindow(event);
 	const checked = validateOpenInRequest(raw);
 	if (!checked.ok) return { ok: false, message: checked.reason };
+	// The chat's id is qualified: only this computer's daemon's worktrees are on this disk.
+	const chat = splitQualified(checked.sessionId);
+	if (!chat || chat.daemonId !== LOCAL_DAEMON) return { ok: false, message: REMOTE_ONLY_HERE };
 	try {
-		const dir = await sessionWorktree(checked.sessionId);
+		const dir = await sessionWorktree(chat.id);
 		return { ok: true, target: await openIn.open(checked.targetId, dir) };
 	} catch (error) {
 		return { ok: false, message: error instanceof Error ? error.message : String(error) };
@@ -519,7 +743,7 @@ app.whenReady().then(() => {
 		const iconPath = windowIconPath();
 		if (iconPath) app.dock?.setIcon(nativeImage.createFromPath(iconPath));
 	}
-	daemon.start();
+	void applyConnections();
 	createMainWindow();
 	updater.start();
 	app.on("activate", () => {
@@ -541,6 +765,6 @@ app.on("before-quit", (event) => {
 	quitting = true;
 	event.preventDefault();
 	updater.stop();
-	events.stop();
-	void daemon.stop().finally(() => app.quit());
+	stopEventStreams();
+	void daemons.stopAll().finally(() => app.quit());
 });

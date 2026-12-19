@@ -2,8 +2,8 @@
 //!
 //! Ported from the Go daemon (`backend/internal/service/project`): same JSON
 //! shapes, error codes and rules for ids, display names, session prefixes and
-//! duplicate paths. Not yet supported: workspace projects, clone preparation,
-//! per-project config, settings updates.
+//! duplicate paths; cloning is in [`crate::clone`]. Not yet supported:
+//! workspace projects, per-project config, settings updates.
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -86,15 +86,25 @@ pub struct AddProjectInput {
 pub struct Projects {
     store: Store,
     /// Serialises adds: the duplicate checks and the insert must not interleave.
-    add_lock: tokio::sync::Mutex<()>,
+    pub(crate) add_lock: tokio::sync::Mutex<()>,
+    /// The daemon's home (`ORC_HOME`): clones go to its `repos` folder by
+    /// default, and nothing is cloned anywhere else inside it.
+    pub(crate) orc_home: PathBuf,
 }
 
 impl Projects {
-    pub fn new(store: Store) -> Self {
+    pub fn new(store: Store, orc_home: PathBuf) -> Self {
         Self {
             store,
             add_lock: tokio::sync::Mutex::new(()),
+            orc_home,
         }
+    }
+
+    /// Whether an active project is registered at `path`.
+    pub(crate) async fn is_registered(&self, path: &Path) -> Result<bool, ApiError> {
+        let active = self.store.list_projects(false).await.map_err(load_failed)?;
+        Ok(active.iter().any(|p| same_folder(Path::new(&p.path), path)))
     }
 
     pub async fn list(&self) -> Result<Vec<ProjectSummary>, ApiError> {
@@ -127,14 +137,23 @@ impl Projects {
         if input.as_workspace {
             return Err(not_supported("Workspace projects are not supported yet."));
         }
-        if !input.clone_preparation_id.is_empty() {
-            return Err(not_supported("Clone preparation is not supported yet."));
-        }
         if input.config.is_some() {
             return Err(not_supported("Project configuration is not supported yet."));
         }
 
         let path = normalize_path(&input.path, std::env::home_dir())?;
+        // A prepared clone is registered only by the preparation that made it.
+        let preparation_id = input.clone_preparation_id.trim();
+        if !preparation_id.is_empty() {
+            let owner = crate::clone::read_marker(&path).ok().flatten();
+            if !owner.is_some_and(|id| crate::clone::same_preparation_id(&id, preparation_id)) {
+                return Err(ApiError::conflict(
+                    "CLONE_PREPARATION_MISMATCH",
+                    "This checkout belongs to a different clone preparation.",
+                )
+                .with_details(json!({ "path": path.to_string_lossy() })));
+            }
+        }
         let explicit_id = input
             .project_id
             .as_deref()
@@ -258,6 +277,10 @@ impl Projects {
             .map_err(|e| {
                 ApiError::internal_cause("PROJECT_ADD_FAILED", "Failed to register project", &e)
             })?;
+        if !preparation_id.is_empty() {
+            // Registered: orc no longer owns the checkout's cleanup.
+            crate::clone::remove_marker(&path);
+        }
         Ok(project_from_row(record).await)
     }
 

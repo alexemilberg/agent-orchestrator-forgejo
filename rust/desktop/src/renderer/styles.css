@@ -301,6 +301,18 @@
 	--color-status-terminated: var(--bridge-status-terminated);
 	--color-status-terminated-foreground: var(--bridge-status-terminated-foreground);
 	--color-status-unknown: var(--bridge-status-unknown);
+	--color-tint-working: var(--row-tint-working);
+	--color-tint-working-hover: var(--row-tint-working-hover);
+	--color-tint-working-foreground: var(--row-tint-working-foreground);
+	--color-tint-asking: var(--row-tint-asking);
+	--color-tint-asking-hover: var(--row-tint-asking-hover);
+	--color-tint-asking-foreground: var(--row-tint-asking-foreground);
+	--color-tint-ready: var(--row-tint-ready);
+	--color-tint-ready-hover: var(--row-tint-ready-hover);
+	--color-tint-ready-foreground: var(--row-tint-ready-foreground);
+	--color-tint-failed: var(--row-tint-failed);
+	--color-tint-failed-hover: var(--row-tint-failed-hover);
+	--color-tint-failed-foreground: var(--row-tint-failed-foreground);
 	--color-destructive: var(--bridge-danger);
 	--color-destructive-foreground: var(--color-accent-foreground);
 
@@ -1060,6 +1072,84 @@ body {
 @media (prefers-reduced-motion: reduce) {
 	.window-frame__control {
 		transition: none;
+	}
+}
+
+/* A sidebar chat waiting on the user (components/SidebarRecent.tsx): its mark
+   glows in its own colour and breathes, so it catches the eye from across the
+   list. With reduced motion it keeps a steady glow. */
+@keyframes attention-glow {
+	0%,
+	100% {
+		filter: drop-shadow(0 0 1px currentColor);
+		opacity: 0.8;
+	}
+	50% {
+		filter: drop-shadow(0 0 5px currentColor) drop-shadow(0 0 2px currentColor);
+		opacity: 1;
+	}
+}
+
+.attention-glow {
+	animation: attention-glow 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.attention-glow {
+		animation: none;
+		filter: drop-shadow(0 0 3px currentColor);
+	}
+}
+
+/* A sidebar chat that is working (components/SidebarRecent.tsx): its left edge
+   breathes between a dim and a full hue, and a soft wash of the same hue fades
+   in and out just inside it, so a running chat reads as alive. The wash is a
+   pseudo-element, not a box-shadow, so it never fights the focus ring. With
+   reduced motion the edge stays steady. */
+@keyframes working-edge {
+	0%,
+	100% {
+		border-left-color: color-mix(in oklab, var(--color-tint-working) 40%, transparent);
+	}
+	50% {
+		border-left-color: var(--color-tint-working);
+	}
+}
+
+@keyframes working-wash {
+	0%,
+	100% {
+		opacity: 0;
+	}
+	50% {
+		opacity: 1;
+	}
+}
+
+.working-edge {
+	position: relative;
+	animation: working-edge 1.8s ease-in-out infinite;
+}
+
+.working-edge::before {
+	content: "";
+	position: absolute;
+	inset-block: 0;
+	left: 0;
+	width: 14px;
+	border-radius: inherit;
+	background: linear-gradient(to right, color-mix(in oklab, var(--color-tint-working) 30%, transparent), transparent);
+	pointer-events: none;
+	animation: working-wash 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.working-edge,
+	.working-edge::before {
+		animation: none;
+	}
+	.working-edge::before {
+		opacity: 0;
 	}
 }
 

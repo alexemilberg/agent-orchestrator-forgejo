@@ -411,6 +411,7 @@ async fn handle_message(client: &Client, events: &mpsc::UnboundedSender<Incoming
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    questions: questions_from_wire(params),
                     responder: tx,
                 };
                 // Answer when the user decides; a dropped request counts as cancelled.

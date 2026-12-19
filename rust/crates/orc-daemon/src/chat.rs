@@ -60,6 +60,8 @@ pub enum Command {
     Resolve {
         request_id: String,
         option_id: String,
+        /// The answers to a question request (question text → answer).
+        answers: Option<Value>,
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
     /// Changes the model and/or permission mode now (the running turn may
@@ -168,7 +170,11 @@ struct Running {
 struct Approval {
     activity_id: String,
     turn_id: Option<String>,
-    options: Vec<String>,
+    /// The offered options' ids and kinds (`allow_once`, `reject_once`, ...).
+    options: Vec<(String, String)>,
+    /// Set when the agent asks the user questions (Claude Code's
+    /// `AskUserQuestion`): an `allow` choice then needs answers.
+    questions: Option<Value>,
     responder: PermissionResponder,
 }
 
@@ -833,9 +839,10 @@ impl Actor {
             Command::Resolve {
                 request_id,
                 option_id,
+                answers,
                 reply,
             } => {
-                let _ = reply.send(self.resolve(&request_id, &option_id).await);
+                let _ = reply.send(self.resolve(&request_id, &option_id, answers).await);
             }
             Command::Settings { change, reply } => {
                 let _ = reply.send(self.change_settings(change).await);
@@ -851,23 +858,57 @@ impl Actor {
         }
     }
 
-    async fn resolve(&mut self, request_id: &str, option_id: &str) -> Result<(), ApiError> {
+    async fn resolve(
+        &mut self,
+        request_id: &str,
+        option_id: &str,
+        answers: Option<Value>,
+    ) -> Result<(), ApiError> {
         let Some(approval) = self.approvals.remove(request_id) else {
             return Err(ApiError::conflict(
                 "CHAT_REQUEST_NOT_PENDING",
                 "This request is no longer waiting for a decision.",
             ));
         };
-        if !approval.options.iter().any(|o| o == option_id) {
+        let allow = approval
+            .options
+            .iter()
+            .find(|(id, _)| id == option_id)
+            .map(|(_, kind)| kind.starts_with("allow"));
+        let Some(allow) = allow else {
             self.approvals.insert(request_id.to_string(), approval);
             return Err(ApiError::bad_request(
                 "CHAT_DECISION_NOT_OFFERED",
                 "That choice was not offered for this request.",
             ));
-        }
-        approval
-            .responder
-            .respond(PermissionOutcome::Selected(option_id.to_string()));
+        };
+        // A question request's allow choice carries the answers; its reject choice (Skip) none.
+        let checked = match (&approval.questions, allow) {
+            (Some(questions), true) => Some(match &answers {
+                Some(a) => check_answers(questions, a)
+                    .map_err(|message| ApiError::bad_request("CHAT_ANSWERS_INVALID", message)),
+                None => Err(ApiError::bad_request(
+                    "CHAT_ANSWERS_REQUIRED",
+                    "Answer the questions before submitting.",
+                )),
+            }),
+            _ => None,
+        };
+        let answers = match checked {
+            Some(Ok(())) => answers,
+            Some(Err(err)) => {
+                self.approvals.insert(request_id.to_string(), approval);
+                return Err(err);
+            }
+            None => None,
+        };
+        approval.responder.respond(match &answers {
+            Some(answers) => PermissionOutcome::Answered {
+                option_id: option_id.to_string(),
+                answers: answers.clone(),
+            },
+            None => PermissionOutcome::Selected(option_id.to_string()),
+        });
         let activity_id = approval.activity_id;
         let option = option_id.to_string();
         let id = self.session_id.clone();
@@ -878,6 +919,9 @@ impl Actor {
                 .map(|a| a.detail)
                 .unwrap_or(json!({}));
             detail["decision"] = json!(option);
+            if let Some(answers) = answers {
+                detail["answers"] = answers;
+            }
             conversation::update_activity(
                 c,
                 &activity_id,
@@ -1333,7 +1377,10 @@ impl Actor {
 
     async fn permission(&mut self, request: orc_acp::PermissionRequest) {
         let (facts, responder) = request.into_parts();
-        if let Some(option) = self.auto_approval(&facts) {
+        // Questions are never answered for the user, whatever the mode.
+        if facts.questions.is_none()
+            && let Some(option) = self.auto_approval(&facts)
+        {
             responder.respond(PermissionOutcome::Selected(option));
             return;
         }
@@ -1354,19 +1401,27 @@ impl Actor {
             .clone()
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "Allow the agent to continue?".to_string());
-        let detail = json!({
+        let mut detail = json!({
             "options": options,
             "toolCallId": facts.tool_call.tool_call_id,
             "toolKind": facts.tool_call.kind,
             "rawInput": facts.tool_call.raw_input,
             "locations": facts.tool_call.locations,
         });
+        if let Some(questions) = &facts.questions {
+            detail["questions"] = questions.clone();
+        }
         self.approvals.insert(
             request_id.clone(),
             Approval {
                 activity_id: activity_id.clone(),
                 turn_id: turn.clone(),
-                options: facts.options.iter().map(|o| o.option_id.clone()).collect(),
+                options: facts
+                    .options
+                    .iter()
+                    .map(|o| (o.option_id.clone(), o.kind.clone()))
+                    .collect(),
+                questions: facts.questions.clone(),
                 responder,
             },
         );
@@ -1543,9 +1598,75 @@ fn update_tool(
     )
 }
 
+/// Checks the answers to a question request: an object keyed by question
+/// text, each asked question answered with non-empty text (a chosen label or
+/// the user's own words) or, for a multi-select, a non-empty list of them.
+/// The answers go to the agent as they are; this only keeps a malformed
+/// submission from reaching it.
+fn check_answers(questions: &Value, answers: &Value) -> Result<(), String> {
+    let Some(answers) = answers.as_object() else {
+        return Err("answers must be an object of question text to answer".into());
+    };
+    let filled = |v: &Value| match v {
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(items) => {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|i| i.as_str().is_some_and(|s| !s.trim().is_empty()))
+        }
+        _ => false,
+    };
+    for question in questions.as_array().into_iter().flatten() {
+        let Some(text) = question["question"].as_str() else {
+            continue;
+        };
+        match answers.get(text) {
+            Some(answer) if filled(answer) => {}
+            _ => {
+                return Err(format!(
+                    "Answer every question first: \"{text}\" has no answer."
+                ));
+            }
+        }
+    }
+    if let Some(extra) = answers.keys().find(|k| {
+        !questions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|q| q["question"].as_str() == Some(k.as_str()))
+    }) {
+        return Err(format!("\"{extra}\" is not one of the questions."));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_must_cover_every_question_and_nothing_else() {
+        let questions = json!([
+            { "question": "Which database?", "options": [{ "label": "SQLite" }, { "label": "Postgres" }] },
+            { "question": "Which parts?", "multiSelect": true, "options": [{ "label": "API" }, { "label": "UI" }] },
+        ]);
+        let ok = json!({ "Which database?": "SQLite", "Which parts?": ["API", "UI"] });
+        assert_eq!(check_answers(&questions, &ok), Ok(()));
+        // The user's own words are an answer too.
+        let own = json!({ "Which database?": "DuckDB, please", "Which parts?": ["API"] });
+        assert_eq!(check_answers(&questions, &own), Ok(()));
+        for bad in [
+            json!("SQLite"),
+            json!({ "Which database?": "SQLite" }),
+            json!({ "Which database?": " ", "Which parts?": ["API"] }),
+            json!({ "Which database?": "SQLite", "Which parts?": [] }),
+            json!({ "Which database?": "SQLite", "Which parts?": ["API"], "Other?": "x" }),
+        ] {
+            assert!(check_answers(&questions, &bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn tool_kinds_map_like_the_go_driver() {

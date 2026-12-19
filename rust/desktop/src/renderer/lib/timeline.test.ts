@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationActivity, ConversationMessage, ConversationSnapshot, ConversationTurn } from "../../shared/bridge";
-import { buildTimeline, presentTimeline, queuedMessages, workLabel, type TimelineEntry, type TimelineItem } from "./timeline";
+import { buildTimeline, groupToolCalls, presentTimeline, queuedMessages, workLabel, type TimelineEntry, type TimelineItem } from "./timeline";
 
 const base: ConversationSnapshot = { conversationId: "c", sessionId: "c", controller: "ready", title: "", latestSequence: 0, turns: [], messages: [], activities: [] };
 const msg = (id: string, sequence: number, turnId: string, role: "user" | "assistant" = "user") =>
@@ -95,7 +95,9 @@ function row(item: ConversationMessage | ConversationActivity): TimelineItem {
 }
 
 function shape(entries: TimelineEntry[]): string[] {
-	return entries.map((entry) => (entry.kind === "work" ? `work:${entry.items.map((item) => item.key).join("+")}` : entry.key));
+	return entries.map((entry) =>
+		entry.kind === "work" ? `work:${entry.items.map((item) => item.key).join("+")}` : entry.kind === "tools" ? `tools:${entry.items.map((item) => item.key).join("+")}` : entry.key,
+	);
 }
 
 describe("presentTimeline", () => {
@@ -106,6 +108,31 @@ describe("presentTimeline", () => {
 			row(activity("read", 3, "t1", "mcp_tool", "running", "Read src/lib.rs")),
 		];
 		expect(shape(presentTimeline(items, [turn("t1", "running")]))).toEqual(["u", "think", "read"]);
+	});
+
+	it("groups a running turn's back-to-back tool calls, leaving reasoning, notes and a lone call as rows", () => {
+		const items = [
+			row(message("u", 1, "t1", "user", "Fix it")),
+			row(activity("think", 2, "t1", "reasoning", "completed", "Thinking")),
+			row(activity("read", 3, "t1", "mcp_tool", "completed", "Read src/lib.rs")),
+			row(activity("grep", 4, "t1", "command", "completed", "rg parse")),
+			row(activity("edit", 5, "t1", "file_change", "running", "Edit src/lib.rs")),
+			row(message("note", 6, "t1", "assistant", "Now the tests.")),
+			row(activity("test", 7, "t1", "command", "running", "cargo test")),
+			row(activity("ask", 8, "t1", "approval", "pending", "Run cargo fmt")),
+		];
+		expect(shape(presentTimeline(items, [turn("t1", "running")]))).toEqual(["u", "think", "tools:read+grep+edit", "note", "test", "ask"]);
+	});
+
+	it("groups tool calls inside the folded work too", () => {
+		const items = [
+			row(activity("think", 1, "t", "reasoning")),
+			row(activity("read", 2, "t", "mcp_tool")),
+			row(activity("grep", 3, "t", "command")),
+			row(activity("think2", 4, "t", "reasoning")),
+			row(activity("edit", 5, "t", "file_change")),
+		];
+		expect(shape(groupToolCalls(items))).toEqual(["think", "tools:read+grep", "think2", "edit"]);
 	});
 
 	it("leaves the work in the list while the answer is still streaming", () => {

@@ -1,25 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonInfo, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
+import { daemonOf, LOCAL_DAEMON, qualify } from "../shared/daemon-ids";
 import { api } from "./lib/api";
 import { getBridge } from "./bridge";
 
+/** What a list of models is for: a chat, or a new chat with `agent` on a daemon. */
+export type ModelsSource = { sessionId: string } | { daemonId: string; agent: string };
+
 /**
- * The models and permission modes to offer: a chat's (`sessionId`), or what
- * a new chat with `agent` can start with. Loaded again whenever `key` changes, so a
+ * The models and permission modes to offer: a chat's, or what a new chat
+ * with an agent can start with. Loaded again whenever `key` changes, so a
  * chat's list follows its agent starting and its settings changing.
  */
-export function useModels(sessionId: string | null, key: string, enabled: boolean, agent = "claude-code"): ModelsResponse | null {
+export function useModels(source: ModelsSource, key: string, enabled: boolean): ModelsResponse | null {
 	const [models, setModels] = useState<ModelsResponse | null>(null);
+	const sessionId = "sessionId" in source ? source.sessionId : null;
+	const daemonId = "daemonId" in source ? source.daemonId : null;
+	const agent = "agent" in source ? source.agent : null;
 	useEffect(() => {
 		if (!enabled) return;
 		let current = true;
-		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels(agent)).then((res) => {
+		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels(daemonId ?? LOCAL_DAEMON, agent ?? "claude-code")).then((res) => {
 			if (current && res.ok) setModels(res.data);
 		});
 		return () => {
 			current = false;
 		};
-	}, [sessionId, key, enabled, agent]);
+	}, [sessionId, daemonId, agent, key, enabled]);
 	return models;
 }
 
@@ -74,19 +81,22 @@ export interface ClaudeUsageState {
 }
 
 /**
- * Claude's usage limits, read while the daemon is up: on start, every minute
- * while the window is visible, and when it comes back into view.
+ * Claude's usage limits on `daemonId`'s machine, read while that daemon is
+ * up (null: none is): on start, every minute while the window is visible, and
+ * when it comes back into view.
  */
-export function useClaudeUsage(enabled: boolean): ClaudeUsageState {
+export function useClaudeUsage(daemonId: string | null): ClaudeUsageState {
 	const [account, setAccount] = useState<AgentAccount | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [refreshing, setRefreshing] = useState(false);
 	const load = useRef<(refresh: boolean) => Promise<void>>(async () => {});
 	useEffect(() => {
-		if (!enabled) return;
+		setAccount(null);
+		setError(null);
+		if (!daemonId) return;
 		let live = true;
 		load.current = async (refresh) => {
-			const res = await api.listAgentAccounts(refresh);
+			const res = await api.listAgentAccounts(daemonId, refresh);
 			if (!live) return;
 			if (res.ok) {
 				setAccount(res.data.accounts.find((a) => a.provider === "claude" && a.device) ?? null);
@@ -106,7 +116,7 @@ export function useClaudeUsage(enabled: boolean): ClaudeUsageState {
 			window.clearInterval(timer);
 			document.removeEventListener("visibilitychange", tick);
 		};
-	}, [enabled]);
+	}, [daemonId]);
 	const refresh = useCallback(() => {
 		setRefreshing(true);
 		void load.current(true).finally(() => setRefreshing(false));
@@ -114,23 +124,50 @@ export function useClaudeUsage(enabled: boolean): ClaudeUsageState {
 	return { account, error, refreshing, refresh };
 }
 
-export function useDaemonState(): DaemonState {
-	const [state, setState] = useState<DaemonState>({ phase: "starting" });
+/** The daemons the app is connected to; null until the main process has said. */
+export type Daemons = DaemonInfo[] | null;
+
+const DaemonsContext = createContext<Daemons>(null);
+
+/** Follows the daemon list from the main process. Mount once per window, around everything that reads it. */
+export function DaemonsProvider({ children }: { children: ReactNode }) {
+	const [daemons, setDaemons] = useState<Daemons>(null);
 	useEffect(() => {
 		const bridge = getBridge();
 		let live = true;
-		const unsubscribe = bridge.onDaemonState((next) => {
-			if (live) setState(next);
+		// A change can arrive before the first answer; the later one wins.
+		let changed = false;
+		const unsubscribe = bridge.onDaemons((next) => {
+			changed = true;
+			if (live) setDaemons(next);
 		});
-		void bridge.getDaemonState().then((initial) => {
-			if (live) setState(initial);
+		void bridge.getDaemons().then((initial) => {
+			if (live && !changed) setDaemons(initial);
 		});
 		return () => {
 			live = false;
 			unsubscribe();
 		};
 	}, []);
-	return state;
+	return createElement(DaemonsContext.Provider, { value: daemons }, children);
+}
+
+/** Every daemon the app is connected to (this computer's first); null until known. */
+export function useDaemons(): Daemons {
+	return useContext(DaemonsContext);
+}
+
+const STARTING: DaemonState = { phase: "starting" };
+
+/** The state of the daemon a qualified project or chat id belongs to, or of `daemonId` itself. */
+export function useDaemonState(daemonId: string): DaemonState {
+	const daemons = useDaemons();
+	return daemons?.find((d) => d.id === daemonId)?.state ?? STARTING;
+}
+
+/** Changes when the daemon (re)starts or reconnects; null while it is not ready. */
+export function readyKey(state: DaemonState | undefined): string | null {
+	return state?.phase === "ready" ? `${state.pid}:${state.port}:${state.version}` : null;
 }
 
 /** The app updater's state; `unsupported` until it is known. */
@@ -153,62 +190,119 @@ export function useUpdateState(): UpdateState {
 	return state;
 }
 
-/** Calls `listener` for every live change from the daemon. */
+/**
+ * Calls `listener` for every live change from any daemon, with its project
+ * and chat ids qualified (`<daemonId>:<id>`) like everything else here.
+ */
 export function useDaemonEvents(listener: (event: ChangeEvent) => void): void {
 	const ref = useRef(listener);
 	ref.current = listener;
-	useEffect(() => getBridge().onDaemonEvent((event) => ref.current(event)), []);
+	useEffect(
+		() =>
+			getBridge().onDaemonEvent((event) =>
+				ref.current({
+					...event,
+					projectId: event.projectId ? qualify(event.daemonId, event.projectId) : event.projectId,
+					sessionId: event.sessionId ? qualify(event.daemonId, event.sessionId) : event.sessionId,
+				}),
+			),
+		[],
+	);
+}
+
+/** One daemon's project list. */
+export interface DaemonProjects {
+	projects: ProjectSummary[];
+	/** True until the first list since the daemon became ready has loaded. */
+	loading: boolean;
+	error: string | null;
+	/** The value of `ProjectsState.version` when this list last loaded. */
+	loadedAt: number;
 }
 
 export interface ProjectsState {
+	/** Every daemon's projects, in the daemons' order; ids are qualified. Daemons that are not ready have none here. */
 	projects: ProjectSummary[];
-	/** True until the first list for the current daemon has loaded. */
+	/** True until every ready daemon's first list has loaded. */
 	loading: boolean;
-	error: string | null;
-	/** Bumped each time a list loads, so callers can tell a fresh list from an old one. */
+	/** Each ready daemon's list. */
+	byDaemon: ReadonlyMap<string, DaemonProjects>;
+	/** Bumped each time any list loads, so callers can tell a fresh list from an old one. */
 	version: number;
-	refresh: () => Promise<void>;
+	/** Loads `daemonId`'s list again. */
+	refresh: (daemonId: string) => Promise<void>;
 }
 
-/** The project list, reloaded when the daemon (re)starts and on project changes. */
-export function useProjects(daemon: DaemonState): ProjectsState {
-	const [projects, setProjects] = useState<ProjectSummary[]>([]);
-	const [loading, setLoading] = useState(true);
-	const [error, setError] = useState<string | null>(null);
+/** Every daemon's project list, reloaded when a daemon (re)starts and on its project changes. */
+export function useProjects(daemons: Daemons): ProjectsState {
+	const [lists, setLists] = useState<ReadonlyMap<string, DaemonProjects>>(new Map());
 	const [version, setVersion] = useState(0);
-	const ready = daemon.phase === "ready";
-	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
-	// Only the newest request may update state; an older one can finish later.
-	const latest = useRef(0);
+	const versionRef = useRef(0);
+	// Per daemon: only the newest request may update state; an older one can finish later.
+	const latest = useRef(new Map<string, number>());
+	const keys = useRef(new Map<string, string | null>());
+	keys.current = new Map((daemons ?? []).map((d) => [d.id, readyKey(d.state)]));
 
-	const refresh = useCallback(async () => {
-		if (!ready) return;
-		const request = ++latest.current;
-		const res = await api.listProjects();
-		if (request !== latest.current) return;
-		if (res.ok) {
-			setProjects(res.data.projects);
-			setVersion((v) => v + 1);
-			setError(null);
-		} else {
-			setError(res.error.message);
-		}
-		setLoading(false);
-	}, [ready]);
+	const refresh = useCallback(async (daemonId: string) => {
+		const key = keys.current.get(daemonId);
+		if (!key) return;
+		const request = (latest.current.get(daemonId) ?? 0) + 1;
+		latest.current.set(daemonId, request);
+		const res = await api.listProjects(daemonId);
+		// Superseded, or the daemon stopped, restarted or went away meanwhile.
+		if (latest.current.get(daemonId) !== request || keys.current.get(daemonId) !== key) return;
+		const loadedAt = ++versionRef.current;
+		setVersion(loadedAt);
+		setLists((current) => {
+			const before = current.get(daemonId);
+			const next = new Map(current);
+			next.set(
+				daemonId,
+				res.ok
+					? { projects: res.data.projects, loading: false, error: null, loadedAt }
+					: { projects: before?.projects ?? [], loading: false, error: res.error.message, loadedAt: before?.loadedAt ?? 0 },
+			);
+			return next;
+		});
+	}, []);
 
+	// A daemon that (re)started loads its list; one that stopped or went away drops it.
+	const readyKeys = (daemons ?? []).map((d) => `${d.id}=${readyKey(d.state) ?? ""}`).join("|");
+	const seen = useRef(new Map<string, string>());
 	useEffect(() => {
-		if (!daemonKey) {
-			setLoading(true);
-			return;
-		}
-		void refresh();
-	}, [daemonKey, refresh]);
+		const now = new Map((daemons ?? []).flatMap((d) => {
+			const key = readyKey(d.state);
+			return key ? [[d.id, key] as const] : [];
+		}));
+		const started = [...now].filter(([id, key]) => seen.current.get(id) !== key).map(([id]) => id);
+		seen.current = now;
+		setLists((current) => {
+			let changed = false;
+			const next = new Map(current);
+			for (const id of current.keys()) {
+				if (!now.has(id)) {
+					next.delete(id);
+					changed = true;
+				}
+			}
+			for (const id of started) {
+				next.set(id, { projects: [], loading: true, error: null, loadedAt: 0 });
+				changed = true;
+			}
+			return changed ? next : current;
+		});
+		for (const id of started) void refresh(id);
+	}, [readyKeys, refresh]);
 
 	useDaemonEvents((event) => {
-		if (event.type.startsWith("project_")) void refresh();
+		if (event.type.startsWith("project_")) void refresh(event.daemonId);
 	});
 
-	return { projects, loading, error, version, refresh };
+	const order = (daemons ?? []).map((d) => d.id).join("|");
+	const projects = useMemo(() => (order ? order.split("|") : []).flatMap((id) => lists.get(id)?.projects ?? []), [order, lists]);
+	const loading = daemons === null || (daemons.some((d) => d.state.phase === "ready") && (daemons ?? []).some((d) => d.state.phase === "ready" && (lists.get(d.id)?.loading ?? true)));
+
+	return { projects, loading, byDaemon: lists, version, refresh };
 }
 
 /**
@@ -260,11 +354,11 @@ export function useCoalescedLoader(load: () => Promise<void>, minGapMs: number):
 	}, [minGapMs]);
 }
 
-/** One project's chats, the one with the latest message first, kept current by session events. */
+/** One project's chats (`projectId` qualified), the one with the latest message first, kept current by session events. */
 export function useSessions(projectId: string | null, daemon: DaemonState): { sessions: SessionView[]; loaded: boolean; refresh: () => void } {
 	const [sessions, setSessions] = useState<SessionView[]>([]);
 	const [loaded, setLoaded] = useState(false);
-	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
+	const daemonKey = readyKey(daemon);
 	const current = useRef(projectId);
 	current.current = projectId;
 
@@ -290,40 +384,102 @@ export function useSessions(projectId: string | null, daemon: DaemonState): { se
 	return { sessions, loaded, refresh };
 }
 
-/** Every project's chats, the one with the latest message first, kept current by session events (for the sidebar). */
-export function useAllSessions(daemon: DaemonState): SessionView[] {
-	const [sessions, setSessions] = useState<SessionView[]>([]);
-	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
+/**
+ * Every daemon's chats, kept current by session events (for the sidebar).
+ * Each daemon's come in its order (the latest message first), in the
+ * daemons' order; a daemon that stops or restarts drops its list until the
+ * new one loads.
+ */
+export function useAllSessions(daemons: Daemons): SessionView[] {
+	const [lists, setLists] = useState<ReadonlyMap<string, SessionView[]>>(new Map());
+	const keys = useRef(new Map<string, string | null>());
+	keys.current = new Map((daemons ?? []).map((d) => [d.id, readyKey(d.state)]));
+	const readyKeys = (daemons ?? []).map((d) => `${d.id}=${readyKey(d.state) ?? ""}`).join("|");
 
-	const currentDaemon = useRef(daemonKey);
-	currentDaemon.current = daemonKey;
-
-	const refresh = useCoalescedLoader(async () => {
-		const asked = currentDaemon.current;
-		if (!asked) return;
-		const res = await api.listAllSessions();
-		// An answer from a daemon that has since stopped or restarted is stale.
-		if (res.ok && currentDaemon.current === asked) setSessions(res.data.sessions);
-	}, 250);
+	// One coalesced loader per daemon, made on first use.
+	const loaders = useRef(new Map<string, Coalesced>());
+	const loaderFor = useCallback((daemonId: string) => {
+		let loader = loaders.current.get(daemonId);
+		if (!loader) {
+			loader = coalesce(async () => {
+				const asked = keys.current.get(daemonId);
+				if (!asked) return;
+				const res = await api.listAllSessions(daemonId);
+				// An answer from a daemon that has since stopped or restarted is stale.
+				if (res.ok && keys.current.get(daemonId) === asked) setLists((current) => new Map(current).set(daemonId, res.data.sessions));
+			}, 250);
+			loaders.current.set(daemonId, loader);
+		}
+		return loader;
+	}, []);
+	useEffect(() => () => loaders.current.forEach((l) => l.cancel()), []);
 
 	// Like useSessions: a stopped or restarted daemon's list is dropped, not shown as current.
+	const seen = useRef(new Map<string, string>());
 	useEffect(() => {
-		setSessions([]);
-		if (daemonKey) refresh();
-	}, [daemonKey, refresh]);
+		const now = new Map((daemons ?? []).flatMap((d) => {
+			const key = readyKey(d.state);
+			return key ? [[d.id, key] as const] : [];
+		}));
+		const started = [...now].filter(([id, key]) => seen.current.get(id) !== key).map(([id]) => id);
+		const gone = [...seen.current.keys()].filter((id) => now.get(id) !== seen.current.get(id));
+		seen.current = now;
+		if (gone.length > 0 || started.length > 0) {
+			setLists((current) => {
+				const next = new Map(current);
+				for (const id of [...gone, ...started]) next.delete(id);
+				return next;
+			});
+		}
+		for (const id of started) loaderFor(id)();
+	}, [readyKeys, loaderFor]);
 
 	useDaemonEvents((event) => {
-		if (event.type.startsWith("session_") || event.type.startsWith("project_")) refresh();
+		if (event.type.startsWith("session_") || event.type.startsWith("project_")) loaderFor(event.daemonId)();
 	});
 
-	return sessions;
+	const order = (daemons ?? []).map((d) => d.id).join("|");
+	return useMemo(() => (order ? order.split("|") : []).flatMap((id) => lists.get(id) ?? []), [order, lists]);
 }
 
-/** A chat's conversation, refreshed on its session's events. */
+type Coalesced = (() => void) & { cancel: () => void };
+
+/** useCoalescedLoader outside a component: for loaders made on demand. */
+function coalesce(load: () => Promise<void>, minGapMs: number): Coalesced {
+	const s = { running: false, queued: false, lastStart: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined };
+	const run = async () => {
+		s.timer = undefined;
+		s.running = true;
+		s.queued = false;
+		s.lastStart = Date.now();
+		try {
+			await load();
+		} finally {
+			s.running = false;
+			if (s.queued) schedule();
+		}
+	};
+	const schedule = (() => {
+		if (s.running) {
+			s.queued = true;
+			return;
+		}
+		if (s.timer !== undefined) return;
+		const wait = Math.max(0, s.lastStart + minGapMs - Date.now());
+		s.timer = setTimeout(() => void run(), wait);
+	}) as Coalesced;
+	schedule.cancel = () => {
+		clearTimeout(s.timer);
+		s.timer = undefined;
+	};
+	return schedule;
+}
+
+/** A chat's conversation (`sessionId` qualified), refreshed on its session's events. */
 export function useConversation(sessionId: string, daemon: DaemonState): { conversation: ConversationSnapshot | null; error: string | null; refresh: () => void } {
 	const [conversation, setConversation] = useState<ConversationSnapshot | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const daemonKey = daemon.phase === "ready" ? `${daemon.pid}:${daemon.port}` : null;
+	const daemonKey = readyKey(daemon);
 
 	const refresh = useCoalescedLoader(async () => {
 		const res = await api.getConversation(sessionId);
@@ -344,4 +500,13 @@ export function useConversation(sessionId: string, daemon: DaemonState): { conve
 	});
 
 	return { conversation, error, refresh };
+}
+
+/**
+ * Whether a project or chat (qualified id) is on a daemon on another machine.
+ * Folders it names are on the server, so "Open in" and "Open folder" are
+ * hidden then.
+ */
+export function isRemote(qualifiedId: string): boolean {
+	return daemonOf(qualifiedId) !== LOCAL_DAEMON;
 }

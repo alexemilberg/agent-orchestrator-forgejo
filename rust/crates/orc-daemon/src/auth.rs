@@ -1,20 +1,23 @@
 //! Access control for `/api/v1/*`.
 //!
-//! The daemon listens on loopback only, but anything on the machine can reach
-//! loopback, including web pages in the user's browser (CSRF, DNS rebinding).
-//! Two rules close that:
+//! By default the daemon listens on loopback only, but anything on the
+//! machine can reach loopback, including web pages in the user's browser
+//! (CSRF, DNS rebinding). Two rules close that:
 //!
 //! 1. A request carrying an `Origin` header comes from a browser page and is
 //!    refused. The desktop app calls the daemon from its main process, which
 //!    sends no `Origin`; the renderer never talks to the daemon directly.
 //! 2. Every request must carry `Authorization: Bearer <token>`. The token is
-//!    minted per daemon start (or handed in by the desktop app that spawned
-//!    it) and stored only in the run file.
+//!    either the daemon's own, minted per start (or handed in by the desktop
+//!    app that spawned it) and stored only in the run file, or a device token
+//!    made with `orcd token create`, for computers that reach a daemon on
+//!    another machine (see [`crate::device_tokens`]).
 
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, ORIGIN};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use orc_store::Store;
 
 use crate::envelope::ApiError;
 
@@ -35,11 +38,15 @@ pub fn generate_token() -> anyhow::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Middleware state: the token every request must present.
+/// Middleware state: the daemon's own token, and the store that holds the
+/// device tokens.
 #[derive(Clone)]
-pub struct Token(pub std::sync::Arc<str>);
+pub struct Auth {
+    pub token: std::sync::Arc<str>,
+    pub store: Store,
+}
 
-pub async fn require_token(State(token): State<Token>, req: Request, next: Next) -> Response {
+pub async fn require_token(State(auth): State<Auth>, req: Request, next: Next) -> Response {
     if req.headers().contains_key(ORIGIN) {
         return ApiError::browser_origin().into_response();
     }
@@ -48,9 +55,19 @@ pub async fn require_token(State(token): State<Token>, req: Request, next: Next)
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    match presented {
-        Some(p) if constant_time_eq(p.as_bytes(), token.0.as_bytes()) => next.run(req).await,
-        _ => ApiError::unauthorized().into_response(),
+    let Some(presented) = presented else {
+        return ApiError::unauthorized().into_response();
+    };
+    if constant_time_eq(presented.as_bytes(), auth.token.as_bytes()) {
+        return next.run(req).await;
+    }
+    match crate::device_tokens::verify(&auth.store, presented).await {
+        Ok(true) => next.run(req).await,
+        Ok(false) => ApiError::unauthorized().into_response(),
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "could not check a device token");
+            ApiError::unauthorized().into_response()
+        }
     }
 }
 

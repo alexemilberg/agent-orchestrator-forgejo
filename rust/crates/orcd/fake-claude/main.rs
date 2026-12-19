@@ -10,6 +10,9 @@
 //!   rest of the turn follows the answer;
 //! - contains "edit": an Edit (with Claude Code's structured patch) of
 //!   `src/lib.rs` and a TodoWrite plan;
+//! - contains "question": asks two questions (AskUserQuestion, `can_use_tool`),
+//!   one single-choice and one multi-select, and echoes the answers it gets
+//!   (`{{answers}}`, the allow's `updatedInput.answers` as JSON) or "Skipped.";
 //! - contains "plan": enters plan mode (EnterPlanMode), then asks to leave
 //!   it (ExitPlanMode, `can_use_tool`) and follows the answer;
 //! - contains "tasks": a task list (TaskCreate, TaskUpdate);
@@ -56,6 +59,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 const SCENARIOS: &[(&str, &str)] = &[
     ("permission", include_str!("scenarios/permission.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),
+    ("question", include_str!("scenarios/question.jsonl")),
     ("plan", include_str!("scenarios/plan.jsonl")),
     ("tasks", include_str!("scenarios/tasks.jsonl")),
     ("background", include_str!("scenarios/background.jsonl")),
@@ -419,6 +423,8 @@ async fn run(
     let cwd = json_inner(&cwd.to_string_lossy());
     let prompt = json_inner(prompt);
     let mut decision = "allow";
+    // The answers to the last AskUserQuestion, as JSON (`{{answers}}`).
+    let mut answers = String::new();
     for line in script.lines().filter(|l| !l.trim().is_empty()) {
         if fake.interrupted.load(Ordering::SeqCst) {
             break;
@@ -429,6 +435,7 @@ async fn run(
             .replace("{{prompt}}", &prompt)
             .replace("{{resumed}}", if resumed { "(resumed) " } else { "" })
             .replace("{{tmp}}", &json_inner(&fake.scratch.to_string_lossy()))
+            .replace("{{answers}}", &json_inner(&answers))
             .replace("{{uuid}}", &uuid::Uuid::new_v4().to_string());
         let mut message: Value = serde_json::from_str(&line).expect("scenario line");
         if let Some(only) = message.as_object_mut().and_then(|m| m.remove("fake_if"))
@@ -454,6 +461,7 @@ async fn run(
                 } else {
                     "deny"
                 };
+                answers = answer["response"]["updatedInput"]["answers"].to_string();
             }
             Some("ticks") => {
                 for _ in 0..200 {

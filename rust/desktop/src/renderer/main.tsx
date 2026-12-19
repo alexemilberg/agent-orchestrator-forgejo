@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { windowRoute } from "../shared/chat-window";
 import { App } from "./App";
+import { DaemonsProvider } from "./hooks";
 import { SettingsHost } from "./components/SettingsDialog";
 import { ChatWindow } from "./ChatWindow";
 import "./styles.css";
@@ -15,7 +16,9 @@ const route = windowRoute(window.location.search);
 
 createRoot(root).render(
 	<StrictMode>
-		{route.kind === "chat" ? <ChatWindow projectId={route.projectId} sessionId={route.sessionId} /> : <App />}
-		<SettingsHost />
+		<DaemonsProvider>
+			{route.kind === "chat" ? <ChatWindow projectId={route.projectId} sessionId={route.sessionId} /> : <App />}
+			<SettingsHost />
+		</DaemonsProvider>
 	</StrictMode>,
 );

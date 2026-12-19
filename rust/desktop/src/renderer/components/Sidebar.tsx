@@ -1,27 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, CircleCheck, CircleStop, Folder, FolderX, LoaderCircle, Plus, RotateCcw, Settings } from "lucide-react";
+import { ChevronRight, Folder, FolderPlus, FolderTree, FolderX, ListIcon, LoaderCircle, MessageSquarePlus, Plus, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
-import type { DaemonState, ProjectSummary, SessionView } from "../../shared/bridge";
-import { StatusGlyph, statusLabel } from "./DaemonPanel";
+import type { DaemonInfo, ProjectSummary, SessionView } from "../../shared/bridge";
+import { daemonOf, LOCAL_DAEMON, qualify } from "../../shared/daemon-ids";
+import { daemonsLabel, overallState, StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle } from "./SessionStatus";
 import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
 import { EndChatDialog } from "./EndChat";
-import { ChatContextMenu, setChatDone } from "./ChatContextMenu";
+import { ChatContextMenu } from "./ChatContextMenu";
+import { ChatRowActions, RecentChats } from "./SidebarRecent";
+import { setSidebarLayout, useSidebarLayout } from "../lib/recent-chats";
 import { UpdateControl } from "./UpdateControl";
+import { openNewChat } from "./NewChatDialog";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { openSettings } from "./SettingsDialog";
 import { settingsShortcutLabel } from "../lib/shortcuts";
 import { UsageMeters } from "./UsageMeters";
-import { useClaudeUsage } from "../hooks";
+import { useClaudeUsage, type DaemonProjects, type Daemons } from "../hooks";
 import { sidebarChats } from "../lib/ended-chats";
 import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
 
 export function Sidebar({
-	daemon,
+	daemons,
 	projects,
+	projectsByDaemon,
 	loading,
 	selectedId,
 	activeProjectId,
@@ -37,8 +42,10 @@ export function Sidebar({
 }: {
 	/** Set while the sidebar is hidden: it overlays the page and slides in from the edge (see EdgePeek). */
 	peek?: PeekOverlay;
-	daemon: DaemonState;
+	daemons: Daemons;
+	/** Every ready daemon's projects, ids qualified. */
 	projects: ProjectSummary[];
+	projectsByDaemon: ReadonlyMap<string, DaemonProjects>;
 	loading: boolean;
 	selectedId: string | null;
 	/** The project of the page on screen (its own page or one of its chats); it opens when it changes. */
@@ -54,19 +61,28 @@ export function Sidebar({
 	onSelectSession: (projectId: string, id: string) => void;
 	onAdd: () => void;
 }) {
-	const ready = daemon.phase === "ready";
-	const usage = useClaudeUsage(ready);
+	const readyDaemons = (daemons ?? []).filter((d) => d.state.phase === "ready");
+	const ready = readyDaemons.length > 0;
+	// Claude's limits on the first daemon that is up: this computer's when it runs.
+	const usage = useClaudeUsage(readyDaemons[0]?.id ?? null);
 	const { expanded, toggle, expand, keepOnly } = useExpandedProjects();
-	// Once a list has loaded, drop removed projects from the remembered set. Not before:
-	// the empty list while loading would forget every project.
+	// Once a daemon's list has loaded, drop its removed projects from the remembered set.
+	// Not before, and not for a daemon that is down: an empty list then would forget its projects.
 	// Joined so the effect runs when the ids change, not on every new array (ids never contain "|").
+	const settled = [...projectsByDaemon].filter(([, list]) => !list.loading && list.error === null).map(([id]) => id).join("|");
 	const projectIds = projects.map((p) => p.id).join("|");
 	useEffect(() => {
-		if (ready && !loading) keepOnly(projectIds ? projectIds.split("|") : []);
-	}, [ready, loading, projectIds, keepOnly]);
+		const done = new Set(settled ? settled.split("|") : []);
+		if (done.size > 0) keepOnly(projectIds ? projectIds.split("|") : [], (id) => done.has(daemonOf(id)));
+	}, [settled, projectIds, keepOnly]);
+	// With several daemons, projects sit under the daemon they are on.
+	const groups: { daemon: DaemonInfo | null; projects: ProjectSummary[] }[] =
+		daemons && daemons.length > 1 ? daemons.map((d) => ({ daemon: d, projects: projects.filter((p) => daemonOf(p.id) === d.id) })) : [{ daemon: null, projects }];
 	const [width, setWidth, saveWidth] = useSidebarWidth();
 	/** The chat whose End chat confirmation is open. */
 	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
+	const layout = useSidebarLayout();
+	const flat = layout === "recent";
 
 	useEffect(() => {
 		if (activeProjectId) expand(activeProjectId);
@@ -81,6 +97,100 @@ export function Sidebar({
 		for (const [id, chats] of sessionsByProject) shown.set(id, sidebarChats(chats, selectedSessionId));
 		return shown;
 	}, [sessionsByProject, selectedSessionId]);
+	const renderProject = (project: ProjectSummary) => {
+		const selected = project.id === selectedId;
+		const open = expanded.has(project.id);
+		const chats = shownByProject.get(project.id) ?? [];
+		const hasHidden = (sessionsByProject.get(project.id)?.length ?? 0) > chats.length;
+		const Icon = project.folderMissing ? FolderX : Folder;
+		return (
+			<li key={project.id}>
+				<div
+					className={cn(
+						"group/project flex h-8 items-center rounded-md text-control text-muted-foreground",
+						"hover:bg-interactive-hover hover:text-foreground",
+						selected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+					)}
+				>
+					{/* The folder turns into a chevron under the pointer; it shows or hides the project's chats. */}
+					<button
+						type="button"
+						aria-expanded={open}
+						aria-label={`${open ? "Hide" : "Show"} chats in ${project.name}`}
+						title={open ? "Hide chats" : "Show chats"}
+						onClick={() => toggle(project.id)}
+						className="grid size-7 shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					>
+						<Icon
+							aria-hidden
+							size={14}
+							className={cn("col-start-1 row-start-1 group-hover/project:opacity-0 group-has-[:focus-visible]/project:opacity-0", project.folderMissing && "text-passive")}
+						/>
+						<ChevronRight
+							aria-hidden
+							size={14}
+							className={cn(
+								"col-start-1 row-start-1 text-muted-foreground opacity-0 transition-[rotate] duration-150 ease-out group-hover/project:opacity-100 group-has-[:focus-visible]/project:opacity-100 motion-reduce:transition-none",
+								open && "rotate-90",
+							)}
+						/>
+					</button>
+					<button
+						type="button"
+						aria-current={selected ? "page" : undefined}
+						title={project.folderMissing ? `${project.path} (folder missing)` : project.path}
+						onClick={() => {
+							expand(project.id);
+							onSelect(project.id);
+						}}
+						className="flex h-full min-w-0 flex-1 items-center rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					>
+						<span className="truncate">{project.name}</span>
+						{project.folderMissing ? <span className="sr-only">(folder missing)</span> : null}
+					</button>
+				</div>
+				{open ? (
+					chats.length > 0 ? (
+						<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col gap-[5px] py-1">
+							{chats.map((s) => {
+								const current = s.id === selectedSessionId;
+								const title = sessionTitle(s);
+								const tint = current ? undefined : sessionRowTint(s, unseenChats.has(s.id));
+								return (
+									<ChatContextMenu key={s.id} session={s}>
+										<li className="group/chat relative">
+											<button
+												type="button"
+												aria-current={current ? "page" : undefined}
+												title={`${title} (${s.displayStatus})`}
+												onClick={() => onSelectSession(project.id, s.id)}
+												className={cn(
+													"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
+													"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
+													!s.isTerminated && "group-hover/chat:pr-14 group-has-[:focus-visible]/chat:pr-14",
+													current
+														? "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active"
+														: (tint?.row ?? "hover:bg-interactive-hover group-hover/chat:bg-interactive-hover"),
+												)}
+											>
+												{/* On a coloured row the glyph takes the text colour; its own would vanish into the fill. */}
+												<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
+												<span className="truncate">{title}</span>
+											</button>
+											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} onEnd={() => setEnding({ id: s.id, title })} /> : null}
+										</li>
+									</ChatContextMenu>
+								);
+							})}
+						</ul>
+					) : (
+						<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">{hasHidden ? "No open chats" : "No chats yet"}</p>
+					)
+				) : null}
+			</li>
+		);
+	};
+
 	return (
 		<aside
 			ref={peek?.ref}
@@ -107,135 +217,72 @@ export function Sidebar({
 			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
-				<span className="text-caption text-muted-foreground">Projects</span>
-				<Button variant="quiet" size="icon-xs" aria-label="Add project" title="Add project" onClick={onAdd} disabled={!ready || adding}>
-					{adding ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <Plus />}
-				</Button>
+				<span className="text-caption text-muted-foreground">{flat ? "Chats" : "Projects"}</span>
+				<div className="flex items-center gap-0.5">
+					{/* Trial: the flat list of recent chats beside the project tree; this switches between them. */}
+					<Button
+						variant="quiet"
+						size="icon-xs"
+						aria-label={flat ? "Show chats by project" : "Show recent chats"}
+						title={flat ? "Show chats by project" : "Show recent chats"}
+						onClick={() => setSidebarLayout(flat ? "projects" : "recent")}
+					>
+						{flat ? <FolderTree /> : <ListIcon />}
+					</Button>
+					{flat ? (
+						<Button variant="quiet" size="icon-xs" aria-label="New chat" title="New chat" onClick={() => openNewChat()} disabled={!ready || projects.length === 0}>
+							<MessageSquarePlus />
+						</Button>
+					) : null}
+					<Button variant="quiet" size="icon-xs" aria-label="Add project" title="Add project" onClick={onAdd} disabled={!ready || adding}>
+						{adding ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : flat ? <FolderPlus /> : <Plus />}
+					</Button>
+				</div>
 			</div>
 
 			<ScrollArea className="min-h-0 flex-1">
-				<nav aria-label="Projects" className="px-1.5 pb-2">
-					{ready && !loading && projects.length === 0 ? (
-						<p className="m-0 px-1.5 py-1 text-caption text-passive">No projects yet</p>
+				<nav aria-label={flat ? "Chats" : "Projects"} className="px-1.5 pb-2">
+					{flat ? (
+						ready && !loading && projects.length === 0 ? (
+							<p className="m-0 px-1.5 py-1 text-caption text-passive">No projects yet</p>
+						) : (
+							<RecentChats
+								daemons={daemons}
+								projects={projects}
+								sessions={sessions}
+								unseenChats={unseenChats}
+								selectedSessionId={selectedSessionId}
+								onSelectSession={onSelectSession}
+								onEnd={setEnding}
+							/>
+						)
+					) : groups.length === 1 && groups[0].daemon === null ? (
+						ready && !loading && projects.length === 0 ? (
+							<p className="m-0 px-1.5 py-1 text-caption text-passive">No projects yet</p>
+						) : (
+							<ul className="m-0 flex list-none flex-col p-0">{projects.map(renderProject)}</ul>
+						)
 					) : (
-						<ul className="m-0 flex list-none flex-col p-0">
-							{projects.map((project) => {
-								const selected = project.id === selectedId;
-								const open = expanded.has(project.id);
-								const chats = shownByProject.get(project.id) ?? [];
-								const hasHidden = (sessionsByProject.get(project.id)?.length ?? 0) > chats.length;
-								const Icon = project.folderMissing ? FolderX : Folder;
+						<ul className="m-0 flex list-none flex-col gap-2 p-0">
+							{groups.map(({ daemon, projects: group }) => {
+								if (!daemon) return null;
+								const list = projectsByDaemon.get(daemon.id);
+								const note =
+									daemon.state.phase !== "ready" ? statusLabel(daemon.state) : list?.loading ? null : group.length === 0 ? "No projects yet" : null;
 								return (
-									<li key={project.id}>
-										<div
-											className={cn(
-												"group/project flex h-8 items-center rounded-md text-control text-muted-foreground",
-												"hover:bg-interactive-hover hover:text-foreground",
-												selected && "bg-interactive-active text-foreground hover:bg-interactive-active",
-											)}
-										>
-											{/* The folder turns into a chevron under the pointer; it shows or hides the project's chats. */}
-											<button
-												type="button"
-												aria-expanded={open}
-												aria-label={`${open ? "Hide" : "Show"} chats in ${project.name}`}
-												title={open ? "Hide chats" : "Show chats"}
-												onClick={() => toggle(project.id)}
-												className="grid size-7 shrink-0 place-items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
-											>
-												<Icon
-													aria-hidden
-													size={14}
-													className={cn("col-start-1 row-start-1 group-hover/project:opacity-0 group-has-[:focus-visible]/project:opacity-0", project.folderMissing && "text-passive")}
-												/>
-												<ChevronRight
-													aria-hidden
-													size={14}
-													className={cn(
-														"col-start-1 row-start-1 text-muted-foreground opacity-0 transition-[rotate] duration-150 ease-out group-hover/project:opacity-100 group-has-[:focus-visible]/project:opacity-100 motion-reduce:transition-none",
-														open && "rotate-90",
-													)}
-												/>
-											</button>
-											<button
-												type="button"
-												aria-current={selected ? "page" : undefined}
-												title={project.folderMissing ? `${project.path} (folder missing)` : project.path}
-												onClick={() => {
-													expand(project.id);
-													onSelect(project.id);
-												}}
-												className="flex h-full min-w-0 flex-1 items-center rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-											>
-												<span className="truncate">{project.name}</span>
-												{project.folderMissing ? <span className="sr-only">(folder missing)</span> : null}
-											</button>
+									<li key={daemon.id}>
+										{/* The daemon's name over its projects: only shown when there are several. */}
+										<div className="flex h-7 items-center gap-1.5 px-1.5 text-caption text-muted-foreground" title={`${daemon.label}: ${statusLabel(daemon.state)}`}>
+											<StatusGlyph state={daemon.state} size={12} />
+											<span className="truncate">{daemon.label}</span>
 										</div>
-										{open ? (
-											chats.length > 0 ? (
-												<ul aria-label={`Chats in ${project.name}`} className="m-0 flex list-none flex-col gap-[5px] py-1">
-													{chats.map((s) => {
-														const current = s.id === selectedSessionId;
-														const title = sessionTitle(s);
-														const tint = current ? undefined : sessionRowTint(s, unseenChats.has(s.id));
-														return (
-															<ChatContextMenu key={s.id} session={s}>
-																<li className="group/chat relative">
-																	<button
-																		type="button"
-																		aria-current={current ? "page" : undefined}
-																		title={`${title} (${s.displayStatus})`}
-																		onClick={() => onSelectSession(project.id, s.id)}
-																		className={cn(
-																			"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
-																			"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
-																			!s.isTerminated && "group-hover/chat:pr-14 group-has-[:focus-visible]/chat:pr-14",
-																			current
-																				? "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active"
-																				: (tint?.row ?? "hover:bg-interactive-hover group-hover/chat:bg-interactive-hover"),
-																		)}
-																	>
-																		{/* On a coloured row the glyph takes the text colour; its own would vanish into the fill. */}
-																		<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
-																		<span className="truncate">{title}</span>
-																	</button>
-																	{!s.isTerminated ? (
-																		// Row actions show under the pointer or keyboard focus, as in the main app.
-																		<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
-																			{/* A done chat shows here only while it is on screen; this reopens it. */}
-																			<Button
-																				variant="quiet"
-																				size="icon-xs"
-																				aria-label={s.doneAt ? `Reopen ${title}` : `Mark ${title} as done`}
-																				title={s.doneAt ? "Reopen" : "Mark as done"}
-																				onClick={() => void setChatDone(s, !s.doneAt)}
-																				// On a coloured row it takes the row's text colour, as End chat does.
-																				className={tint?.text}
-																			>
-																				{s.doneAt ? <RotateCcw /> : <CircleCheck />}
-																			</Button>
-																			<Button
-																				variant="quiet"
-																				size="icon-xs"
-																				aria-label={`End chat ${title}`}
-																				title="End chat"
-																				onClick={() => setEnding({ id: s.id, title })}
-																				// On a coloured row it rests in the row's text colour; muted grey would not read on the fill.
-																				className={tint ? tint.action : "hover:text-destructive focus-visible:text-destructive"}
-																			>
-																				<CircleStop />
-																			</Button>
-																		</div>
-																	) : null}
-																</li>
-															</ChatContextMenu>
-														);
-													})}
-												</ul>
-											) : (
-												<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">{hasHidden ? "No open chats" : "No chats yet"}</p>
-											)
-										) : null}
+										{note ? (
+											<p className="m-0 flex h-7 items-center pl-7 text-caption text-passive">{note}</p>
+										) : (
+											<ul aria-label={`Projects on ${daemon.label}`} className="m-0 flex list-none flex-col p-0">
+												{group.map(renderProject)}
+											</ul>
+										)}
 									</li>
 								);
 							})}
@@ -247,9 +294,9 @@ export function Sidebar({
 			{ready ? <UsageMeters usage={usage} /> : null}
 
 			<div className="group/footer flex h-9 shrink-0 items-center gap-2 border-t border-border pr-1.5 pl-3 text-caption text-muted-foreground">
-				<StatusGlyph state={daemon} />
-				<span className="min-w-0 flex-1 truncate" title={statusLabel(daemon)}>
-					{statusLabel(daemon)}
+				<StatusGlyph state={overallState(daemons)} />
+				<span className="min-w-0 flex-1 truncate" title={(daemons ?? []).map((d) => `${d.label}: ${statusLabel(d.state)}`).join("\n") || daemonsLabel(daemons)}>
+					{daemonsLabel(daemons)}
 				</span>
 				<UpdateControl />
 				<AppearanceMenu />
@@ -354,12 +401,22 @@ function SidebarResizeHandle({ width, onResize, onResizeEnd }: { width: number; 
 
 const EXPANDED_KEY = "orc.sidebar.expanded-projects";
 
-/** Which projects show their chats, as their ids, kept across restarts. */
-function useExpandedProjects(): { expanded: Set<string>; toggle: (id: string) => void; expand: (id: string) => void; keepOnly: (ids: string[]) => void } {
+/**
+ * Which projects show their chats, as their qualified ids, kept across
+ * restarts. Ids stored before several daemons have no daemon in front: they
+ * were this computer's.
+ */
+function useExpandedProjects(): {
+	expanded: Set<string>;
+	toggle: (id: string) => void;
+	expand: (id: string) => void;
+	keepOnly: (ids: string[], settled: (id: string) => boolean) => void;
+} {
 	const [expanded, setExpanded] = useState<Set<string>>(() => {
 		try {
 			const stored: unknown = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]");
-			return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
+			const ids = Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
+			return new Set(ids.map((id) => (id.includes(":") ? id : qualify(LOCAL_DAEMON, id))));
 		} catch {
 			return new Set();
 		}
@@ -386,12 +443,12 @@ function useExpandedProjects(): { expanded: Set<string>; toggle: (id: string) =>
 		[update],
 	);
 	const expand = useCallback((id: string) => update((ids) => (ids.has(id) ? ids : new Set(ids).add(id))), [update]);
-	/** Forget projects that are no longer registered. */
+	/** Forget projects that are no longer registered, on the daemons whose lists `settled` says are complete. */
 	const keepOnly = useCallback(
-		(ids: string[]) =>
+		(ids: string[], settled: (id: string) => boolean) =>
 			update((current) => {
 				const live = new Set(ids);
-				const next = new Set([...current].filter((id) => live.has(id)));
+				const next = new Set([...current].filter((id) => live.has(id) || !settled(id)));
 				return next.size === current.size ? current : next;
 			}),
 		[update],

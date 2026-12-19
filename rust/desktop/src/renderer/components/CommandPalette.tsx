@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { ProjectSummary, SessionView } from "../../shared/bridge";
+import { daemonOf } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
 import { anotherDialogOpen } from "../lib/dialogs";
 import { isDone } from "../lib/ended-chats";
@@ -40,6 +41,7 @@ export function CommandPalette({
 	projects,
 	sessions,
 	currentSession,
+	daemonLabels,
 	onOpenSession,
 	onOpenProject,
 	onAddProject,
@@ -47,6 +49,8 @@ export function CommandPalette({
 	projects: ProjectSummary[];
 	sessions: SessionView[];
 	currentSession: SessionView | undefined;
+	/** Each daemon's name, when there are several: projects on two of them can share a name. */
+	daemonLabels?: ReadonlyMap<string, string>;
 	onOpenSession: (projectId: string, id: string) => void;
 	onOpenProject: (id: string) => void;
 	onAddProject: () => void;
@@ -78,8 +82,8 @@ export function CommandPalette({
 	}, []);
 
 	const entries = useMemo(
-		() => buildItems({ projects, sessions, currentSession, sidebar, onOpenSession, onOpenProject, onAddProject, onEnd: setEnding }),
-		[projects, sessions, currentSession, sidebar, onOpenSession, onOpenProject, onAddProject],
+		() => buildItems({ projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onEnd: setEnding }),
+		[projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject],
 	);
 	const items = useMemo(() => filterEntries(entries, query), [entries, query]);
 	const searching = query.trim() !== "";
@@ -124,6 +128,7 @@ function buildItems({
 	projects,
 	sessions,
 	currentSession,
+	daemonLabels,
 	sidebar,
 	onOpenSession,
 	onOpenProject,
@@ -133,6 +138,7 @@ function buildItems({
 	projects: ProjectSummary[];
 	sessions: SessionView[];
 	currentSession: SessionView | undefined;
+	daemonLabels?: ReadonlyMap<string, string>;
 	sidebar: { open: boolean; toggle: () => void; absent?: boolean };
 	onOpenSession: (projectId: string, id: string) => void;
 	onOpenProject: (id: string) => void;
@@ -142,6 +148,7 @@ function buildItems({
 	// No new-chat entries: starting a chat is Ctrl+N's job.
 	const items: Item[] = [];
 	const byId = new Map(projects.map((p) => [p.id, p]));
+	const daemonLabel = (id: string) => daemonLabels?.get(daemonOf(id));
 
 	// This chat: what its right-click menu offers, and its branch.
 	const s = currentSession;
@@ -172,18 +179,27 @@ function buildItems({
 			id: `session:${c.id}`,
 			group: "chats",
 			label: sessionTitle(c),
-			keywords: [project?.name ?? "", c.branch ?? ""],
+			keywords: [project?.name ?? "", c.branch ?? "", daemonLabel(c.id) ?? ""],
 			whenEmpty: tier === 0 && c.id !== s?.id,
 			tier,
 			recency: lastActive(c),
 			session: c,
-			hint: [project?.name, state].filter(Boolean).join(" · "),
+			hint: [project?.name, daemonLabel(c.id), state].filter(Boolean).join(" · "),
 			run: () => onOpenSession(c.projectId, c.id),
 		});
 	}
 
 	for (const p of projects) {
-		items.push({ id: `project:${p.id}`, group: "projects", label: p.name, keywords: [p.path, "project"], icon: FolderOpen, hint: p.folderMissing ? "Folder missing" : undefined, run: () => onOpenProject(p.id) });
+		const hint = [daemonLabel(p.id), p.folderMissing ? "Folder missing" : null].filter(Boolean).join(" · ");
+		items.push({
+			id: `project:${p.id}`,
+			group: "projects",
+			label: p.name,
+			keywords: [p.path, "project", daemonLabel(p.id) ?? ""],
+			icon: FolderOpen,
+			hint: hint || undefined,
+			run: () => onOpenProject(p.id),
+		});
 	}
 
 	items.push(

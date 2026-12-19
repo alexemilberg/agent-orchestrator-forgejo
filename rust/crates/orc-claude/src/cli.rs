@@ -72,9 +72,6 @@ impl Options {
             // Echo our prompts back (with their uuid), so a turn's start is known.
             "--replay-user-messages",
             "--setting-sources=user,project,local",
-            // The question tool needs a form the client cannot show yet.
-            "--disallowedTools",
-            "AskUserQuestion",
         ]
         .into_iter()
         .map(str::to_string)

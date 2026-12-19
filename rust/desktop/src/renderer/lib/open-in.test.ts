@@ -35,9 +35,11 @@ describe("open in", () => {
 		expect(worktreeUnavailable(session(undefined))).toMatch(/no worktree/);
 	});
 
-	it("accepts only a session id and a plain target id from the renderer", () => {
-		expect(validateOpenInRequest({ sessionId: "proj-12" })).toEqual({ ok: true, sessionId: "proj-12" });
-		expect(validateOpenInRequest({ sessionId: "proj-12", targetId: "vscode" })).toEqual({ ok: true, sessionId: "proj-12", targetId: "vscode" });
+	it("accepts only a qualified session id and a plain target id from the renderer", () => {
+		expect(validateOpenInRequest({ sessionId: "local:proj-12" })).toEqual({ ok: true, sessionId: "local:proj-12" });
+		expect(validateOpenInRequest({ sessionId: "local:proj-12", targetId: "vscode" })).toEqual({ ok: true, sessionId: "local:proj-12", targetId: "vscode" });
+		expect(validateOpenInRequest({ sessionId: "proj-12" }).ok).toBe(false);
+		expect(validateOpenInRequest({ sessionId: "local:../x" }).ok).toBe(false);
 		expect(validateOpenInRequest({ sessionId: "../x" }).ok).toBe(false);
 		expect(validateOpenInRequest({ sessionId: "s", targetId: "C:\\evil.exe" }).ok).toBe(false);
 		expect(validateOpenInRequest(null).ok).toBe(false);

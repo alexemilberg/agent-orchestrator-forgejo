@@ -18,11 +18,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::accounts::{self, Accounts};
-use crate::auth::{self, Token};
+use crate::auth::{self, Auth};
 use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
 use crate::sessions::{self, Sessions};
+use crate::{clone, fs_dirs};
 
 /// Service name reported by the probes; the Go daemon reports its own.
 pub const SERVICE_NAME: &str = "orcd";
@@ -108,9 +109,13 @@ pub fn build(
     accounts: Arc<Accounts>,
     stopping: Stopping,
 ) -> Router {
+    let auth = Auth {
+        token,
+        store: store.clone(),
+    };
     let state = AppState {
+        projects: Arc::new(Projects::new(store.clone(), info.home.clone())),
         info: Arc::new(info),
-        projects: Arc::new(Projects::new(store.clone())),
         sessions,
         accounts,
         store,
@@ -123,6 +128,16 @@ pub fn build(
             "/projects",
             get(projects::list_handler).post(projects::add_handler),
         )
+        // Matched before `/projects/{id}`: axum prefers static segments.
+        .route("/projects/clone", post(clone::clone_handler))
+        .route("/projects/clone/check", post(clone::check_handler))
+        .route("/projects/clone/prepare", post(clone::prepare_handler))
+        .route(
+            "/projects/clone/prepare/stream",
+            post(clone::prepare_stream_handler),
+        )
+        .route("/projects/clone/cleanup", post(clone::cleanup_handler))
+        .route("/fs/dirs", get(fs_dirs::handler))
         .route(
             "/projects/{id}",
             get(projects::get_handler).delete(sessions::remove_project_handler),
@@ -189,10 +204,7 @@ pub fn build(
         .fallback(|| async { ApiError::route_not_found() })
         // `layer`, not `route_layer`: the guard must also cover the fallback,
         // so an unauthenticated caller cannot probe which routes exist.
-        .layer(middleware::from_fn_with_state(
-            Token(token),
-            auth::require_token,
-        ));
+        .layer(middleware::from_fn_with_state(auth, auth::require_token));
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -233,7 +245,10 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     fn app() -> Router {
-        let store = Store::open_in_memory().unwrap();
+        app_with(Store::open_in_memory().unwrap())
+    }
+
+    fn app_with(store: Store) -> Router {
         let info = DaemonInfo {
             service: SERVICE_NAME,
             version: "0.0.0-test",
@@ -328,6 +343,46 @@ mod tests {
         assert_eq!(body["version"], "0.0.0-test");
         assert!(body["startedAt"].is_string());
         assert!(body["dataDir"].is_string());
+    }
+
+    #[tokio::test]
+    async fn api_accepts_a_device_token_until_it_is_revoked() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, device) = crate::device_tokens::create(&store, "laptop")
+            .await
+            .unwrap();
+        let status = |token: String| {
+            let app = app_with(store.clone());
+            async move {
+                let req = get("/api/v1/daemon")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap();
+                app.oneshot(req).await.unwrap().status()
+            }
+        };
+        assert_eq!(status(device.clone()).await, StatusCode::OK);
+        assert_eq!(status(TOKEN.to_string()).await, StatusCode::OK);
+        crate::device_tokens::revoke(&store, "laptop")
+            .await
+            .unwrap();
+        assert_eq!(status(device).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status(TOKEN.to_string()).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_device_token_from_a_browser_is_still_refused() {
+        let store = Store::open_in_memory().unwrap();
+        let (_, device) = crate::device_tokens::create(&store, "laptop")
+            .await
+            .unwrap();
+        let req = get("/api/v1/daemon")
+            .header(header::AUTHORIZATION, format!("Bearer {device}"))
+            .header(header::ORIGIN, "http://192.168.1.50:3301")
+            .body(Body::empty())
+            .unwrap();
+        let res = app_with(store).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

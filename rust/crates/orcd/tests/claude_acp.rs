@@ -171,7 +171,14 @@ async fn options_commands_titles_and_load() {
         .map(|o| o["value"].as_str().unwrap())
         .collect();
     assert!(!modes.contains(&"auto"), "{modes:?}");
-    let window = agent.wait_update("usage_update").await;
+    // The context probe after the turn runs in the background, so its update
+    // (the old model's window) can still arrive after the switch.
+    let window = loop {
+        let usage = agent.wait_update("usage_update").await;
+        if usage["size"] != 1_000_000 {
+            break usage;
+        }
+    };
     assert_eq!(window["size"], 200_000, "the new model's window");
     agent.stop().await;
 

@@ -8,6 +8,7 @@
 //! duplicates between replay and live delivery.
 
 pub mod conversation;
+pub mod device_tokens;
 mod migrations;
 pub mod sessions;
 

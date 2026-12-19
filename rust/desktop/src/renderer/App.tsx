@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { getBridge } from "./bridge";
-import { useAllSessions, useDaemonState, useProjects, useSessions } from "./hooks";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { DaemonState } from "../shared/bridge";
+import { daemonOf } from "../shared/daemon-ids";
+import { useAllSessions, useDaemons, useProjects, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
 import { onChatClosed } from "./lib/closed-chats";
@@ -8,6 +9,7 @@ import { ChatPage } from "./components/ChatPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
 import { NewChatHost } from "./components/NewChatDialog";
+import { AddProjectDialog, type RegisterProject } from "./components/AddProjectDialog";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { Sidebar } from "./components/Sidebar";
@@ -19,35 +21,55 @@ import { LoaderCircle } from "lucide-react";
 /**
  * Project and chat pages remember which project-list version was current
  * when they opened, so a list from before (such as one racing a fresh add)
- * does not count as the project having gone.
+ * does not count as the project having gone. Ids are qualified
+ * (`<daemonId>:<id>`): the project's daemon is in its id.
  */
 type View =
 	| { kind: "home" }
 	| { kind: "project"; id: string; since: number }
 	| { kind: "session"; projectId: string; id: string; since: number };
 
+const STARTING: DaemonState = { phase: "starting" };
+
 export function App() {
-	const daemon = useDaemonState();
+	const daemons = useDaemons();
 	const sidebar = useSidebarState();
 	const peek = useEdgePeek("left", !sidebar.open);
-	const { projects, loading, version, refresh } = useProjects(daemon);
+	const { projects, loading, byDaemon, version, refresh } = useProjects(daemons);
 	const [view, setView] = useState<View>({ kind: "home" });
 	const [adding, setAdding] = useState(false);
+	const [addOpen, setAddOpen] = useState(false);
 	const [notice, setNotice] = useState<Notice | null>(null);
 
 	const projectId = view.kind === "project" ? view.id : view.kind === "session" ? view.projectId : null;
 	const project = projectId ? projects.find((p) => p.id === projectId) : undefined;
-	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemon);
-	const allSessions = useAllSessions(daemon);
+	// The daemon the page's project is on: its chats run there.
+	const viewDaemonId = projectId ? daemonOf(projectId) : null;
+	const projectDaemon = viewDaemonId ? daemons?.find((d) => d.id === viewDaemonId) : undefined;
+	const daemonState = projectDaemon?.state ?? STARTING;
+	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemonState);
+	const allSessions = useAllSessions(daemons);
+	// Names for telling projects on different daemons apart, when there are several.
+	const labelKey = (daemons ?? []).map((d) => `${d.id}=${d.label}`).join("\n");
+	const daemonLabels = useMemo(
+		// Rebuilt when the names change, not on every new list.
+		() => (daemons && daemons.length > 1 ? new Map(daemons.map((d) => [d.id, d.label])) : undefined),
+		[labelKey],
+	);
 	// Here, not in the sidebar: a hidden sidebar unmounts, and chats still finish meanwhile.
 	const unseenChats = useUnseenChats(allSessions, view.kind === "session" ? view.id : null);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
 
-	// Leave a page once a list loaded after it opened no longer has its project
-	// (removed here or elsewhere). Chats are never deleted, only ended.
+	// Leave a page once its daemon's list, loaded after the page opened, no
+	// longer has its project (removed here or elsewhere), or once the app is no
+	// longer connected to that daemon at all. A daemon that is down keeps the
+	// page. Chats are never deleted, only ended.
+	const viewList = viewDaemonId ? byDaemon.get(viewDaemonId) : undefined;
+	const daemonGone = daemons !== null && viewDaemonId !== null && !projectDaemon;
 	useEffect(() => {
-		if (view.kind !== "home" && !loading && !project && version > view.since) setView({ kind: "home" });
-	}, [view, loading, project, version]);
+		if (view.kind === "home" || project) return;
+		if (daemonGone || (viewList && !viewList.loading && viewList.error === null && viewList.loadedAt > view.since)) setView({ kind: "home" });
+	}, [view, project, viewList, daemonGone]);
 
 	// Read through a ref: these also run after awaits, when the render-time
 	// value would be stale.
@@ -70,32 +92,36 @@ export function App() {
 		next();
 	};
 
-	const addProject = async () => {
-		const path = await getBridge().pickFolder();
-		if (!path) return;
+	const addProject = () => {
+		setNotice(null);
+		setAddOpen(true);
+	};
+
+	/** Registers a folder (picked, browsed or just cloned) and opens its project. */
+	const registerProject: RegisterProject = async (daemonId, path, extra) => {
 		setAdding(true);
 		setNotice(null);
-		const res = await api.addProject(path);
+		const res = await api.addProject(daemonId, path, extra);
 		setAdding(false);
 		if (res.ok) {
-			await refresh();
+			await refresh(daemonId);
 			openProject(res.data.project.id);
-			return;
+			return { ok: true };
 		}
 		const existing = res.error.details?.existingProjectId;
 		if (res.error.code === "PATH_ALREADY_REGISTERED" && typeof existing === "string") {
 			openProject(existing);
 			setNotice({ tone: "info", message: "This folder is already a project." });
-			return;
+			return { ok: true };
 		}
 		const { message, fix } = describeError(res.error);
-		setNotice({ tone: "error", message, fix, subject: path });
+		return { ok: false, message: fix ? `${message} ${fix}` : message };
 	};
 
 	let page;
 	if (view.kind === "session" && project) {
 		page = session ? (
-			<ChatPage key={session.id} session={session} daemon={daemon} />
+			<ChatPage key={session.id} session={session} daemon={daemonState} />
 		) : (
 			<Page title="Chat">
 				<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
@@ -113,7 +139,7 @@ export function App() {
 				notice={notice}
 				onDismissNotice={() => setNotice(null)}
 				onRemoved={() => {
-					void refresh();
+					void refresh(daemonOf(project.id));
 					go(() => setView({ kind: "home" }));
 				}}
 				onOpenSession={(id) => {
@@ -125,7 +151,7 @@ export function App() {
 	} else {
 		page = (
 			<HomePage
-				daemon={daemon}
+				daemons={daemons}
 				projectCount={projects.length}
 				loading={loading}
 				adding={adding}
@@ -144,8 +170,9 @@ export function App() {
 					{sidebar.open || peek.mounted ? (
 						<Sidebar
 							peek={sidebar.open ? undefined : { shown: peek.shown, ref: peek.panelRef }}
-							daemon={daemon}
+							daemons={daemons}
 							projects={projects}
+							projectsByDaemon={byDaemon}
 							loading={loading}
 							selectedId={view.kind === "project" ? (project?.id ?? null) : null}
 							activeProjectId={project?.id ?? null}
@@ -165,13 +192,23 @@ export function App() {
 					projects={projects}
 					sessions={allSessions}
 					currentSession={session}
+					daemonLabels={daemonLabels}
 					onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
 					onOpenProject={(id) => go(() => openProject(id))}
 					onAddProject={() => void addProject()}
 				/>
+				<AddProjectDialog
+					open={addOpen}
+					onOpenChange={setAddOpen}
+					daemons={daemons}
+					// Adding from a project's page offers its daemon first.
+					preferredDaemonId={viewDaemonId}
+					register={registerProject}
+				/>
 				<NewChatHost
 					projects={projects}
 					currentProjectId={project?.id ?? null}
+					daemonLabels={daemonLabels}
 					onStarted={(projectId, id) => {
 						refreshSessions();
 						go(() => openSession(projectId, id));

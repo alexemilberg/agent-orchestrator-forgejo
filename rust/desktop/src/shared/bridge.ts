@@ -9,10 +9,105 @@ import type { WindowTheme } from "./window-theme";
 // requests would carry an Origin, which the daemon refuses. It asks the main
 // process through `window.orc`, and the main process calls the daemon.
 
+/** Set on a daemon on another machine (a server), not this computer's own. */
+export interface RemoteServer {
+	/** `http(s)://host:port[/prefix]`. */
+	url: string;
+}
+
 export type DaemonState =
-	| { phase: "starting" }
-	| { phase: "ready"; pid: number; port: number; version: string; home: string }
-	| { phase: "failed"; message: string; detail?: string };
+	| { phase: "starting"; remote?: RemoteServer }
+	| {
+			phase: "ready";
+			pid: number;
+			port: number;
+			version: string;
+			home: string;
+			/** Where it is reached: `127.0.0.1:port`, or the server's `host:port`. */
+			address: string;
+			remote?: RemoteServer;
+			/** The server runs another major or minor version than this app. */
+			versionMismatch?: { app: string; daemon: string };
+	  }
+	| {
+			phase: "failed";
+			message: string;
+			detail?: string;
+			remote?: RemoteServer;
+			/** Remote only: the server is not answering (retried by itself), or refused the token. */
+			reason?: "unreachable" | "unauthorized";
+	  };
+
+/** One daemon the app is connected to. */
+export interface DaemonInfo {
+	/** `local` (this computer's own), `env` (ORC_REMOTE_URL) or a saved server's id. */
+	id: string;
+	/** "This computer", or the server's `host:port`. */
+	label: string;
+	state: DaemonState;
+}
+
+/** The daemons the app connects to, as Settings shows them. Tokens are never sent to the renderer. */
+export interface ConnectionsView {
+	/** Whether this computer's own daemon runs. */
+	local: boolean;
+	/** The saved servers, also those switched off. */
+	servers: { id: string; url: string; name?: string; hasToken: boolean; enabled: boolean }[];
+	/** Set when `ORC_REMOTE_URL` chose the one daemon for this run; Settings cannot change anything then. */
+	fromEnv?: { url: string };
+}
+
+/**
+ * A change Settings makes. A saved server is connected to only once it
+ * answers with the token; `token` omitted keeps the saved one. `name` is what
+ * the app calls the server (empty: its address); changing only the name of a
+ * saved server does not reconnect to it.
+ */
+export type ConnectionChange =
+	| { kind: "local"; enabled: boolean }
+	| { kind: "save-server"; id?: string; url: string; token?: string; name?: string }
+	| { kind: "server-enabled"; id: string; enabled: boolean }
+	| { kind: "remove-server"; id: string };
+
+export type ConnectionResult = { ok: true; version?: string } | { ok: false; message: string; detail?: string };
+
+/** A clone to prepare (`CloneProjectInput`). Without `destinationParent` it goes to the daemon's `<ORC_HOME>/repos`. */
+export interface CloneInput {
+	remoteUrl: string;
+	destinationParent?: string;
+	name?: string;
+}
+
+/** `CloneProgress`: the git step a clone is on. */
+export interface CloneProgress {
+	phase: string;
+	attempt: number;
+	percent?: number | null;
+}
+
+/** `ClonePreparationResult`: a checkout waiting to be registered with its `preparationId`. */
+export interface ClonePreparation {
+	path: string;
+	remoteUrl: string;
+	preparationId: string;
+}
+
+/** One frame of a clone's stream (`ClonePrepareStreamEvent`). */
+export type CloneEvent = { progress: CloneProgress } | { result: ClonePreparation } | { error: ApiErrorBody };
+
+/** `FSEntry` / `ListDirsResponse` from `GET /api/v1/fs/dirs`. */
+export interface FsEntry {
+	name: string;
+	path: string;
+	gitRepo: boolean;
+}
+
+export interface DirListing {
+	path: string;
+	parent: string;
+	entries: FsEntry[];
+	truncated?: boolean;
+}
 
 /**
  * The app updater (src/main/updater.ts). `current` is the running version.
@@ -57,6 +152,8 @@ export interface ApiErrorBody {
 
 /** One change from `GET /api/v1/events` (the Go daemon's `cdc.Event`). */
 export interface ChangeEvent {
+	/** Desktop-only: the daemon it came from (added by the main process). */
+	daemonId: string;
 	seq: number;
 	projectId: string;
 	sessionId?: string;
@@ -205,6 +302,18 @@ export interface ApprovalOption {
 	kind: string;
 }
 
+/** One question the agent asks, with the answers it offers (Claude Code's AskUserQuestion). */
+export interface AgentQuestion {
+	question: string;
+	/** A short label for it (up to 12 characters). */
+	header?: string;
+	multiSelect?: boolean;
+	options: { label: string; description?: string }[];
+}
+
+/** Question text → the chosen label or the user's own words; a list of them for a multi-select question. */
+export type QuestionAnswers = Record<string, string | string[]>;
+
 export interface ConversationActivity {
 	kind: "activity";
 	id: string;
@@ -222,6 +331,10 @@ export interface ConversationActivity {
 		text?: string;
 		options?: ApprovalOption[];
 		decision?: string;
+		/** Rust-only: set on an approval where the agent asks the user to choose answers (Claude Code's AskUserQuestion). */
+		questions?: AgentQuestion[];
+		/** Rust-only: the answers sent with the decision, question text → answer(s). */
+		answers?: QuestionAnswers;
 		entries?: { content: string; status: string; priority: string }[];
 		locations?: string[];
 		[key: string]: unknown;
@@ -345,22 +458,33 @@ export interface AgentAccount {
 }
 
 export interface OrcBridge {
-	getDaemonState(): Promise<DaemonState>;
-	/** Returns an unsubscribe function. */
-	onDaemonState(listener: (state: DaemonState) => void): () => void;
-	restartDaemon(): Promise<void>;
-	request<T = unknown>(req: DaemonRequest): Promise<DaemonResponse<T>>;
-	/** Live changes from the daemon. Returns an unsubscribe function. */
+	/** Every daemon the app is connected to, this computer's first. */
+	getDaemons(): Promise<DaemonInfo[]>;
+	/** Called with the whole list whenever a daemon is added, removed or changes state. Returns an unsubscribe function. */
+	onDaemons(listener: (daemons: DaemonInfo[]) => void): () => void;
+	restartDaemon(daemonId: string): Promise<void>;
+	/** Which daemons the app connects to (Settings → Servers). */
+	getConnections(): Promise<ConnectionsView>;
+	/** Changes them; a server is connected to only once it answers with the token. */
+	updateConnections(change: ConnectionChange): Promise<ConnectionResult>;
+	request<T = unknown>(daemonId: string, req: DaemonRequest): Promise<DaemonResponse<T>>;
+	/** Live changes from every daemon, each with its `daemonId`. Returns an unsubscribe function. */
 	onDaemonEvent(listener: (event: ChangeEvent) => void): () => void;
-	/** The native folder picker; `null` when cancelled. */
+	/** Starts preparing a clone on a daemon; its frames arrive through `onCloneEvent` with the returned id. */
+	startClone(daemonId: string, input: CloneInput): Promise<string>;
+	/** Cancels a running clone: the daemon ends git and removes its staging folder. */
+	cancelClone(cloneId: string): Promise<void>;
+	/** Each frame of every clone this window started. Returns an unsubscribe function. */
+	onCloneEvent(listener: (cloneId: string, event: CloneEvent) => void): () => void;
+	/** The native folder picker, for this computer's daemon; `null` when cancelled. */
 	pickFolder(): Promise<string | null>;
-	/** Opens a folder in the system file manager. */
-	openPath(path: string): Promise<{ ok: boolean; message?: string }>;
+	/** Opens a folder of `daemonId`'s in the system file manager; only this computer's daemon's folders can be opened. */
+	openPath(daemonId: string, path: string): Promise<{ ok: boolean; message?: string }>;
 	/** Puts text on the system clipboard; false when it could not. */
 	copyText(text: string): Promise<boolean>;
 	/** The editors, file manager and terminals a worktree can open in. */
 	getOpenTargets(): Promise<OpenTargets>;
-	/** Opens a chat's worktree in `targetId`, or in the app used last. */
+	/** Opens a chat's worktree in `targetId`, or in the app used last. `sessionId` is qualified (`<daemonId>:<id>`, shared/daemon-ids.ts). */
 	openSessionIn(sessionId: string, targetId?: string): Promise<OpenInResult>;
 	/** Makes an app the "Open in" button's default without opening anything. */
 	setOpenInDefault(targetId: string): Promise<{ ok: true } | { ok: false; message: string }>;
@@ -396,12 +520,17 @@ export interface OrcBridge {
 }
 
 export const IPC = {
-	getState: "orc:daemon:get-state",
-	stateChanged: "orc:daemon:state-changed",
+	daemonsGet: "orc:daemons:get",
+	daemonsChanged: "orc:daemons:changed",
 	restart: "orc:daemon:restart",
+	connectionsGet: "orc:connections:get",
+	connectionsUpdate: "orc:connections:update",
 	request: "orc:daemon:request",
 	event: "orc:daemon:event",
 	pickFolder: "orc:dialog:pick-folder",
+	cloneStart: "orc:clone:start",
+	cloneCancel: "orc:clone:cancel",
+	cloneEvent: "orc:clone:event",
 	openPath: "orc:shell:open-path",
 	copyText: "orc:clipboard:write-text",
 	openTargets: "orc:open-in:targets",

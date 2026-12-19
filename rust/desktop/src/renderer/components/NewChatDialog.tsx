@@ -3,6 +3,7 @@ import { ChevronLeft, Folder } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { ProjectSummary } from "../../shared/bridge";
+import { daemonOf } from "../../shared/daemon-ids";
 import { anotherDialogOpen } from "../lib/dialogs";
 import { matchScore, pickerOrder } from "../lib/palette";
 import { isNewChatShortcut } from "../lib/shortcuts";
@@ -42,10 +43,13 @@ interface ProjectItem extends CommandItem {
 export function NewChatHost({
 	projects,
 	currentProjectId,
+	daemonLabels,
 	onStarted,
 }: {
 	projects: ProjectSummary[];
 	currentProjectId: string | null;
+	/** Each daemon's name, when there are several: the chat runs on its project's daemon. */
+	daemonLabels?: ReadonlyMap<string, string>;
 	onStarted: (projectId: string, sessionId: string) => void;
 }) {
 	const req = useSyncExternalStore(
@@ -85,9 +89,13 @@ export function NewChatHost({
 	const items = useMemo<ProjectItem[]>(() => {
 		const words = query.toLowerCase().split(/\s+/).filter(Boolean);
 		return order
-			.filter((p) => words.length === 0 || matchScore(p.name, [p.path], words) !== null)
-			.map((p) => ({ id: p.id, label: p.name, icon: Folder, hint: p.id === currentProjectId ? "Current project" : p.path, project: p }));
-	}, [order, query, currentProjectId]);
+			.filter((p) => words.length === 0 || matchScore(p.name, [p.path, daemonLabels?.get(daemonOf(p.id)) ?? ""], words) !== null)
+			.map((p) => {
+				const where = daemonLabels?.get(daemonOf(p.id));
+				const hint = p.id === currentProjectId ? "Current project" : p.path;
+				return { id: p.id, label: p.name, icon: Folder, hint: where ? `${where} · ${hint}` : hint, project: p };
+			});
+	}, [order, query, currentProjectId, daemonLabels]);
 
 	const close = (open: boolean) => {
 		// A chat being started finishes first, so it cannot land after the dialog has gone.
@@ -126,6 +134,7 @@ export function NewChatHost({
 						)}
 						<DialogTitle className="min-w-0 truncate text-(length:--font-size-command-input) font-normal text-(--color-text-command-item)">
 							New chat in <span className="font-medium">{project.name}</span>
+							{daemonLabels?.get(daemonOf(project.id)) ? <span className="text-(--color-text-command-muted)"> on {daemonLabels.get(daemonOf(project.id))}</span> : null}
 						</DialogTitle>
 					</div>
 					<DialogDescription className="sr-only">Write the first message of the chat, and pick its agent and settings.</DialogDescription>

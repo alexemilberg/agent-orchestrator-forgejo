@@ -1,5 +1,64 @@
 # Changelog
 
+## [0.23.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.22.0...orc-v0.23.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** name saved servers ([4241dbe](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4241dbe34e68717470001275907d83f323c1b64b))
+* **rust:** name saved servers ([b24923d](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/b24923d8a8b184c7231acbba778bb99b14a976b8))
+
+## [0.22.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.21.0...orc-v0.22.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** pulse the sidebar edge of a working chat ([65a0466](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/65a0466cfbcf10911dda24334c9f0194dc20cc3d))
+* **rust:** pulse the sidebar edge of a working chat ([3987c6a](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/3987c6aa2171f96e1e5af87f4af57fe099a9fdd3))
+
+## [0.21.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.20.0...orc-v0.21.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** group back-to-back tool calls and show thinking inline ([4cd11f6](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4cd11f6e24c6f45edfb960733f012a439cfabd39))
+* **rust:** group back-to-back tool calls and show thinking inline ([56d9b75](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/56d9b75f72ddb47b754a8cd0f9b243871e9ca03b))
+
+## [0.20.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.19.0...orc-v0.20.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** add a flat sidebar of recent chats ([d53717b](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d53717b6d319f03afc76986a37ce8c4b290a0843))
+* **rust:** add a flat sidebar of recent chats ([8615ac1](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/8615ac1f457b934cb9647a86b24940c866d3c8d5))
+* **rust:** answer Claude Code's multiple-choice questions in the chat ([e619f4f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/e619f4f08684165be1ad9df4a334fb4229213df5))
+* **rust:** answer Claude Code's multiple-choice questions in the chat ([4ae6944](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4ae69446379317e30c7964e67c5640c1f48df194))
+
+## [0.19.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.18.0...orc-v0.19.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** connect the desktop app to several daemons at once ([77ee32b](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/77ee32b552f27249dce4ac088f766129990270df))
+
+## [0.18.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.17.0...orc-v0.18.0) (2026-12-18)
+
+
+### Features
+
+* **rust:** clone a git URL as a project and browse the daemon's folders ([867452b](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/867452b31d09760f4ecdd1e742d430d45f3c07a8))
+* **rust:** connect the desktop app to orcd on another machine ([e781ffa](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/e781ffaf8a314f6cecd1bf95e36638de27f64fbb))
+* **rust:** connect the desktop app to orcd on another machine ([d66a95a](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d66a95af391e51d941a5319080ba8466f071a00d))
+* **rust:** let orcd serve other computers with per-device tokens ([bd6af26](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/bd6af26df0914b811d0c230f664d7a2ba8e8dd4b))
+* **rust:** publish orcd as a Docker image for servers ([835a5bc](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/835a5bc7f77040abdce56aaaf5d9ae5eb7de1daa))
+* **rust:** publish orcd as a Docker image for servers ([5c4bc0f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/5c4bc0f17f279a248f183b9a21a06d22c28c6782))
+
+
+### Bug Fixes
+
+* **rust:** accept ORC_ALLOW_INSECURE_HTTP=1 ([d48a8d0](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d48a8d0cde802cb174eea59cc2c87dc86976e1a0))
+* **rust:** satisfy clippy's needless_bool on Linux in clone paths ([198f8f4](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/198f8f4c07b432bfeee8a4be1ac0673bc570a3c1))
+
 ## [0.17.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.16.1...orc-v0.17.0) (2026-12-18)
 
 

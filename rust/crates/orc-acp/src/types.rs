@@ -512,6 +512,13 @@ impl PermissionOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionOutcome {
     Selected(String),
+    /// An option chosen with the answers to the request's questions
+    /// ([`PermissionRequest::questions`]): orc's extension, sent back as the
+    /// outcome's `_meta.orc.answers`.
+    Answered {
+        option_id: String,
+        answers: Value,
+    },
     /// The turn was cancelled before the user chose.
     Cancelled,
 }
@@ -522,9 +529,23 @@ impl PermissionOutcome {
             Self::Selected(option_id) => {
                 json!({ "outcome": { "outcome": "selected", "optionId": option_id } })
             }
+            Self::Answered { option_id, answers } => json!({ "outcome": {
+                "outcome": "selected", "optionId": option_id,
+                "_meta": { "orc": { "answers": answers } },
+            } }),
             Self::Cancelled => json!({ "outcome": { "outcome": "cancelled" } }),
         }
     }
+}
+
+/// The questions a permission request carries, when the agent asks the user
+/// to choose answers rather than to allow a tool (orc's extension: the
+/// request's `_meta.orc.questions`, Claude Code's `AskUserQuestion` input).
+pub fn questions_from_wire(params: &Value) -> Option<Value> {
+    params["_meta"]["orc"]["questions"]
+        .as_array()
+        .filter(|q| !q.is_empty())
+        .map(|q| Value::Array(q.clone()))
 }
 
 /// The agent asks before running a tool. Answer with [`PermissionRequest::respond`];
@@ -534,6 +555,8 @@ pub struct PermissionRequest {
     pub session_id: String,
     pub tool_call: ToolCallUpdate,
     pub options: Vec<PermissionOption>,
+    /// Questions to answer with [`PermissionOutcome::Answered`] (see [`questions_from_wire`]).
+    pub questions: Option<Value>,
     pub(crate) responder: oneshot::Sender<PermissionOutcome>,
 }
 
@@ -550,6 +573,7 @@ impl PermissionRequest {
                 session_id: self.session_id,
                 tool_call: self.tool_call,
                 options: self.options,
+                questions: self.questions,
             },
             PermissionResponder(self.responder),
         )
@@ -561,6 +585,7 @@ pub struct PermissionRequestFacts {
     pub session_id: String,
     pub tool_call: ToolCallUpdate,
     pub options: Vec<PermissionOption>,
+    pub questions: Option<Value>,
 }
 
 /// Answers one permission request. Dropping it answers "cancelled".
