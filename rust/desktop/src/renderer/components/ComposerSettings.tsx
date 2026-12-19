@@ -26,7 +26,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/t
 // send, with an icon and a caret; plan mode is a switch of its own.
 
 /** The main app's permission icons (TurnSettingsBar `permissionIcon`). */
-function permissionIcon(mode: string): LucideIcon {
+export function permissionIcon(mode: string): LucideIcon {
 	if (mode === "bypass-permissions") return ShieldAlert;
 	if (mode === "accept-edits") return PencilLine;
 	if (mode === "auto") return ShieldCheck;

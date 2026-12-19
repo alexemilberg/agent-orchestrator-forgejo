@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { TurnSettings } from "../../shared/bridge";
-import { useModels } from "../hooks";
+import { useModelsState } from "../hooks";
 import { daemonOf } from "../../shared/daemon-ids";
 import { api } from "../lib/api";
+import { MODES_WAIT_MS, defaultSkipped, isBuiltIn, newChatSettings, useChatDefaults } from "../lib/chat-defaults";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { useSlashMenu } from "./SlashCommandMenu";
@@ -39,14 +40,47 @@ export function NewChatComposer({
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [harness, setHarness] = useState("claude-code");
-	const [settings, setSettings] = useState<TurnSettings>({});
-	// The project's daemon: the chat runs where the project is.
-	const catalog = useModels({ daemonId: daemonOf(projectId), agent: harness }, catalogKey, true);
-	const changeSettings = (change: TurnSettings) => setSettings((s) => ({ ...s, ...change }));
+	// What was picked for this chat; the rest comes from the default conversation mode (Settings → Chats).
+	const [picked, setPicked] = useState<TurnSettings>({});
+	// Another project may be on another daemon, with other modes: its chat starts from the defaults.
+	const [pickedFor, setPickedFor] = useState(projectId);
+	if (pickedFor !== projectId) {
+		setPickedFor(projectId);
+		setPicked({});
+	}
+	// The project's daemon: the chat runs where the project is. Only this agent's catalog, never the last one's.
+	const { catalog, settled } = useModelsState({ daemonId: daemonOf(projectId), agent: harness }, catalogKey, true);
+	const defaults = useChatDefaults();
+	// With a default mode set, wait a moment for the agent's choices before starting, so the chat starts in it.
+	// A slow or failed read starts the chat without it after a while rather than never.
+	const source = `${projectId}\n${harness}`;
+	const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
+	const pending = !isBuiltIn(defaults) && !settled && gaveUpOn !== source;
+	useEffect(() => {
+		if (!pending) return;
+		const timer = setTimeout(() => setGaveUpOn(source), MODES_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, [pending, source]);
+	// Fitted to the agent's own modes only; until they arrive, picks go as made.
+	const settings = newChatSettings(defaults, picked, catalog?.permissionModes);
+	// While waiting the pickers are held: show the default they are waiting to apply, not "Ask for approval".
+	const shown: TurnSettings = pending
+		? {
+				...(defaults.approvalMode !== "default" ? { approvalMode: defaults.approvalMode } : {}),
+				...(defaults.planMode ? { planMode: true } : {}),
+				...picked,
+			}
+		: settings;
+	// Say so when the default cannot be applied, rather than start without it silently.
+	const skipped = defaultSkipped(defaults, catalog?.permissionModes, settled || gaveUpOn === source);
+	const skipNote = skipped ? `Couldn't check ${harnessName(harness)}'s modes, so this chat starts without your default mode.` : null;
+	// Enter or Start while waiting: start as soon as the wait is over.
+	const [queued, setQueued] = useState(false);
+	const changeSettings = (change: TurnSettings) => setPicked((s) => ({ ...s, ...change }));
 	// Another agent has its own models and modes: start again from its defaults.
 	const changeHarness = (next: string) => {
 		setHarness(next);
-		setSettings({});
+		setPicked({});
 	};
 	const agentName = harnessName(harness);
 	// What this agent last offered in the project: a new chat's agent has not reported its own yet.
@@ -68,7 +102,15 @@ export function NewChatComposer({
 
 	const start = async () => {
 		const text = prompt.trim();
-		if (!text || starting) return;
+		if (!text || starting) {
+			setQueued(false);
+			return;
+		}
+		if (pending) {
+			setQueued(true);
+			return;
+		}
+		setQueued(false);
 		busy(true);
 		setError(null);
 		const res = await api.createSession(projectId, text, startSettings(settings), harness);
@@ -80,6 +122,11 @@ export function NewChatComposer({
 			setError(res.error.message);
 		}
 	};
+	const startRef = useRef(start);
+	startRef.current = start;
+	useEffect(() => {
+		if (queued && !pending) void startRef.current();
+	}, [queued, pending]);
 
 	const textarea = (className: string, rows: number) => (
 		<textarea
@@ -109,10 +156,10 @@ export function NewChatComposer({
 		<>
 			<AgentModelPicker harness={harness} onHarnessChange={changeHarness} catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
 			<div className="flex shrink-0 items-center gap-1">
-				<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
-				<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting} />
-				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
-					{starting ? "Starting…" : "Start chat"}
+				<PermissionPicker catalog={catalog} settings={shown} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
+				<PlanPill settings={shown} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
+				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || queued || disabled}>
+					{starting || queued ? "Starting…" : "Start chat"}
 				</Button>
 			</div>
 		</>
@@ -130,6 +177,11 @@ export function NewChatComposer({
 				{error ? (
 					<p role="alert" className="m-0 px-(--size-command-pad-x) pb-2 text-label text-destructive">
 						{error}
+					</p>
+				) : null}
+				{skipNote ? (
+					<p role="status" className="m-0 px-(--size-command-pad-x) pb-2 text-label text-(--color-text-command-muted)">
+						{skipNote}
 					</p>
 				) : null}
 				<div className="flex items-center gap-3 border-t border-border px-(--size-command-pad-x) py-1.5 text-caption text-(--color-text-command-muted)">
@@ -151,6 +203,11 @@ export function NewChatComposer({
 			{error ? (
 				<p role="alert" className="m-0 text-label text-destructive">
 					{error}
+				</p>
+			) : null}
+			{skipNote ? (
+				<p role="status" className="m-0 text-label text-muted-foreground">
+					{skipNote}
 				</p>
 			) : null}
 		</>
