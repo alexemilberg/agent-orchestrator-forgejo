@@ -113,7 +113,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 			? "Send another message (it waits for this turn)"
 			: `Message ${agentName}`;
 
-	const rail = useSessionRail(session.id);
+	const rail = useSessionRail(session.id, session.createdAt);
 	const peek = useEdgePeek("right", !rail.open);
 	const headerToggle = useHeaderSidebarToggle();
 	// Why opening the worktree in an app failed; cleared on the next try or another chat.
@@ -308,13 +308,14 @@ function prefsStorage(): Storage | null {
  * the shared width. Open and the sections are read again when the chat
  * changes, so one chat cannot carry another's rail across.
  */
-function useSessionRail(sessionId: string) {
-	const [view, setView] = useState<RailView>(() => railView(loadInspectorPrefs(prefsStorage()), sessionId));
+function useSessionRail(sessionId: string, createdAt: string) {
+	const chat = { id: sessionId, createdAt };
+	const [view, setView] = useState<RailView>(() => railView(loadInspectorPrefs(prefsStorage()), chat));
 	const latest = useRef(view);
 	const shown = useRef(sessionId);
 	if (shown.current !== sessionId) {
 		shown.current = sessionId;
-		const next = railView(loadInspectorPrefs(prefsStorage()), sessionId);
+		const next = railView(loadInspectorPrefs(prefsStorage()), chat);
 		latest.current = next;
 		setView(next);
 	} else {
@@ -332,7 +333,7 @@ function useSessionRail(sessionId: string) {
 
 	const setOpen = (open: boolean) => {
 		if (latest.current.open === open) return;
-		commit((prefs) => withSessionOpen(prefs, sessionId, open), { ...latest.current, open });
+		commit((prefs) => withSessionOpen(prefs, chat, open), { ...latest.current, open });
 	};
 	// Ctrl+Shift+B (Shift+Cmd+B on macOS) shows or hides the rail.
 	const toggleOpen = useRef(() => {});
@@ -348,7 +349,7 @@ function useSessionRail(sessionId: string) {
 	}, []);
 	const toggleSection = (section: InspectorSection) => {
 		const sections = { ...latest.current.sections, [section]: !latest.current.sections[section] };
-		commit((prefs) => withSectionToggled(prefs, sessionId, section), { ...latest.current, sections });
+		commit((prefs) => withSectionToggled(prefs, chat, section), { ...latest.current, sections });
 	};
 	// A drag updates the width live and stores it once, when the drag ends.
 	const setWidth = (width: number) => {
