@@ -10,7 +10,7 @@
  */
 import { useSyncExternalStore } from "react";
 import type { PermissionModeChoice, TurnSettings } from "../../shared/bridge";
-import { approvalChoices, offersPlan } from "./composer-settings";
+import { FALLBACK_PERMISSION_MODES, approvalChoices, offersPlan } from "./composer-settings";
 
 export const CHAT_DEFAULTS_KEY = "orc.chat-defaults";
 
@@ -42,11 +42,14 @@ export function parseChatDefaults(raw: string | null): ChatDefaults {
 
 /**
  * The settings a new chat starts with for this agent: the defaults, less what
- * the agent does not offer. With no choices yet (the catalog has not loaded)
- * nothing is applied, so a chat never starts in a mode the agent refuses.
+ * the agent does not offer, judged on the list the composer's picker shows
+ * (its fallback when the agent reports none). Before the catalog has loaded
+ * (`null`) nothing is applied, so a chat never starts in a mode the agent
+ * refuses.
  */
-export function fitDefaults(defaults: ChatDefaults, choices: PermissionModeChoice[] | null | undefined): TurnSettings {
-	if (!choices || choices.length === 0) return {};
+export function fitDefaults(defaults: ChatDefaults, reported: PermissionModeChoice[] | null | undefined): TurnSettings {
+	if (!reported) return {};
+	const choices = reported.length > 0 ? reported : FALLBACK_PERMISSION_MODES;
 	const out: TurnSettings = {};
 	if (defaults.approvalMode !== "default" && approvalChoices(choices).some((c) => c.approvalMode === defaults.approvalMode)) {
 		out.approvalMode = defaults.approvalMode;
@@ -89,7 +92,10 @@ function subscribe(listener: () => void): () => void {
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);
-		if (listeners.size === 0 && typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+		if (listeners.size > 0) return;
+		if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+		// Unwatched, the cache can go stale (another window may change it): read afresh next time.
+		current = null;
 	};
 }
 
@@ -99,7 +105,8 @@ function onStorage(event: StorageEvent): void {
 }
 
 export function setChatDefaults(change: Partial<ChatDefaults>): void {
-	const next = { ...snapshot(), ...change };
+	// Merged into what is stored now, not the cache, so another window's change to the other field survives.
+	const next = { ...(storage() ? readChatDefaults() : snapshot()), ...change };
 	try {
 		storage()?.setItem(CHAT_DEFAULTS_KEY, JSON.stringify(next));
 	} catch {

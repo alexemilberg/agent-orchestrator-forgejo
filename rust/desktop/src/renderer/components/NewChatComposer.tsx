@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { TurnSettings } from "../../shared/bridge";
-import { useModels } from "../hooks";
+import { useModelsState } from "../hooks";
 import { daemonOf } from "../../shared/daemon-ids";
 import { api } from "../lib/api";
-import { fitDefaults, useChatDefaults } from "../lib/chat-defaults";
+import { BUILT_IN_DEFAULTS, fitDefaults, useChatDefaults } from "../lib/chat-defaults";
 import { harnessName, startSettings } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { useSlashMenu } from "./SlashCommandMenu";
@@ -42,10 +42,18 @@ export function NewChatComposer({
 	const [harness, setHarness] = useState("claude-code");
 	// What was picked for this chat; the rest comes from the default conversation mode (Settings → Chats).
 	const [picked, setPicked] = useState<TurnSettings>({});
-	// The project's daemon: the chat runs where the project is.
-	const catalog = useModels({ daemonId: daemonOf(projectId), agent: harness }, catalogKey, true);
+	// Another project may be on another daemon, with other modes: its chat starts from the defaults.
+	const [pickedFor, setPickedFor] = useState(projectId);
+	if (pickedFor !== projectId) {
+		setPickedFor(projectId);
+		setPicked({});
+	}
+	// The project's daemon: the chat runs where the project is. Only this agent's catalog, never the last one's.
+	const { catalog, settled } = useModelsState({ daemonId: daemonOf(projectId), agent: harness }, catalogKey, true);
 	const defaults = useChatDefaults();
 	const settings: TurnSettings = { ...fitDefaults(defaults, catalog?.permissionModes), ...picked };
+	// With a default mode set, wait for the agent's choices before starting, so the chat starts in it.
+	const pending = !settled && (defaults.approvalMode !== BUILT_IN_DEFAULTS.approvalMode || defaults.planMode !== BUILT_IN_DEFAULTS.planMode);
 	const changeSettings = (change: TurnSettings) => setPicked((s) => ({ ...s, ...change }));
 	// Another agent has its own models and modes: start again from its defaults.
 	const changeHarness = (next: string) => {
@@ -72,7 +80,7 @@ export function NewChatComposer({
 
 	const start = async () => {
 		const text = prompt.trim();
-		if (!text || starting) return;
+		if (!text || starting || pending) return;
 		busy(true);
 		setError(null);
 		const res = await api.createSession(projectId, text, startSettings(settings), harness);
@@ -113,9 +121,9 @@ export function NewChatComposer({
 		<>
 			<AgentModelPicker harness={harness} onHarnessChange={changeHarness} catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
 			<div className="flex shrink-0 items-center gap-1">
-				<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+				<PermissionPicker catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting || pending} />
 				<PlanPill settings={settings} onChange={changeSettings} disabled={disabled || starting} />
-				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || disabled}>
+				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || pending || disabled}>
 					{starting ? "Starting…" : "Start chat"}
 				</Button>
 			</div>

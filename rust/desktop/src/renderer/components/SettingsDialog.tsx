@@ -213,7 +213,7 @@ function ChatsSection() {
 					onValueChange={(approvalMode) => setChatDefaults({ approvalMode })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Start in plan mode" description="The agent plans before it changes anything. Grok has no plan mode.">
+			<SettingsRow label="Start in plan mode" description="The agent plans before it changes anything. Where its agent has no plan mode, the chat starts without it.">
 				<Switch aria-label="Start new chats in plan mode" checked={defaults.planMode} onCheckedChange={(planMode) => setChatDefaults({ planMode })} />
 			</SettingsRow>
 		</SettingsGroup>

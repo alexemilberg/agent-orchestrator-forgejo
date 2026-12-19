@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PermissionModeChoice } from "../../shared/bridge";
-import { BUILT_IN_DEFAULTS, CHAT_DEFAULTS_KEY, fitDefaults, parseChatDefaults, readChatDefaults } from "./chat-defaults";
+import { BUILT_IN_DEFAULTS, CHAT_DEFAULTS_KEY, fitDefaults, parseChatDefaults, readChatDefaults, setChatDefaults } from "./chat-defaults";
 import { FALLBACK_PERMISSION_MODES } from "./composer-settings";
 
 const GROK: PermissionModeChoice[] = [
@@ -38,9 +38,14 @@ describe("parseChatDefaults", () => {
 });
 
 describe("fitDefaults", () => {
-	it("applies nothing until the agent's choices are known", () => {
+	it("applies nothing until the agent's catalog has loaded", () => {
 		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, null)).toEqual({});
-		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, [])).toEqual({});
+		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, undefined)).toEqual({});
+	});
+
+	it("fits to the picker's fallback when the agent reports no modes", () => {
+		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, [])).toEqual({ approvalMode: "accept-edits", planMode: true });
+		expect(fitDefaults({ approvalMode: "auto", planMode: false }, [])).toEqual({});
 	});
 
 	it("leaves the agent's default alone", () => {
@@ -55,5 +60,23 @@ describe("fitDefaults", () => {
 	it("drops what the agent does not offer", () => {
 		expect(fitDefaults({ approvalMode: "accept-edits", planMode: true }, GROK)).toEqual({});
 		expect(fitDefaults({ approvalMode: "auto", planMode: true }, FALLBACK_PERMISSION_MODES)).toEqual({ planMode: true });
+	});
+});
+
+describe("setChatDefaults", () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("keeps another window's change to the other field", () => {
+		const items = new Map<string, string>();
+		vi.stubGlobal("window", {
+			localStorage: { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => items.set(k, v) },
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		});
+		setChatDefaults({ approvalMode: "accept-edits" });
+		// Another window turns plan mode on; this one has not heard.
+		items.set(CHAT_DEFAULTS_KEY, JSON.stringify({ approvalMode: "accept-edits", planMode: true }));
+		setChatDefaults({ approvalMode: "auto" });
+		expect(parseChatDefaults(items.get(CHAT_DEFAULTS_KEY) ?? null)).toEqual({ approvalMode: "auto", planMode: true });
 	});
 });

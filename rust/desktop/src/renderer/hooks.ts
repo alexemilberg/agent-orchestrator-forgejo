@@ -13,21 +13,42 @@ export type ModelsSource = { sessionId: string } | { daemonId: string; agent: st
  * chat's list follows its agent starting and its settings changing.
  */
 export function useModels(source: ModelsSource, key: string, enabled: boolean): ModelsResponse | null {
-	const [models, setModels] = useState<ModelsResponse | null>(null);
+	return useModelsState(source, key, enabled).catalog;
+}
+
+export interface ModelsState {
+	/** The source's catalog; null until it loads (never another source's). */
+	catalog: ModelsResponse | null;
+	/** Whether a read for this source has answered, loaded or failed. */
+	settled: boolean;
+}
+
+/**
+ * `useModels`, also saying whether the read has answered. A catalog read for
+ * another source (the agent or daemon before a switch) is never returned: it
+ * may offer modes this one does not. Reloads for the same source keep showing
+ * the last catalog until the new one arrives.
+ */
+export function useModelsState(source: ModelsSource, key: string, enabled: boolean): ModelsState {
 	const sessionId = "sessionId" in source ? source.sessionId : null;
 	const daemonId = "daemonId" in source ? source.daemonId : null;
 	const agent = "agent" in source ? source.agent : null;
+	const sourceKey = sessionId ? `session:${sessionId}` : `agent:${daemonId ?? LOCAL_DAEMON}:${agent ?? "claude-code"}`;
+	const [loaded, setLoaded] = useState<{ source: string; catalog: ModelsResponse | null } | null>(null);
 	useEffect(() => {
 		if (!enabled) return;
 		let current = true;
 		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels(daemonId ?? LOCAL_DAEMON, agent ?? "claude-code")).then((res) => {
-			if (current && res.ok) setModels(res.data);
+			if (!current) return;
+			// A failed reload keeps the catalog already shown for this source.
+			setLoaded((prev) => ({ source: sourceKey, catalog: res.ok ? res.data : prev?.source === sourceKey ? prev.catalog : null }));
 		});
 		return () => {
 			current = false;
 		};
-	}, [sessionId, daemonId, agent, key, enabled]);
-	return models;
+	}, [sessionId, daemonId, agent, sourceKey, key, enabled]);
+	const mine = loaded?.source === sourceKey ? loaded : null;
+	return { catalog: mine?.catalog ?? null, settled: mine !== null };
 }
 
 const NO_SKILLS: ConversationSkillsResponse = { skills: [], fromOtherProject: false };
