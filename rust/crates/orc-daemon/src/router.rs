@@ -22,6 +22,7 @@ use crate::auth::{self, Auth};
 use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
+use crate::schedules::{self, Schedules};
 use crate::sessions::{self, Sessions};
 use crate::{clone, fs_dirs};
 
@@ -67,6 +68,7 @@ struct AppState {
     store: Store,
     projects: Arc<Projects>,
     sessions: Arc<Sessions>,
+    schedules: Arc<Schedules>,
     accounts: Arc<Accounts>,
     stopping: Stopping,
 }
@@ -89,6 +91,12 @@ impl FromRef<AppState> for Arc<Sessions> {
     }
 }
 
+impl FromRef<AppState> for Arc<Schedules> {
+    fn from_ref(state: &AppState) -> Self {
+        state.schedules.clone()
+    }
+}
+
 impl FromRef<AppState> for Arc<Accounts> {
     fn from_ref(state: &AppState) -> Self {
         state.accounts.clone()
@@ -106,6 +114,7 @@ pub fn build(
     token: Arc<str>,
     store: Store,
     sessions: Arc<Sessions>,
+    schedules: Arc<Schedules>,
     accounts: Arc<Accounts>,
     stopping: Stopping,
 ) -> Router {
@@ -117,6 +126,7 @@ pub fn build(
         projects: Arc::new(Projects::new(store.clone(), info.home.clone())),
         info: Arc::new(info),
         sessions,
+        schedules,
         accounts,
         store,
         stopping,
@@ -195,6 +205,18 @@ pub fn build(
             "/sessions/{id}/conversation/settings",
             patch(sessions::settings_handler),
         )
+        .route(
+            "/schedules",
+            get(schedules::list_handler).post(schedules::create_handler),
+        )
+        .route(
+            "/schedules/{id}",
+            get(schedules::get_handler)
+                .patch(schedules::patch_handler)
+                .delete(schedules::delete_handler),
+        )
+        .route("/schedules/{id}/run", post(schedules::run_handler))
+        .route("/schedules/{id}/runs", get(schedules::runs_handler))
         .route("/agents/accounts", get(accounts::list_handler))
         .route(
             "/agents/{agent}/models",
@@ -261,15 +283,17 @@ mod tests {
             home: PathBuf::from("/tmp/orcd"),
             data_dir: PathBuf::from("/tmp/orcd/data"),
         };
+        let sessions = Sessions::new(
+            store.clone(),
+            crate::agent::AgentSettings::default(),
+            PathBuf::from("/tmp/orcd/data/worktrees"),
+        );
         build(
             info,
             Arc::from(TOKEN),
             store.clone(),
-            Sessions::new(
-                store,
-                crate::agent::AgentSettings::default(),
-                PathBuf::from("/tmp/orcd/data/worktrees"),
-            ),
+            sessions.clone(),
+            Schedules::new(store, sessions),
             Accounts::new(crate::agent::AgentSettings::default()),
             Stopping::never(),
         )

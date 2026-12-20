@@ -70,6 +70,9 @@ pub async fn serve(
     sessions.recover().await?;
     // Chats marked done end once their time comes, also those due while the daemon was down.
     sessions.spawn_end_sweeper();
+    // Scheduled prompts fire from here on, also runs that came due while the daemon was down.
+    let schedules = crate::schedules::Schedules::new(store.clone(), sessions.clone());
+    schedules.spawn_runner();
 
     let token = match opts.token {
         Some(t) if t.len() >= MIN_TOKEN_LEN => t,
@@ -119,6 +122,7 @@ pub async fn serve(
         Arc::from(token),
         store,
         sessions,
+        schedules,
         crate::accounts::Accounts::new(opts.agents.clone()),
         router::Stopping(stopping_rx),
     );
