@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { MessageSquare, Palette, Server, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
+import { MessageSquare, Palette, Server, SlidersHorizontal, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/select";
@@ -10,15 +10,18 @@ import { THEMES } from "../lib/theme-palettes";
 import { isSettingsShortcut } from "../lib/shortcuts";
 import { chooseOpenInDefault, chooseOpenInTerminal, loadOpenTargets, useOpenTargets } from "../lib/open-targets";
 import { preferredTarget } from "../../shared/open-in";
+import type { CloseAction, CloseSettings } from "../../shared/window-close";
+import { getBridge } from "../bridge";
 import { MODES, ThemeSwatch } from "./AppearanceMenu";
 import { AppIcon } from "./OpenInButton";
 import { ServerSection } from "./ServerSettings";
 import { permissionIcon } from "./ComposerSettings";
 import { APPROVAL_MODES, APPROVAL_MODE_LABELS, setChatDefaults, useChatDefaults, type ApprovalMode } from "../lib/chat-defaults";
 
-type SectionId = "appearance" | "chats" | "server" | "open-in";
+type SectionId = "general" | "appearance" | "chats" | "server" | "open-in";
 
 const SECTIONS: { id: SectionId; label: string; Icon: LucideIcon }[] = [
+	{ id: "general", label: "General", Icon: SlidersHorizontal },
 	{ id: "appearance", label: "Appearance", Icon: Palette },
 	{ id: "chats", label: "Chats", Icon: MessageSquare },
 	{ id: "server", label: "Servers", Icon: Server },
@@ -65,7 +68,7 @@ export function SettingsHost() {
  * choice saves as it is made, so there is no Save button; the ✕ closes it.
  */
 export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-	const [section, setSection] = useState<SectionId>("appearance");
+	const [section, setSection] = useState<SectionId>("general");
 	const current = SECTIONS.find((s) => s.id === section)!;
 	return (
 		<DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -134,7 +137,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 							</nav>
 						</aside>
 						<div className="settings-dialog-body @container/pane flex min-h-0 flex-col gap-6 overflow-y-auto px-3 pt-3 pb-4 [grid-area:body] @xl/settings:px-4 @xl/settings:pt-0">
-							{section === "appearance" ? <AppearanceSection /> : section === "chats" ? <ChatsSection /> : section === "server" ? <ServerSection /> : <OpenInSection />}
+							{section === "general" ? <GeneralSection /> : section === "appearance" ? <AppearanceSection /> : section === "chats" ? <ChatsSection /> : section === "server" ? <ServerSection /> : <OpenInSection />}
 						</div>
 					</div>
 				</DialogPrimitive.Content>
@@ -163,6 +166,61 @@ export function SettingsRow({ label, description, children }: { label: string; d
 			</div>
 			<div className="flex max-w-full min-w-0 shrink-0 items-center @sm/pane:max-w-[60%] @sm/pane:justify-end">{children}</div>
 		</div>
+	);
+}
+
+const CLOSE_OPTIONS: { value: CloseAction; label: string; description: string }[] = [
+	{ value: "tray", label: "Keep running in the tray", description: "Chats and schedules carry on. Open or quit orc from its tray icon." },
+	{ value: "quit", label: "Quit orc", description: "Chats running on this computer stop, and schedules wait until orc is open again." },
+	{ value: "ask", label: "Ask every time", description: "Choose each time you close the window." },
+];
+
+function GeneralSection() {
+	const [settings, setSettings] = useState<CloseSettings | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	useEffect(() => {
+		let live = true;
+		const load = () =>
+			void getBridge()
+				.getCloseSettings()
+				.then((next) => live && setSettings(next), () => {});
+		load();
+		// The close dialog's "Remember my choice" changes it from outside this page.
+		window.addEventListener("focus", load);
+		return () => {
+			live = false;
+			window.removeEventListener("focus", load);
+		};
+	}, []);
+	const choose = async (action: CloseAction) => {
+		const saved = await getBridge().setCloseAction(action).catch(() => false);
+		setError(saved ? null : "The choice could not be saved, so it lasts only until orc quits.");
+		setSettings((current) => current && { ...current, action });
+	};
+	const noTray = settings !== null && !settings.trayAvailable;
+	return (
+		<>
+			<SettingsGroup>
+				<SettingsRow
+					label="When I close the window"
+					description={noTray ? "orc has no tray icon here, so closing the last window quits it." : CLOSE_OPTIONS.find((o) => o.value === settings?.action)?.description}
+				>
+					<Select
+						label="When I close the window"
+						value={noTray ? "quit" : (settings?.action ?? null)}
+						placeholder="Loading…"
+						disabled={settings === null || noTray}
+						options={CLOSE_OPTIONS}
+						onValueChange={(action) => void choose(action as CloseAction)}
+					/>
+				</SettingsRow>
+			</SettingsGroup>
+			{error ? (
+				<p role="alert" className="-mt-3 px-(--settings-row-inset) text-control text-error">
+					{error}
+				</p>
+			) : null}
+		</>
 	);
 }
 

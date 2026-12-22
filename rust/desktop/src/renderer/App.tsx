@@ -3,7 +3,7 @@ import type { DaemonState } from "../shared/bridge";
 import { daemonOf } from "../shared/daemon-ids";
 import { useAllSessions, useDaemons, useProjects, useSchedules, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
-import { useUnseenChats } from "./lib/unseen-chats";
+import { usePageVisible, useUnseenChats } from "./lib/unseen-chats";
 import { usePruneIdeas } from "./lib/board";
 import { onChatClosed } from "./lib/closed-chats";
 import { BoardPage } from "./components/BoardPage";
@@ -47,7 +47,7 @@ export function App() {
 	const daemons = useDaemons();
 	const sidebar = useSidebarState();
 	const peek = useEdgePeek("left", !sidebar.open);
-	const { projects, loading, byDaemon, version, refresh } = useProjects(daemons);
+	const { projects, loading, settled, byDaemon, version, refresh } = useProjects(daemons);
 	const [view, setView] = useState<View>({ kind: "home" });
 	const [adding, setAdding] = useState(false);
 	const [addOpen, setAddOpen] = useState(false);
@@ -76,8 +76,9 @@ export function App() {
 		[labelKey],
 	);
 	// Here, not in the sidebar: a hidden sidebar unmounts, and chats still finish meanwhile.
-	// A plain chat on screen counts as seen too.
-	const unseenChats = useUnseenChats(allSessions, view.kind === "session" || view.kind === "plain" ? view.id : null);
+	// A plain chat on screen counts as seen too; nothing does while the window is hidden (in the tray) or minimised.
+	const pageVisible = usePageVisible();
+	const unseenChats = useUnseenChats(allSessions, pageVisible && (view.kind === "session" || view.kind === "plain") ? view.id : null);
 	// Here too: the board's stored ideas are tidied whether or not it is open.
 	usePruneIdeas(allSessions);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
@@ -322,6 +323,7 @@ export function App() {
 				<ArchiveChatHost />
 				<NewChatHost
 					projects={projects}
+					settled={settled}
 					currentProjectId={project?.id ?? null}
 					daemonLabels={daemonLabels}
 					onStarted={(projectId, id) => {

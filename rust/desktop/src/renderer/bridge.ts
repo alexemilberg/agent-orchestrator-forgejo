@@ -3,6 +3,7 @@ import { LOCAL_DAEMON } from "../shared/daemon-ids";
 import { chatWindowQuery } from "../shared/chat-window";
 import type { OpenTarget } from "../shared/open-in";
 import type { DesktopWindowState } from "../shared/window-chrome";
+import type { CloseAction } from "../shared/window-close";
 import { createPreviewChats } from "./preview-chats";
 import { createPreviewSchedules } from "./preview-schedules";
 
@@ -23,6 +24,7 @@ let preview: OrcBridge | undefined;
 
 function previewBridge(): OrcBridge {
 	const params = new URLSearchParams(window.location.search);
+	let closeAction: CloseAction = "tray";
 	const which = params.get("daemon") ?? "ready";
 	const home = "/home/me/.orc/dev";
 	// `?daemon=remote` (a server, one minor version behind) and `?daemon=unauthorized` show the server states.
@@ -340,6 +342,13 @@ function previewBridge(): OrcBridge {
 		getWindowBounds: async () => ({ x: 0, y: 0, width: 1100, height: 720 }),
 		setWindowBounds: async () => true,
 		getCursorPoint: async () => null,
+		getCloseSettings: async () => ({ action: closeAction, trayAvailable: params.get("tray") !== "0" }),
+		setCloseAction: async (action) => {
+			closeAction = action;
+			return true;
+		},
+		onNewChat: () => () => {},
+		takeNewChat: async () => false,
 		// A browser tab with the chat route. Its in-memory daemon starts fresh,
 		// so only the seeded chat is there.
 		openChatWindow: async (target) => {
