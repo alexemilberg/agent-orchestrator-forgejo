@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.28.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.27.1...orc-v0.28.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** schedule plain chats ([40006f7](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/40006f7c2cf21a135fec7d42e1011388f5d55108))
+* **rust:** schedule plain chats ([f28a1e2](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/f28a1e2c31706064f3eef448b3a377db4e48f629))
+
+
+### Bug Fixes
+
+* **rust:** stop chat tasks before a stopping daemon lets go of its database ([fef1a1e](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/fef1a1e08f4080403ab2656e5d913e5c70789603))
+
 ## [0.27.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.27.0...orc-v0.27.1) (2026-12-22)
 
 
