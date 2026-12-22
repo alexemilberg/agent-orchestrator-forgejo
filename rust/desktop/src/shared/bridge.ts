@@ -2,6 +2,7 @@ import type { ChatWindowTarget } from "./chat-window";
 import type { OpenInResult, OpenTargets } from "./open-in";
 import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 import type { WindowTheme } from "./window-theme";
+import type { CloseAction, CloseSettings } from "./window-close";
 
 // The contract between the main process and the renderer.
 //
@@ -519,6 +520,14 @@ export interface OrcBridge {
 	installUpdate(): Promise<boolean>;
 	/** Matches the native window (background, system color scheme) to the app's theme. */
 	setWindowTheme(theme: WindowTheme): Promise<void>;
+	/** What closing the main window does. */
+	getCloseSettings(): Promise<CloseSettings>;
+	/** Saves the choice; false when it could not be saved. */
+	setCloseAction(action: CloseAction): Promise<boolean>;
+	/** Called when the tray's "New chat" is waiting for {@link takeNewChat}. Returns an unsubscribe function. */
+	onNewChat(listener: () => void): () => void;
+	/** Whether the tray asked for a new chat; true once per ask. A window just opened for it asks when ready. */
+	takeNewChat(): Promise<boolean>;
 }
 
 export const IPC = {
@@ -553,4 +562,8 @@ export const IPC = {
 	updateCheck: "orc:update:check",
 	updateInstall: "orc:update:install",
 	themeSet: "orc:theme:set",
+	closeGet: "orc:close:get",
+	closeSet: "orc:close:set",
+	newChat: "orc:tray:new-chat",
+	newChatTake: "orc:tray:take-new-chat",
 } as const;

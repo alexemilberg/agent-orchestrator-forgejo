@@ -3,6 +3,7 @@ import { IPC, type OrcBridge, type ChangeEvent, type CloneEvent, type CloneInput
 import type { ChatWindowTarget } from "./shared/chat-window";
 import type { OpenInResult, OpenTargets } from "./shared/open-in";
 import type { WindowTheme } from "./shared/window-theme";
+import type { CloseAction, CloseSettings } from "./shared/window-close";
 import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
 
 const bridge: OrcBridge = {
@@ -74,6 +75,16 @@ const bridge: OrcBridge = {
 	checkForUpdates: () => ipcRenderer.invoke(IPC.updateCheck) as Promise<void>,
 	installUpdate: () => ipcRenderer.invoke(IPC.updateInstall) as Promise<boolean>,
 	setWindowTheme: (theme: WindowTheme) => ipcRenderer.invoke(IPC.themeSet, theme) as Promise<void>,
+	getCloseSettings: () => ipcRenderer.invoke(IPC.closeGet) as Promise<CloseSettings>,
+	setCloseAction: (action: CloseAction) => ipcRenderer.invoke(IPC.closeSet, action) as Promise<boolean>,
+	onNewChat: (listener) => {
+		const handler = () => listener();
+		ipcRenderer.on(IPC.newChat, handler);
+		return () => {
+			ipcRenderer.removeListener(IPC.newChat, handler);
+		};
+	},
+	takeNewChat: () => ipcRenderer.invoke(IPC.newChatTake) as Promise<boolean>,
 };
 
 contextBridge.exposeInMainWorld("orc", bridge);

@@ -1,4 +1,21 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, screen, shell, type IpcMainInvokeEvent } from "electron";
+import {
+	app,
+	BrowserWindow,
+	clipboard,
+	dialog,
+	ipcMain,
+	Menu,
+	nativeImage,
+	nativeTheme,
+	Notification,
+	safeStorage,
+	screen,
+	shell,
+	Tray,
+	type IpcMainInvokeEvent,
+	type MessageBoxOptions,
+	type MessageBoxReturnValue,
+} from "electron";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -40,6 +57,8 @@ import {
 import { EventStream } from "./main/event-stream";
 import { streamClone, validateCloneInput } from "./main/clone-stream";
 import { AppUpdater } from "./main/updater";
+import { closeAction, closeStep, countRunning, parseWindowFile, runningNote, type WindowFile } from "./main/window-close";
+import { isCloseAction, type CloseSettings } from "./shared/window-close";
 import { earlierStateRoot, resolveDaemonBinary, resolveDaemonHome, resolveUserDataDir, stateRoot, validateClipboardText, validateDaemonRequest, validateOpenPath } from "./main/daemon-protocol";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -672,7 +691,15 @@ function createAppWindow(options: { bounds: { x?: number; y?: number; width: num
 	win.on("enter-full-screen", publishState);
 	win.on("leave-full-screen", publishState);
 	if (process.platform !== "darwin") win.setMenuBarVisibility(false);
+	win.on("close", (event) => onWindowClose(event, win));
 	win.on("closed", () => appWindows.delete(win));
+	// The menu's Ctrl+Q (Cmd+Q) would quit without asking about running chats. Windows has no such shortcut.
+	win.webContents.on("before-input-event", (event, input) => {
+		const mod = process.platform === "darwin" ? input.meta : input.control;
+		if (process.platform === "win32" || input.type !== "keyDown" || !mod || input.shift || input.alt || input.key.toLowerCase() !== "q") return;
+		event.preventDefault();
+		void requestQuit(win);
+	});
 	// A move by the user (a drag by a drag region, Windows and macOS) runs
 	// from `will-move` to `moved`; the title bar's peek holds off meanwhile.
 	win.on("will-move", () => movingWindows.add(win));
@@ -732,10 +759,199 @@ function openChatWindow(target: ChatWindowTarget, from: BrowserWindow): void {
 	});
 }
 
-app.on("second-instance", () => {
-	if (mainWindow) bringForward(mainWindow);
+/** The main window, brought forward; made again if it was closed. */
+function showMainWindow(): void {
+	if (mainWindow && !mainWindow.isDestroyed()) bringForward(mainWindow);
 	else createMainWindow();
+}
+
+// ── Closing, the tray and quitting ──────────────────────────────────────────
+
+/** Under userData, which is pinned under ~/.orc. */
+function windowFilePath(): string {
+	return path.join(app.getPath("userData"), "window.json");
+}
+
+let windowFile: WindowFile = readWindowFile();
+
+function readWindowFile(): WindowFile {
+	try {
+		return parseWindowFile(readFileSync(windowFilePath(), "utf8"));
+	} catch {
+		return {};
+	}
+}
+
+/** Applies the change for this run even when it cannot be saved; false then. */
+async function updateWindowFile(change: WindowFile): Promise<boolean> {
+	windowFile = { ...windowFile, ...change };
+	try {
+		await writeFile(windowFilePath(), `${JSON.stringify(windowFile, null, 2)}\n`);
+		return true;
+	} catch (error) {
+		console.error("[window] could not save", error);
+		return false;
+	}
+}
+
+ipcMain.handle(IPC.closeGet, (event): CloseSettings => {
+	senderWindow(event);
+	return { action: closeAction(windowFile, process.platform), trayAvailable: tray !== null };
 });
+
+ipcMain.handle(IPC.closeSet, (event, raw: unknown) => {
+	senderWindow(event);
+	return isCloseAction(raw) ? updateWindowFile({ closeAction: raw }) : false;
+});
+
+/** Held here: a tray icon that is garbage collected disappears. Null when it could not be made. */
+let tray: Tray | null = null;
+
+function createTray(): void {
+	const iconPath = windowIconPath();
+	if (!iconPath) return;
+	try {
+		// Windows picks a size from the .ico; elsewhere the full-size .png is scaled down.
+		const size = process.platform === "darwin" ? 18 : 32;
+		tray = new Tray(process.platform === "win32" ? iconPath : nativeImage.createFromPath(iconPath).resize({ width: size, height: size }));
+	} catch (error) {
+		console.error("[tray] could not be made", error);
+		return;
+	}
+	tray.setToolTip("orc");
+	tray.setContextMenu(
+		Menu.buildFromTemplate([
+			{ label: "Open orc", click: showMainWindow },
+			{ label: "New chat", click: newChatFromTray },
+			{ type: "separator" },
+			{ label: "Quit orc", click: () => void requestQuit() },
+		]),
+	);
+	// macOS opens the menu on a click.
+	if (process.platform !== "darwin") tray.on("click", showMainWindow);
+	tray.on("balloon-click", showMainWindow);
+}
+
+/** Set until the main window takes it: one opened for this is not listening yet. */
+let newChatAsked = false;
+
+function newChatFromTray(): void {
+	newChatAsked = true;
+	showMainWindow();
+	mainWindow?.webContents.send(IPC.newChat);
+}
+
+ipcMain.handle(IPC.newChatTake, (event) => {
+	if (senderWindow(event) !== mainWindow) return false;
+	const asked = newChatAsked;
+	newChatAsked = false;
+	return asked;
+});
+
+/** Says once that closing the window did not quit the app. */
+function showTrayNotice(): void {
+	if (windowFile.trayNoticeShown) return;
+	void updateWindowFile({ trayNoticeShown: true });
+	const title = "orc is still running";
+	const body = "Chats and schedules carry on. Open or quit orc from its tray icon, or change this in Settings.";
+	if (process.platform === "win32") {
+		tray?.displayBalloon({ title, content: body, iconType: "info" });
+	} else if (Notification.isSupported()) {
+		const notice = new Notification({ title, body });
+		notice.on("click", showMainWindow);
+		notice.show();
+	}
+}
+
+/** How many chats quitting would stop: this computer's only, as a server's run on without the app. */
+async function runningChats(): Promise<number> {
+	const answer = daemons.request(LOCAL_DAEMON, { method: "GET", path: "/api/v1/sessions" }).then(
+		(res) => (res.ok ? countRunning((res.body as { sessions?: SessionView[] } | null)?.sessions ?? []) : 0),
+		() => 0,
+	);
+	// A daemon that does not answer must not keep the app from quitting.
+	return Promise.race([answer, new Promise<number>((resolve) => setTimeout(() => resolve(0), 2_000))]);
+}
+
+/** One question at a time, however often the user closes or quits meanwhile. */
+let asking = false;
+
+async function askOnce(ask: () => Promise<void>): Promise<void> {
+	if (asking || quitting) return;
+	asking = true;
+	try {
+		await ask();
+	} catch (error) {
+		console.error("[window] could not ask", error);
+	} finally {
+		asking = false;
+	}
+}
+
+/** A message box over `parent` when it is on screen, else on its own (from the tray). */
+function ask(parent: BrowserWindow | null, options: MessageBoxOptions): Promise<MessageBoxReturnValue> {
+	return parent && !parent.isDestroyed() && parent.isVisible() ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+}
+
+/** Quits, first asking when that would stop running chats. */
+function requestQuit(parent: BrowserWindow | null = BrowserWindow.getFocusedWindow() ?? mainWindow): Promise<void> {
+	return askOnce(async () => {
+		const running = runningNote(await runningChats());
+		if (running) {
+			const { response } = await ask(parent, {
+				type: "warning",
+				title: "Quit orc?",
+				message: running,
+				detail: "Quitting orc stops what they are doing.",
+				buttons: ["Quit orc", "Cancel"],
+				defaultId: 1,
+				cancelId: 1,
+				noLink: true,
+			});
+			if (response !== 0) return;
+		}
+		app.quit();
+	});
+}
+
+/** The "Ask every time" question. It names the running chats itself, so quitting from it asks nothing more. */
+function askHowToClose(win: BrowserWindow): Promise<void> {
+	return askOnce(async () => {
+		const running = runningNote(await runningChats());
+		const { response, checkboxChecked } = await ask(win, {
+			type: "question",
+			title: "Close orc",
+			message: "Keep orc running in the tray?",
+			detail: `${running ? `${running} ` : ""}In the tray, chats and schedules carry on. Quitting stops them.`,
+			buttons: ["Keep running", "Quit orc", "Cancel"],
+			defaultId: 0,
+			cancelId: 2,
+			noLink: true,
+			checkboxLabel: "Remember my choice",
+		});
+		if (response === 2) return;
+		if (checkboxChecked) await updateWindowFile({ closeAction: response === 0 ? "tray" : "quit" });
+		if (response === 1) app.quit();
+		else if (!win.isDestroyed()) win.hide();
+	});
+}
+
+/** The user closes a window: by its button, Alt+F4 or the taskbar. */
+function onWindowClose(event: { preventDefault(): void }, win: BrowserWindow): void {
+	if (quitting) return;
+	const last = [...appWindows].every((other) => other === win || other.isDestroyed());
+	const step = closeStep({ main: win === mainWindow, last }, closeAction(windowFile, process.platform), tray !== null);
+	if (step === "close") return;
+	event.preventDefault();
+	if (step === "quit") void requestQuit(win);
+	else if (step === "ask") void askHowToClose(win);
+	else {
+		win.hide();
+		showTrayNotice();
+	}
+}
+
+app.on("second-instance", showMainWindow);
 
 app.whenReady().then(() => {
 	// A packaged macOS app takes its Dock icon from the bundle.
@@ -743,18 +959,20 @@ app.whenReady().then(() => {
 		const iconPath = windowIconPath();
 		if (iconPath) app.dock?.setIcon(nativeImage.createFromPath(iconPath));
 	}
+	createTray();
 	void applyConnections();
 	createMainWindow();
 	updater.start();
 	app.on("activate", () => {
-		if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+		if (!BrowserWindow.getAllWindows().some((win) => win.isVisible())) showMainWindow();
 	});
 });
 
-// Chat windows keep the app running after the main window closes; the app
-// quits once the last window is gone (except on macOS).
+// The app runs on without windows only while its tray icon can bring one back;
+// quitting is decided as a window closes (onWindowClose). Without this
+// listener Electron would quit here.
 app.on("window-all-closed", () => {
-	if (process.platform !== "darwin") app.quit();
+	if (!tray && process.platform !== "darwin") app.quit();
 });
 
 // Stop the daemon before quitting. If this is skipped (a crash), the daemon

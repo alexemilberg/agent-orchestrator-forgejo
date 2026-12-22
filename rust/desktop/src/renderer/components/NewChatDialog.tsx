@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { cn } from "@/lib/utils";
 import type { ProjectSummary } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
+import { getBridge } from "../bridge";
 import { anotherDialogOpen } from "../lib/dialogs";
 import { matchScore, pickerOrder } from "../lib/palette";
 import { isNewChatShortcut } from "../lib/shortcuts";
@@ -46,12 +47,15 @@ interface ProjectItem extends CommandItem {
  */
 export function NewChatHost({
 	projects,
+	loading,
 	currentProjectId,
 	daemonLabels,
 	onStarted,
 	onPlainShortcut,
 }: {
 	projects: ProjectSummary[];
+	/** The projects are still being read (the app just started). */
+	loading: boolean;
 	currentProjectId: string | null;
 	/** Each daemon's name, when there are several: the chat runs on its project's daemon. */
 	daemonLabels?: ReadonlyMap<string, string>;
@@ -84,6 +88,24 @@ export function NewChatHost({
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
+
+	// The tray's "New chat" does what the shortcut does. Asked for once the
+	// projects are in, as the window may have been opened for it.
+	useEffect(() => {
+		if (loading) return;
+		const bridge = getBridge();
+		const take = () =>
+			void bridge.takeNewChat().then(
+				(asked) => {
+					if (!asked || anotherDialogOpen()) return;
+					if (plainShortcut.current) plainShortcut.current();
+					else openNewChat();
+				},
+				() => {},
+			);
+		take();
+		return bridge.onNewChat(take);
+	}, [loading]);
 
 	useEffect(() => {
 		if (!req.open) return;

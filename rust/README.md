@@ -760,6 +760,17 @@ starts.
 
 ## Process lifecycle
 
+**Closing the window.** Settings → General says what closing the main window
+does: keep running in the tray (the default), quit, or ask each time. Linux
+quits by default, as some desktops show no tray and the app cannot tell. In
+the tray the window is only hidden, so the daemon, its chats and its schedules
+carry on; the tray icon's menu opens orc, starts a chat or quits, and starting
+orc again brings the window back. Chats in windows of their own just close.
+Set to quit, orc quits with its last window. Quitting asks first when chats on
+this computer are running (a server's run on without the app). The rules are in
+`desktop/src/main/window-close.ts`; the choice is kept in `window.json` in the
+app's `userData`.
+
 The desktop app spawns `orcd serve --port 0 --exit-on-stdin-close`, hands it a
 fresh token in `ORC_TOKEN`, and waits for one JSON line on stdout:
 `{"event":"ready","pid":…,"port":…,"version":"…"}`. On quit it closes the

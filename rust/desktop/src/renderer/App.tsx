@@ -320,6 +320,7 @@ export function App() {
 				<ArchiveChatHost />
 				<NewChatHost
 					projects={projects}
+					loading={loading}
 					currentProjectId={project?.id ?? null}
 					daemonLabels={daemonLabels}
 					onStarted={(projectId, id) => {
