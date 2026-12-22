@@ -1,4 +1,5 @@
 import type { ChatWindowTarget } from "./chat-window";
+import type { ChatToOpen, NotificationSettings } from "./notifications";
 import type { OpenInResult, OpenTargets } from "./open-in";
 import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 import type { WindowTheme } from "./window-theme";
@@ -555,6 +556,16 @@ export interface OrcBridge {
 	getChatWindows(): Promise<string[]>;
 	/** Called with the new ids whenever a chat window opens or closes. Returns an unsubscribe function. */
 	onChatWindows(listener: (sessionIds: string[]) => void): () => void;
+	/** What the app notifies about while it is not focused (Settings → Notifications). */
+	getNotificationSettings(): Promise<NotificationSettings>;
+	/** Changes the given choices and leaves the others; resolves to all of them. */
+	updateNotificationSettings(change: Partial<NotificationSettings>): Promise<NotificationSettings>;
+	/** Tells which chat (qualified id) this window shows, so its notification goes once the user sees it. */
+	setShownChat(sessionId: string | null): Promise<void>;
+	/** The chat a clicked notification asks the main window to show, once; null when there is none. */
+	takeChatToOpen(): Promise<ChatToOpen | null>;
+	/** Called when there is a chat to take. Returns an unsubscribe function. */
+	onChatToOpen(listener: () => void): () => void;
 	getUpdateState(): Promise<UpdateState>;
 	/** Returns an unsubscribe function. */
 	onUpdateState(listener: (state: UpdateState) => void): () => void;
@@ -601,6 +612,11 @@ export const IPC = {
 	windowOpenChat: "orc:window:open-chat",
 	windowGetChatWindows: "orc:window:get-chat-windows",
 	windowChatWindows: "orc:window:chat-windows",
+	notificationsGet: "orc:notifications:get",
+	notificationsUpdate: "orc:notifications:update",
+	shownChat: "orc:notifications:shown-chat",
+	chatToOpen: "orc:notifications:chat-to-open",
+	takeChatToOpen: "orc:notifications:take-chat-to-open",
 	updateGetState: "orc:update:get-state",
 	updateState: "orc:update:state",
 	updateCheck: "orc:update:check",
