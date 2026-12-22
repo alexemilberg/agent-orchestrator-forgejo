@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonState } from "../shared/bridge";
 import { daemonOf } from "../shared/daemon-ids";
+import { getBridge } from "./bridge";
 import { useAllSessions, useDaemons, useProjects, useSchedules, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
@@ -173,6 +174,21 @@ export function App() {
 		setNotice(null);
 		setAddOpen(true);
 	};
+
+	// A clicked notification: show its chat. Also asked on mount, for a window
+	// the click opened.
+	const showChat = useRef(openSession);
+	showChat.current = (projectId, id) => go(() => openSession(projectId, id));
+	useEffect(() => {
+		const take = () =>
+			void getBridge()
+				.takeChatToOpen()
+				.then((chat) => {
+					if (chat) showChat.current(chat.projectId, chat.sessionId);
+				});
+		take();
+		return getBridge().onChatToOpen(take);
+	}, []);
 
 	/** Registers a folder (picked, browsed or just cloned) and opens its project. */
 	const registerProject: RegisterProject = async (daemonId, path, extra) => {

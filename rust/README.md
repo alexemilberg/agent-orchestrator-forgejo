@@ -564,6 +564,14 @@ one run, without touching the saved choices; Settings cannot change them then.
 A `connection.json` from before several daemons reads as the one daemon it
 had chosen.
 
+**Notifications.** While no orc window is focused, the desktop app shows a
+system notification when a chat asks for approval or has a question, and when
+its work finishes or fails (not when you interrupt it). Clicking one opens the
+chat; one that no longer holds (answered, working again) is taken back. It
+covers every connected daemon, for as long as the app runs. Settings →
+Notifications switches each kind off. `desktop/src/main/chat-notifier.ts`
+decides, from the change stream.
+
 The desktop app starts its own daemon from `rust/target/debug` (or
 `target/release`) on a free port:
 
@@ -714,7 +722,7 @@ starts.
 | `~/.orc/data/orc.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `orcd` is refused, not downgraded |
 | `~/.orc/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
 | `~/.orc/logs/daemon.log` | Daemon stderr, when started by the desktop app |
-| `~/.orc/electron/` | The packaged desktop app's Electron profile, with `connection.json`: whether this computer's daemon runs, and the saved servers (each switched on or off, with its token encrypted) |
+| `~/.orc/electron/` | The packaged desktop app's Electron profile, with `connection.json`: whether this computer's daemon runs, and the saved servers (each switched on or off, with its token encrypted), and `notifications.json`: what it notifies about |
 | `~/.orc/updater/` | The packaged app's updater: downloaded updates and its `app-update.yml` |
 | `~/.orc/dev/` | Development desktop runs: their own daemon home and Electron profile (`dev/electron`) |
 

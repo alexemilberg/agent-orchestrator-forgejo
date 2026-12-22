@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type OrcBridge, type ChangeEvent, type CloneEvent, type CloneInput, type ConnectionChange, type ConnectionResult, type ConnectionsView, type DaemonInfo, type DaemonRequest, type UpdateState } from "./shared/bridge";
 import type { ChatWindowTarget } from "./shared/chat-window";
+import type { ChatToOpen, NotificationSettings } from "./shared/notifications";
 import type { OpenInResult, OpenTargets } from "./shared/open-in";
 import type { WindowTheme } from "./shared/window-theme";
 import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./shared/window-chrome";
@@ -61,6 +62,16 @@ const bridge: OrcBridge = {
 		ipcRenderer.on(IPC.windowChatWindows, handler);
 		return () => {
 			ipcRenderer.removeListener(IPC.windowChatWindows, handler);
+		};
+	},
+	getNotificationSettings: () => ipcRenderer.invoke(IPC.notificationsGet) as Promise<NotificationSettings>,
+	setNotificationSettings: (settings: NotificationSettings) => ipcRenderer.invoke(IPC.notificationsSet, settings) as Promise<void>,
+	takeChatToOpen: () => ipcRenderer.invoke(IPC.takeChatToOpen) as Promise<ChatToOpen | null>,
+	onChatToOpen: (listener) => {
+		const handler = () => listener();
+		ipcRenderer.on(IPC.chatToOpen, handler);
+		return () => {
+			ipcRenderer.removeListener(IPC.chatToOpen, handler);
 		};
 	},
 	getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState) as Promise<UpdateState>,

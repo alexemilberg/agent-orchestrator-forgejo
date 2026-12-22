@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChangeEvent } from "../shared/bridge";
+import { ChatNotifier, plainText, type ChatNotice } from "./chat-notifier";
+
+const START = Date.parse("2026-01-01T10:00:00Z");
+const at = (ms: number) => new Date(START + ms).toISOString();
+
+function setup() {
+	const state = {
+		focused: false,
+		settings: { needsInput: true, finished: true },
+		session: { displayName: "Fix login", isTerminated: false } as Record<string, unknown>,
+		turns: [] as unknown[],
+		messages: [] as unknown[],
+		activities: [] as unknown[],
+	};
+	const shown: ChatNotice[] = [];
+	const dismissed: string[] = [];
+	const get = vi.fn(async (_daemon: string, path: string): Promise<unknown> =>
+		path.endsWith("/conversation") ? { turns: state.turns, messages: state.messages, activities: state.activities } : { session: state.session },
+	);
+	const notifier = new ChatNotifier({
+		settings: () => state.settings,
+		focused: () => state.focused,
+		get,
+		show: (notice) => shown.push(notice),
+		dismiss: (id) => dismissed.push(id),
+	});
+	let seq = 0;
+	const send = (activity: string, ms: number, extra: Partial<ChangeEvent> = {}, isTerminated = false) =>
+		notifier.onEvent({ daemonId: "local", seq: ++seq, projectId: "orc", sessionId: "orc-1", type: "session_updated", payload: { activity, isTerminated }, createdAt: at(ms), ...extra });
+	return { state, shown, dismissed, get, notifier, send };
+}
+
+const settle = () => vi.advanceTimersByTimeAsync(2_000);
+const turn = (state: string, ms: number, extra = {}) => ({ id: "t1", state, completedAt: at(ms), ...extra });
+const approval = (id: string, summary: string, extra = {}) => ({ id, activityKind: "approval", status: "pending", summary, ...extra });
+
+describe("ChatNotifier", () => {
+	beforeEach(() => void vi.useFakeTimers());
+	afterEach(() => void vi.useRealTimers());
+
+	it("tells that a turn finished, with the reply", async () => {
+		const t = setup();
+		t.send("active", 0);
+		t.state.turns = [turn("completed", 5_000)];
+		t.state.messages = [
+			{ role: "user", turnId: "t1", text: "go" },
+			{ role: "assistant", turnId: "t1", text: "**Done.**\n\nAll tests pass." },
+		];
+		t.send("idle", 5_000);
+		await settle();
+		expect(t.shown).toEqual([{ chat: { projectId: "local:orc", sessionId: "local:orc-1" }, title: "Fix login", body: "Finished: Done. All tests pass." }]);
+	});
+
+	it("tells why a turn failed, also when the agent exited", async () => {
+		const t = setup();
+		t.send("active", 0);
+		t.state.turns = [turn("failed", 100, { errorMessage: "The agent stopped: code 1." })];
+		t.send("exited", 100);
+		await settle();
+		expect(t.shown.map((n) => n.body)).toEqual(["Failed: The agent stopped: code 1."]);
+	});
+
+	it("waits for the last queued turn", async () => {
+		const t = setup();
+		t.send("active", 0);
+		t.state.turns = [turn("completed", 100)];
+		t.send("idle", 100);
+		t.send("active", 101);
+		await settle();
+		expect(t.shown).toEqual([]);
+		t.state.turns = [turn("completed", 100), turn("completed", 9_000, { id: "t2" })];
+		t.send("idle", 9_000);
+		await settle();
+		expect(t.shown).toHaveLength(1);
+	});
+
+	it("says nothing when an agent only starts, or a turn was interrupted", async () => {
+		const t = setup();
+		t.state.turns = [turn("completed", -60_000)];
+		t.send("starting", 0);
+		t.send("idle", 500);
+		await settle();
+		t.send("active", 5_000);
+		t.state.turns = [turn("interrupted", 6_000)];
+		t.send("idle", 6_000);
+		await settle();
+		expect(t.shown).toEqual([]);
+	});
+
+	it("still tells when the resting chat changes again before the look", async () => {
+		const t = setup();
+		t.send("active", 0);
+		t.state.turns = [turn("completed", 100)];
+		t.send("idle", 100);
+		// Its title arrives.
+		t.send("idle", 200);
+		await settle();
+		expect(t.shown).toHaveLength(1);
+	});
+
+	it("tells about each approval once, and takes it back once answered", async () => {
+		const t = setup();
+		t.send("active", 0);
+		t.state.activities = [approval("a1", "npm install")];
+		t.send("waiting_input", 100);
+		await settle();
+		t.send("waiting_input", 200);
+		await settle();
+		expect(t.shown.map((n) => n.body)).toEqual(["Needs your approval: npm install"]);
+		t.state.activities = [approval("a1", "npm install"), approval("a2", "git push")];
+		t.send("waiting_input", 300);
+		await settle();
+		expect(t.shown.at(-1)?.body).toBe("Needs your approval: git push");
+		t.dismissed.length = 0;
+		t.send("active", 400);
+		expect(t.dismissed).toEqual(["local:orc-1"]);
+	});
+
+	it("shows the question the agent asks", async () => {
+		const t = setup();
+		t.state.activities = [approval("a1", "AskUserQuestion", { detail: { questions: [{ question: "Which database?", options: [] }] } })];
+		t.send("waiting_input", 0);
+		await settle();
+		expect(t.shown.map((n) => n.body)).toEqual(["Asks: Which database?"]);
+	});
+
+	it("stays quiet while the app is focused, also later about the same approval", async () => {
+		const t = setup();
+		t.state.focused = true;
+		t.state.activities = [approval("a1", "npm install")];
+		t.send("waiting_input", 0);
+		await settle();
+		t.state.focused = false;
+		t.send("waiting_input", 100);
+		await settle();
+		t.state.focused = true;
+		t.state.turns = [turn("completed", 200)];
+		t.send("idle", 200);
+		await settle();
+		expect(t.shown).toEqual([]);
+	});
+
+	it("follows the settings", async () => {
+		const t = setup();
+		t.state.settings = { needsInput: false, finished: false };
+		t.state.activities = [approval("a1", "npm install")];
+		t.send("waiting_input", 0);
+		await settle();
+		t.state.turns = [turn("completed", 200)];
+		t.send("idle", 200);
+		await settle();
+		expect(t.shown).toEqual([]);
+	});
+
+	it("says nothing about a chat ended, marked done or on a removed daemon", async () => {
+		const t = setup();
+		t.state.turns = [turn("completed", 100)];
+		t.send("active", 0);
+		t.send("exited", 100, {}, true);
+		await settle();
+		t.state.session = { displayName: "x", isTerminated: false, endsAt: at(0) };
+		t.send("active", 0);
+		t.send("idle", 100);
+		await settle();
+		t.state.session = { displayName: "x", isTerminated: false };
+		t.send("active", 0);
+		t.send("idle", 100);
+		t.notifier.removeDaemon("local");
+		await settle();
+		expect(t.shown).toEqual([]);
+	});
+
+	it("drops a look overtaken while it reads", async () => {
+		const t = setup();
+		t.send("active", 0);
+		t.state.turns = [turn("completed", 100)];
+		t.get.mockImplementation(async (_d, path) => {
+			await new Promise((resolve) => setTimeout(resolve, 500));
+			return path.endsWith("/conversation") ? { turns: t.state.turns, messages: [], activities: [] } : { session: t.state.session };
+		});
+		t.send("idle", 100);
+		await vi.advanceTimersByTimeAsync(1_100);
+		t.send("active", 1_100);
+		await settle();
+		expect(t.shown).toEqual([]);
+	});
+
+	it("names a plain chat without a project, and one without a title", async () => {
+		const t = setup();
+		t.state.session = { displayName: " ", isTerminated: false };
+		t.send("active", 0, { projectId: "" });
+		t.state.turns = [turn("completed", 100)];
+		t.send("idle", 100, { projectId: "" });
+		await settle();
+		expect(t.shown).toEqual([{ chat: { projectId: "", sessionId: "local:orc-1" }, title: "Chat", body: "Finished" }]);
+	});
+});
+
+describe("plainText", () => {
+	it("drops markdown and folds to one short line", () => {
+		expect(plainText("# Title\n\n- see [the docs](https://x.y) and `snake_case`")).toBe("Title see the docs and snake_case");
+		expect([...plainText("é".repeat(500))]).toHaveLength(180);
+	});
+});

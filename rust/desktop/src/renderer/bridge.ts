@@ -1,6 +1,7 @@
 import type { OrcBridge, ChangeEvent, CloneEvent, ConnectionsView, DaemonInfo, DaemonRequest, DaemonResponse, DaemonState, Project, UpdatePhase, UpdateState } from "../shared/bridge";
 import { LOCAL_DAEMON } from "../shared/daemon-ids";
 import { chatWindowQuery } from "../shared/chat-window";
+import { DEFAULT_NOTIFICATIONS } from "../shared/notifications";
 import type { OpenTarget } from "../shared/open-in";
 import type { DesktopWindowState } from "../shared/window-chrome";
 import { createPreviewChats } from "./preview-chats";
@@ -213,7 +214,15 @@ function previewBridge(): OrcBridge {
 		updateListeners.forEach((l) => l(update));
 	};
 
+	let notifications = DEFAULT_NOTIFICATIONS;
+
 	return {
+		getNotificationSettings: async () => notifications,
+		setNotificationSettings: async (settings) => {
+			notifications = settings;
+		},
+		takeChatToOpen: async () => null,
+		onChatToOpen: () => () => {},
 		getUpdateState: async () => update,
 		onUpdateState: (listener) => {
 			updateListeners.add(listener);

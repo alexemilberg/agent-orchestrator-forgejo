@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { MessageSquare, Palette, Server, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
+import { Bell, MessageSquare, Palette, Server, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/select";
@@ -12,15 +12,17 @@ import { chooseOpenInDefault, chooseOpenInTerminal, loadOpenTargets, useOpenTarg
 import { preferredTarget } from "../../shared/open-in";
 import { MODES, ThemeSwatch } from "./AppearanceMenu";
 import { AppIcon } from "./OpenInButton";
+import { NotificationsSection } from "./NotificationSettings";
 import { ServerSection } from "./ServerSettings";
 import { permissionIcon } from "./ComposerSettings";
 import { APPROVAL_MODES, APPROVAL_MODE_LABELS, setChatDefaults, useChatDefaults, type ApprovalMode } from "../lib/chat-defaults";
 
-type SectionId = "appearance" | "chats" | "server" | "open-in";
+type SectionId = "appearance" | "chats" | "notifications" | "server" | "open-in";
 
 const SECTIONS: { id: SectionId; label: string; Icon: LucideIcon }[] = [
 	{ id: "appearance", label: "Appearance", Icon: Palette },
 	{ id: "chats", label: "Chats", Icon: MessageSquare },
+	{ id: "notifications", label: "Notifications", Icon: Bell },
 	{ id: "server", label: "Servers", Icon: Server },
 	{ id: "open-in", label: "Open in", Icon: SquareArrowOutUpRight },
 ];
@@ -134,7 +136,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 							</nav>
 						</aside>
 						<div className="settings-dialog-body @container/pane flex min-h-0 flex-col gap-6 overflow-y-auto px-3 pt-3 pb-4 [grid-area:body] @xl/settings:px-4 @xl/settings:pt-0">
-							{section === "appearance" ? <AppearanceSection /> : section === "chats" ? <ChatsSection /> : section === "server" ? <ServerSection /> : <OpenInSection />}
+							{section === "appearance" ? <AppearanceSection /> : section === "chats" ? <ChatsSection /> : section === "notifications" ? <NotificationsSection /> : section === "server" ? <ServerSection /> : <OpenInSection />}
 						</div>
 					</div>
 				</DialogPrimitive.Content>

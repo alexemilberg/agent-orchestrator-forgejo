@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, Notification, safeStorage, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -8,7 +8,9 @@ import path from "node:path";
 import { APP_ID } from "./shared/app-id";
 import { IPC, type ChangeEvent, type CloneEvent, type ConnectionChange, type ConnectionResult, type ConnectionsView, type SessionView } from "./shared/bridge";
 import { LOCAL_DAEMON, splitQualified, validDaemonId } from "./shared/daemon-ids";
+import { parseNotificationSettings, type ChatToOpen, type NotificationSettings } from "./shared/notifications";
 import { validateOpenInRequest, validateTargetId, type OpenInResult } from "./shared/open-in";
+import { ChatNotifier, type ChatNotice } from "./main/chat-notifier";
 import { launchCommand } from "./main/launch-command";
 import { readNativeAppIcon } from "./main/native-app-icon";
 import { createOpenIn } from "./main/open-in";
@@ -129,7 +131,13 @@ const daemons = new DaemonHub({
 			return;
 		}
 		if (!stream) {
-			stream = new EventStream({ onEvent: (event: ChangeEvent) => broadcast(IPC.event, { ...event, daemonId: id }) });
+			stream = new EventStream({
+				onEvent: (raw: ChangeEvent) => {
+					const event = { ...raw, daemonId: id };
+					broadcast(IPC.event, event);
+					notifier.onEvent(event);
+				},
+			});
 			eventStreams.set(id, stream);
 		}
 		// The address goes into the source: another server under the same id starts again from its head.
@@ -138,9 +146,78 @@ const daemons = new DaemonHub({
 	onRemoved: (id) => {
 		eventStreams.get(id)?.stop();
 		eventStreams.delete(id);
+		notifier.removeDaemon(id);
 	},
 	onList: (list) => broadcast(IPC.daemonsChanged, list),
 });
+
+/** Under userData, which is pinned under ~/.orc. */
+function notificationsFile(): string {
+	return path.join(app.getPath("userData"), "notifications.json");
+}
+
+let notificationSettings: NotificationSettings = readNotificationSettings();
+
+function readNotificationSettings(): NotificationSettings {
+	try {
+		return parseNotificationSettings(JSON.parse(readFileSync(notificationsFile(), "utf8")));
+	} catch {
+		return parseNotificationSettings(null);
+	}
+}
+
+/** The notification each chat has up, by qualified id. Held here: a collected one loses its click. */
+const notifications = new Map<string, Notification>();
+
+function dismissNotification(sessionId: string): void {
+	const shown = notifications.get(sessionId);
+	notifications.delete(sessionId);
+	shown?.close();
+}
+
+function showNotification({ chat, title, body }: ChatNotice): void {
+	dismissNotification(chat.sessionId);
+	if (!Notification.isSupported()) return;
+	const notification = new Notification({ title, body, icon: process.platform === "linux" ? windowIconPath() : undefined });
+	notifications.set(chat.sessionId, notification);
+	notification.on("click", () => {
+		dismissNotification(chat.sessionId);
+		showChat(chat);
+	});
+	notification.on("failed", (_event, error) => console.error("[notifications] could not show", error));
+	notification.show();
+}
+
+const notifier = new ChatNotifier({
+	settings: () => notificationSettings,
+	focused: () => BrowserWindow.getFocusedWindow() !== null,
+	get: async (daemonId, requestPath) => {
+		const res = await daemons.request(daemonId, { method: "GET", path: requestPath });
+		return res.ok ? res.body : null;
+	},
+	show: showNotification,
+	dismiss: dismissNotification,
+});
+
+/** The chat a clicked notification asks for, until the main window takes it. */
+let chatToOpen: ChatToOpen | null = null;
+
+/** Brings a chat forward: its own window if it has one, else the main window (opened again if closed). */
+function showChat(chat: ChatToOpen): void {
+	const own = chatWindows.get(chat.sessionId);
+	if (own && !own.isDestroyed()) {
+		bringForward(own);
+		return;
+	}
+	chatToOpen = chat;
+	if (mainWindow && !mainWindow.isDestroyed()) {
+		bringForward(mainWindow);
+		// One still loading misses this, and asks once it has loaded.
+		mainWindow.webContents.send(IPC.chatToOpen);
+	} else {
+		createMainWindow();
+	}
+}
 
 /** Under userData, which is pinned under ~/.orc. */
 function connectionFilePath(): string {
@@ -313,6 +390,25 @@ ipcMain.handle(IPC.connectionsUpdate, async (event, raw: unknown): Promise<Conne
 		default:
 			return { ok: false, message: "Unknown connection change." };
 	}
+});
+
+ipcMain.handle(IPC.notificationsGet, (event) => {
+	senderWindow(event);
+	return notificationSettings;
+});
+
+ipcMain.handle(IPC.notificationsSet, async (event, raw: unknown) => {
+	senderWindow(event);
+	const next = parseNotificationSettings(raw);
+	await writeFile(notificationsFile(), `${JSON.stringify(next, null, 2)}\n`);
+	notificationSettings = next;
+});
+
+ipcMain.handle(IPC.takeChatToOpen, (event) => {
+	if (senderWindow(event) !== mainWindow) return null;
+	const chat = chatToOpen;
+	chatToOpen = null;
+	return chat;
 });
 
 ipcMain.handle(IPC.updateGetState, (event) => {
@@ -766,5 +862,7 @@ app.on("before-quit", (event) => {
 	event.preventDefault();
 	updater.stop();
 	stopEventStreams();
+	// Nothing is left to answer a click on them.
+	for (const sessionId of [...notifications.keys()]) dismissNotification(sessionId);
 	void daemons.stopAll().finally(() => app.quit());
 });
