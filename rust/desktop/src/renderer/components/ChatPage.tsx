@@ -62,9 +62,11 @@ import {
 	saveInspectorPrefs,
 	withSectionToggled,
 	withSessionOpen,
+	withTab,
 	withWidth,
 	type InspectorPrefsFile,
 	type InspectorSection,
+	type RailTab,
 	type RailView,
 } from "../lib/inspector-prefs";
 import { ChatInspector } from "./ChatInspector";
@@ -136,6 +138,16 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 				.join(","),
 		[conversation?.activities],
 	);
+	// Any finished step (a command may commit) or turn can change what git says.
+	const gitKey = useMemo(
+		() =>
+			[
+				...(conversation?.activities ?? []).filter((a) => a.activityKind !== "reasoning" && a.activityKind !== "plan").map((a) => `${a.id}:${a.status}`),
+				...(conversation?.turns ?? []).map((t) => `${t.id}:${t.state}`),
+			].join(","),
+		[conversation?.activities, conversation?.turns],
+	);
+	const openUncommitted = (path: string) => setTabs((s) => openDiff(s, { path, display: path, uncommitted: true }));
 	const openFile = (path: string, turnId?: string) => {
 		const index = turnId ? (conversation?.turns.findIndex((t) => t.id === turnId) ?? -1) : -1;
 		setTabs((s) => openDiff(s, { path, display: displayPath(path, root), turnId, turnNumber: index >= 0 ? index + 1 : undefined }));
@@ -273,7 +285,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					</div>
 					{activeDiff ? (
 						<div role="tabpanel" aria-label={`${activeDiff.display}, ${scopeLabel(activeDiff)}`} className="absolute inset-0 z-10 flex flex-col bg-background">
-							<FileDiffView key={activeDiff.key} sessionId={session.id} tab={activeDiff} refreshKey={editsKey} />
+							<FileDiffView key={activeDiff.key} sessionId={session.id} tab={activeDiff} refreshKey={activeDiff.uncommitted ? gitKey : editsKey} />
 						</div>
 					) : null}
 				</div>
@@ -286,12 +298,16 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					session={session}
 					conversation={conversation}
 					width={rail.width}
+					tab={rail.tab}
+					onSelectTab={rail.setTab}
 					sections={rail.sections}
 					onToggleSection={rail.toggleSection}
 					onResize={rail.setWidth}
 					onResizeEnd={rail.saveWidth}
 					onJump={jumpFromRail}
 					onOpenFile={(path) => openFile(path)}
+					onOpenUncommitted={openUncommitted}
+					gitKey={gitKey}
 					onClose={() => rail.setOpen(false)}
 				/>
 			) : null}
@@ -309,8 +325,8 @@ function prefsStorage(): Storage | null {
 }
 
 /**
- * This chat's details rail: whether it is open, which sections are open, and
- * the shared width. Open and the sections are read again when the chat
+ * This chat's details rail: whether it is open, which view and which
+ * sections it shows, and the shared width. All but the width are read again when the chat
  * changes, so one chat cannot carry another's rail across.
  */
 function useSessionRail(sessionId: string, createdAt: string) {
@@ -352,6 +368,7 @@ function useSessionRail(sessionId: string, createdAt: string) {
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, []);
+	const setTab = (tab: RailTab) => commit((prefs) => withTab(prefs, chat, tab), { ...latest.current, tab });
 	const toggleSection = (section: InspectorSection) => {
 		const sections = { ...latest.current.sections, [section]: !latest.current.sections[section] };
 		commit((prefs) => withSectionToggled(prefs, chat, section), { ...latest.current, sections });
@@ -371,7 +388,7 @@ function useSessionRail(sessionId: string, createdAt: string) {
 		if (stored !== prev) saveInspectorPrefs(storage, stored);
 	};
 
-	return { open: view.open, width: view.width, sections: view.sections, setOpen, toggleSection, setWidth, saveWidth };
+	return { open: view.open, width: view.width, tab: view.tab, sections: view.sections, setOpen, setTab, toggleSection, setWidth, saveWidth };
 }
 
 /** Each chat's tabs for this run of the app, so leaving a chat and coming back keeps them. */

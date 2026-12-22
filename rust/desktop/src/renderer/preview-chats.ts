@@ -14,6 +14,7 @@ import type {
 	ModelsResponse,
 	SessionView,
 	TurnSettings,
+	WorkspaceGit,
 } from "../shared/bridge";
 
 /** What Claude Code offers, roughly (the real list comes from the agent). */
@@ -265,6 +266,13 @@ export function createPreviewChats(emit: Emit) {
 				}
 				return ok(200, { session: chat.view });
 			}
+			if (parts[2] === "workspace" && parts[3] === "git" && req.method === "GET") {
+				if (parts.length === 4) return ok(200, previewGit(chat));
+				const path = new URLSearchParams(query).get("path") ?? "";
+				const file = previewGit(chat).files.find((f) => f.path === path);
+				const edit = previewFileDiff(chat.conv, path).edits[0];
+				return ok(200, { path, status: file?.status, oldText: edit?.oldText, newText: edit?.status === "deleted" ? undefined : edit?.newText, omitted: file && !edit ? true : undefined });
+			}
 			if (parts[2] !== "conversation") return notFound();
 			if (parts.length === 3) return ok(200, structuredClone(chat.conv));
 			if (parts[3] === "models" && req.method === "GET") return ok(200, { ...CATALOG, selected: chat.conv.settings ?? {} });
@@ -322,6 +330,25 @@ export function createPreviewChats(emit: Emit) {
 			return notFound();
 		},
 	};
+}
+
+/** Made-up git state: the seeded chat has a few commits and some uncommitted files; a new one is clean. */
+function previewGit(chat: Chat): WorkspaceGit {
+	const files = (chat.conv.turns[0]?.diff?.files ?? []).slice(0, 5).map((f) => ({
+		path: f.path.split(`/${chat.view.id}/`)[1] ?? f.path,
+		status: f.status === "added" ? "untracked" : f.status,
+		additions: f.additions,
+		deletions: f.deletions,
+	}));
+	const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+	const commits = files.length
+		? [
+				{ sha: "9f3c1e7ab2d04c55", subject: "test(parser): cover empty and whitespace-only input", author: "me", at: ago(4), additions: 25, deletions: 0 },
+				{ sha: "41d8a90be7730f12", subject: "fix(parser): return the default tree for empty input", author: "me", at: ago(22), additions: 12, deletions: 3 },
+				{ sha: "c07b5512fe9a6d38", subject: "refactor: split the tokenizer out of lib.rs", author: "me", at: ago(51), additions: 184, deletions: 171 },
+			]
+		: [];
+	return { branch: chat.view.branch, base: { ref: "refs/remotes/origin/main", sha: "0123abcd" }, files, filesTotal: files.length, commits, commitsTotal: commits.length };
 }
 
 /** Made-up edits for a file the seeded chat changed, shaped by its turn's counts. */

@@ -4115,3 +4115,39 @@ async fn running_a_schedule_now_and_continuing_a_chat() {
     );
     d.stop().await;
 }
+
+#[tokio::test]
+async fn a_chat_reports_its_uncommitted_files_and_commits() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "gitty").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    let view = session(&d, &sid).await;
+    let dir = PathBuf::from(view["workspacePath"].as_str().unwrap());
+    std::fs::write(dir.join("done.txt"), "a\n").unwrap();
+    git(&dir, &["add", "done.txt"]);
+    git(&dir, &["commit", "-q", "-m", "feat: done"]);
+    std::fs::write(dir.join("done.txt"), "a\nb\n").unwrap();
+
+    let get = async |path: String| d.json(reqwest::Method::GET, path, None).await;
+    let (status, body) = get(format!("/sessions/{sid}/workspace/git")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["branch"], view["branch"]);
+    assert_eq!(body["base"]["ref"], view["workspace"]["base"]["ref"]);
+    assert_eq!(body["commitsTotal"], 1);
+    assert_eq!(body["commits"][0]["subject"], "feat: done");
+    assert_eq!(
+        body["files"],
+        json!([{ "path": "done.txt", "status": "modified", "additions": 1, "deletions": 0 }])
+    );
+
+    let (status, body) = get(format!("/sessions/{sid}/workspace/git/file?path=done.txt")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["newText"], "a\nb\n");
+    let (status, _) = get(format!("/sessions/{sid}/workspace/git/file")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get("/sessions/nope/workspace/git".into()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    d.stop().await;
+}
