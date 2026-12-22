@@ -16,6 +16,7 @@ describe("chat tabs", () => {
 	it("keeps a turn's diff apart from the whole chat's", () => {
 		const both = openDiff(openDiff(NO_TABS, a), { ...a, turnId: undefined, turnNumber: undefined });
 		expect(both.tabs).toHaveLength(2);
+		expect(openDiff(both, { ...b, display: a.display, uncommitted: true }).tabs).toHaveLength(3);
 	});
 
 	it("closing the selected tab selects its left neighbour, or the chat", () => {
@@ -39,5 +40,6 @@ describe("chat tabs", () => {
 		expect(fileName("README.md")).toBe("README.md");
 		expect(scopeLabel({ turnId: "t", turnNumber: 3 })).toBe("turn 3");
 		expect(scopeLabel({})).toBe("all turns");
+		expect(scopeLabel({ uncommitted: true })).toBe("uncommitted");
 	});
 });

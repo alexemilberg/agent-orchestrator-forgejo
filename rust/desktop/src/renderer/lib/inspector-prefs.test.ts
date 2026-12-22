@@ -13,6 +13,7 @@ import {
 	sessionRail,
 	withSectionToggled,
 	withSessionOpen,
+	withTab,
 	withWidth,
 } from "./inspector-prefs";
 
@@ -39,7 +40,7 @@ describe("parseInspectorPrefs", () => {
 	it("starts closed, at the default width, with every section open", () => {
 		const prefs = parseInspectorPrefs(null);
 		expect(prefs).toEqual({ width: INSPECTOR_DEFAULT_WIDTH, sessions: {} });
-		expect(sessionRail(prefs, chatA)).toEqual({ open: false, sections: defaultSections() });
+		expect(sessionRail(prefs, chatA)).toEqual({ open: false, tab: "overview", sections: defaultSections() });
 		expect(sessionRail(prefs, newChat).open).toBe(false);
 	});
 
@@ -64,7 +65,7 @@ describe("parseInspectorPrefs", () => {
 				},
 			}),
 		);
-		expect(sessionRail(prefs, chatA)).toEqual({ open: true, sections: { ...defaultSections(), plan: false } });
+		expect(sessionRail(prefs, chatA)).toEqual({ open: true, tab: "overview", sections: { ...defaultSections(), plan: false } });
 		// A record with no open flag is closed.
 		expect(sessionRail(prefs, chatB).open).toBe(false);
 		expect(sessionRail(prefs, chatB).sections.workspace).toBe(false);
@@ -80,7 +81,7 @@ describe("upgrading from the shared open flag", () => {
 		const prefs = parseInspectorPrefs(JSON.stringify({ open: true, width: 360 }), UPGRADE);
 		expect(prefs.width).toBe(360);
 		expect(prefs.openBefore).toBe(UPGRADE);
-		expect(sessionRail(prefs, oldChat)).toEqual({ open: true, sections: defaultSections() });
+		expect(sessionRail(prefs, oldChat)).toEqual({ open: true, tab: "overview", sections: defaultSections() });
 		expect(sessionRail(prefs, newChat).open).toBe(false);
 		expect(sessionRail(prefs, chatA).open).toBe(false);
 	});
@@ -95,7 +96,7 @@ describe("upgrading from the shared open flag", () => {
 			UPGRADE,
 		);
 		expect(sessionRail(prefs, oldChat).open).toBe(false);
-		expect(sessionRail(prefs, { id: "legacy" })).toEqual({ open: true, sections: { ...defaultSections(), plan: false } });
+		expect(sessionRail(prefs, { id: "legacy" })).toEqual({ open: true, tab: "overview", sections: { ...defaultSections(), plan: false } });
 	});
 
 	it("needs no stamp when the old flag was closed", () => {
@@ -147,6 +148,7 @@ describe("per-chat rail changes", () => {
 		prefs = withSectionToggled(prefs, chatA, "activity");
 		expect(sessionRail(prefs, chatA)).toEqual({
 			open: false,
+			tab: "overview",
 			sections: { ...defaultSections(), files: false, activity: false },
 		});
 		expect(sessionRail(prefs, chatB).sections).toEqual(defaultSections());
@@ -185,9 +187,9 @@ describe("per-chat rail changes", () => {
 		saveInspectorPrefs(store, prefs);
 		expect(store.getItem(INSPECTOR_PREFS_KEY)).toBe(serializeInspectorPrefs(prefs));
 		const loaded = loadInspectorPrefs(store);
-		expect(railView(loaded, chatA)).toEqual({ width: 410, open: true, sections: { ...defaultSections(), workspace: false } });
-		expect(railView(loaded, chatB)).toEqual({ width: 410, open: false, sections: { ...defaultSections(), status: false } });
-		expect(railView(loaded, chatC)).toEqual({ width: 410, open: false, sections: defaultSections() });
+		expect(railView(loaded, chatA)).toEqual({ width: 410, open: true, tab: "overview", sections: { ...defaultSections(), workspace: false } });
+		expect(railView(loaded, chatB)).toEqual({ width: 410, open: false, tab: "overview", sections: { ...defaultSections(), status: false } });
+		expect(railView(loaded, chatC)).toEqual({ width: 410, open: false, tab: "overview", sections: defaultSections() });
 	});
 
 	it("keeps working when storage cannot be read or written", () => {
@@ -202,5 +204,15 @@ describe("per-chat rail changes", () => {
 		expect(loadInspectorPrefs(broken)).toEqual(parseInspectorPrefs(null));
 		expect(() => saveInspectorPrefs(broken, parseInspectorPrefs(null))).not.toThrow();
 		expect(loadInspectorPrefs(null)).toEqual(parseInspectorPrefs(null));
+	});
+
+	it("remembers each chat's view, even while the rail is closed", () => {
+		const prefs = withTab(parseInspectorPrefs(null), chatA, "changes");
+		const loaded = parseInspectorPrefs(serializeInspectorPrefs(prefs));
+		expect(sessionRail(loaded, chatA)).toMatchObject({ open: false, tab: "changes" });
+		expect(sessionRail(loaded, chatB).tab).toBe("overview");
+		expect(withTab(loaded, chatA, "changes")).toBe(loaded);
+		expect(withTab(loaded, chatA, "overview").sessions).toEqual({});
+		expect(sessionRail(parseInspectorPrefs(JSON.stringify({ sessions: { "chat-a": { open: true, tab: "nope" } } })), chatA).tab).toBe("overview");
 	});
 });

@@ -1,7 +1,7 @@
 /**
  * The details rail's saved choices. How wide it is is one preference for the
- * whole window. Whether it is open, and which of its sections are open,
- * belongs to the chat: leaving one and coming back shows it as it was left.
+ * whole window. Whether it is open, which view it shows and which sections are
+ * open belongs to the chat: leaving one and coming back shows it as it was left.
  * A new chat starts with the rail closed.
  *
  * Older builds stored a shared top-level open flag, and a chat that matched it
@@ -15,8 +15,12 @@ export const INSPECTOR_MIN_WIDTH = 240;
 export const INSPECTOR_MAX_WIDTH = 520;
 export const INSPECTOR_DEFAULT_WIDTH = 300;
 
-export const INSPECTOR_SECTIONS = ["status", "plan", "files", "activity", "workspace"] as const;
+export const INSPECTOR_SECTIONS = ["status", "plan", "files", "activity", "workspace", "uncommitted", "commits"] as const;
 export type InspectorSection = (typeof INSPECTOR_SECTIONS)[number];
+
+/** The rail's views; the first is the default. */
+export const RAIL_TABS = ["overview", "changes"] as const;
+export type RailTab = (typeof RAIL_TABS)[number];
 
 /** The chat a rail belongs to. `createdAt` decides its default for chats from before the upgrade. */
 export interface RailChat {
@@ -26,6 +30,7 @@ export interface RailChat {
 
 export interface SessionRail {
 	open: boolean;
+	tab: RailTab;
 	sections: Record<InspectorSection, boolean>;
 }
 
@@ -39,13 +44,14 @@ export interface InspectorPrefsFile {
 export interface RailView {
 	width: number;
 	open: boolean;
+	tab: RailTab;
 	sections: Record<InspectorSection, boolean>;
 }
 
 type PrefsStorage = Pick<Storage, "getItem" | "setItem">;
 
 export function defaultSections(): Record<InspectorSection, boolean> {
-	return { status: true, plan: true, files: true, activity: true, workspace: true };
+	return { status: true, plan: true, files: true, activity: true, workspace: true, uncommitted: true, commits: true };
 }
 
 export function clampInspectorWidth(value: unknown): number {
@@ -87,21 +93,28 @@ export function defaultOpen(prefs: InspectorPrefsFile, chat: RailChat): boolean 
 
 export function sessionRail(prefs: InspectorPrefsFile, chat: RailChat): SessionRail {
 	const stored = prefs.sessions[chat.id];
-	if (!stored) return { open: defaultOpen(prefs, chat), sections: defaultSections() };
-	return { open: stored.open, sections: { ...stored.sections } };
+	if (!stored) return { open: defaultOpen(prefs, chat), tab: RAIL_TABS[0], sections: defaultSections() };
+	return { ...stored, sections: { ...stored.sections } };
 }
 
 export function railView(prefs: InspectorPrefsFile, chat: RailChat): RailView {
 	const rail = sessionRail(prefs, chat);
-	return { width: prefs.width, open: rail.open, sections: rail.sections };
+	return { width: prefs.width, ...rail };
 }
 
-/** Remembers whether this chat's rail is open. A chat put back to its default, with every section open, drops its record. */
+/** Remembers whether this chat's rail is open. A chat put back to its defaults drops its record. */
 export function withSessionOpen(prefs: InspectorPrefsFile, chat: RailChat, open: boolean): InspectorPrefsFile {
 	if (!chat.id) return prefs;
 	const current = sessionRail(prefs, chat);
 	if (current.open === open) return prefs;
-	return remember(prefs, chat, { open, sections: current.sections });
+	return remember(prefs, chat, { ...current, open });
+}
+
+/** Remembers which view this chat's rail shows. */
+export function withTab(prefs: InspectorPrefsFile, chat: RailChat, tab: RailTab): InspectorPrefsFile {
+	const current = sessionRail(prefs, chat);
+	if (!chat.id || current.tab === tab) return prefs;
+	return remember(prefs, chat, { ...current, tab });
 }
 
 /** Collapses or expands one section of this chat's rail, leaving every other chat alone. */
@@ -109,7 +122,7 @@ export function withSectionToggled(prefs: InspectorPrefsFile, chat: RailChat, se
 	if (!chat.id || !INSPECTOR_SECTIONS.includes(section)) return prefs;
 	const current = sessionRail(prefs, chat);
 	const sections = { ...current.sections, [section]: !current.sections[section] };
-	return remember(prefs, chat, { open: current.open, sections });
+	return remember(prefs, chat, { ...current, sections });
 }
 
 /** Remembers the shared width. Chat records stay as they are. */
@@ -146,10 +159,11 @@ export function saveInspectorPrefs(storage: PrefsStorage | null, prefs: Inspecto
 }
 
 export function serializeInspectorPrefs(prefs: InspectorPrefsFile): string {
-	const sessions: Record<string, { open: boolean; sections?: Partial<Record<InspectorSection, false>> }> = {};
+	const sessions: Record<string, { open: boolean; tab?: RailTab; sections?: Partial<Record<InspectorSection, false>> }> = {};
 	for (const [id, rail] of Object.entries(prefs.sessions)) {
 		const collapsed = INSPECTOR_SECTIONS.filter((section) => !rail.sections[section]);
-		const entry: { open: boolean; sections?: Partial<Record<InspectorSection, false>> } = { open: rail.open };
+		const entry: (typeof sessions)[string] = { open: rail.open };
+		if (rail.tab !== RAIL_TABS[0]) entry.tab = rail.tab;
 		if (collapsed.length > 0) {
 			entry.sections = {};
 			for (const section of collapsed) entry.sections[section] = false;
@@ -170,7 +184,7 @@ function emptyPrefs(): InspectorPrefsFile {
 /**
  * `fallbackOpen` covers a legacy record with no open flag. Without an
  * `openBefore` stamp every chat defaults to closed, so a closed record with
- * every section open says nothing and is dropped.
+ * everything else at its default says nothing and is dropped.
  */
 function parseSessions(value: unknown, fallbackOpen: boolean, dropDefaults: boolean): Record<string, SessionRail> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return {};
@@ -178,7 +192,7 @@ function parseSessions(value: unknown, fallbackOpen: boolean, dropDefaults: bool
 	for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
 		const rail = parseSession(entry, fallbackOpen);
 		if (!id || !rail) continue;
-		if (dropDefaults && !rail.open && allSectionsOpen(rail)) continue;
+		if (dropDefaults && !rail.open && defaultLook(rail)) continue;
 		sessions[id] = rail;
 	}
 	return sessions;
@@ -194,12 +208,12 @@ function parseSession(value: unknown, fallbackOpen: boolean): SessionRail | null
 			if (typeof flags[section] === "boolean") sections[section] = flags[section];
 		}
 	}
-	return { open: typeof obj.open === "boolean" ? obj.open : fallbackOpen, sections };
+	return { open: typeof obj.open === "boolean" ? obj.open : fallbackOpen, tab: RAIL_TABS.find((tab) => tab === obj.tab) ?? RAIL_TABS[0], sections };
 }
 
 function remember(prefs: InspectorPrefsFile, chat: RailChat, rail: SessionRail): InspectorPrefsFile {
 	const existing = prefs.sessions[chat.id];
-	if (rail.open === defaultOpen(prefs, chat) && allSectionsOpen(rail)) {
+	if (rail.open === defaultOpen(prefs, chat) && defaultLook(rail)) {
 		if (!existing) return prefs;
 		const sessions = { ...prefs.sessions };
 		delete sessions[chat.id];
@@ -209,10 +223,11 @@ function remember(prefs: InspectorPrefsFile, chat: RailChat, rail: SessionRail):
 	return { ...prefs, sessions: { ...prefs.sessions, [chat.id]: rail } };
 }
 
-function allSectionsOpen(rail: SessionRail): boolean {
-	return INSPECTOR_SECTIONS.every((section) => rail.sections[section]);
+/** The default view, with every section open. */
+function defaultLook(rail: SessionRail): boolean {
+	return rail.tab === RAIL_TABS[0] && INSPECTOR_SECTIONS.every((section) => rail.sections[section]);
 }
 
 function sameRail(a: SessionRail, b: SessionRail): boolean {
-	return a.open === b.open && INSPECTOR_SECTIONS.every((section) => a.sections[section] === b.sections[section]);
+	return a.open === b.open && a.tab === b.tab && INSPECTOR_SECTIONS.every((section) => a.sections[section] === b.sections[section]);
 }

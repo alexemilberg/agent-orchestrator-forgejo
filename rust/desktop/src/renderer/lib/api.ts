@@ -12,6 +12,8 @@ import type {
 	QuestionAnswers,
 	SessionView,
 	TurnSettings,
+	WorkspaceFileChange,
+	WorkspaceGit,
 } from "../../shared/bridge";
 import { LOCAL_DAEMON, qualify, splitQualified } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
@@ -158,6 +160,10 @@ export const api = {
 	/** One file's edits; `turnId` limits them to that turn. */
 	getFileDiff: (id: string, path: string, turnId?: string) =>
 		onSession<FileDiffResponse>(id, "GET", `/conversation/file-diff?path=${encodeURIComponent(path)}${turnId ? `&turnId=${encodeURIComponent(turnId)}` : ""}`),
+	/** The worktree's uncommitted files and the commits its base branch does not have. */
+	getWorkspaceGit: (id: string) => onSession<WorkspaceGit>(id, "GET", "/workspace/git"),
+	/** One uncommitted file, before and after. */
+	getWorkspaceFile: (id: string, path: string) => onSession<WorkspaceFileChange>(id, "GET", `/workspace/git/file?path=${encodeURIComponent(path)}`),
 	sendMessage: (id: string, text: string, clientMessageId: string, attachments: ImageContent[] = []) =>
 		onSession<{ duplicate: boolean; turnId: string; state: string }>(id, "POST", "/conversation/messages", { text, clientMessageId, attachments }),
 	/** One image a message carries (`index` from 0). */

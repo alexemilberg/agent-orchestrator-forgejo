@@ -16,6 +16,8 @@ export interface DiffTab {
 	turnId?: string;
 	/** 1-based, for the label. */
 	turnNumber?: number;
+	/** What git says is uncommitted, rather than the edits the agent made. */
+	uncommitted?: boolean;
 }
 
 export interface ChatTabs {
@@ -26,13 +28,13 @@ export interface ChatTabs {
 
 export const NO_TABS: ChatTabs = { tabs: [], active: CHAT_TAB };
 
-export function diffTabKey(display: string, turnId?: string): string {
-	return `${turnId ?? "*"}\u0000${display}`;
+export function diffTabKey(display: string, turnId?: string, uncommitted = false): string {
+	return `${uncommitted ? "git" : (turnId ?? "*")}\u0000${display}`;
 }
 
 /** Opens a file's diff, or selects its tab when it is already open. */
 export function openDiff(state: ChatTabs, file: Omit<DiffTab, "key">): ChatTabs {
-	const key = diffTabKey(file.display, file.turnId);
+	const key = diffTabKey(file.display, file.turnId, file.uncommitted);
 	if (state.tabs.some((t) => t.key === key)) return { ...state, active: key };
 	return { tabs: [...state.tabs, { ...file, key }], active: key };
 }
@@ -56,8 +58,9 @@ export function fileName(path: string): string {
 	return path.slice(path.lastIndexOf("/") + 1) || path;
 }
 
-/** What a diff tab says about its scope, e.g. "turn 3" or "all turns". */
-export function scopeLabel(tab: Pick<DiffTab, "turnId" | "turnNumber">): string {
+/** What a diff tab says about its scope, e.g. "turn 3", "all turns" or "uncommitted". */
+export function scopeLabel(tab: Pick<DiffTab, "turnId" | "turnNumber" | "uncommitted">): string {
+	if (tab.uncommitted) return "uncommitted";
 	if (!tab.turnId) return "all turns";
 	return tab.turnNumber ? `turn ${tab.turnNumber}` : "one turn";
 }

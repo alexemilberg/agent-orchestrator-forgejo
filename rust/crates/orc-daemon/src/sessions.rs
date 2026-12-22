@@ -5,6 +5,8 @@
 //! - `GET /api/v1/sessions/{id}/conversation`
 //! - `GET /api/v1/sessions/{id}/conversation/file-diff?path=&turnId=` (see
 //!   [`crate::file_diff`])
+//! - `GET /api/v1/sessions/{id}/workspace/git` and `.../git/file?path=` (see
+//!   [`crate::workspace_git`])
 //! - `POST /api/v1/sessions/{id}/conversation/messages` (text and images)
 //! - `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}`
 //! - `POST /api/v1/sessions/{id}/conversation/interrupt`
@@ -47,6 +49,7 @@ use crate::commands;
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
 use crate::settings::{self, SettingsInput};
+use crate::workspace_git;
 use crate::worktree::{Removal, Worktrees};
 
 /// What a chat's `workspace` object reports.
@@ -1161,6 +1164,52 @@ impl Sessions {
         Ok(out)
     }
 
+    /// A chat and its folder, when git can be asked about it.
+    async fn git_workspace(&self, id: &str) -> Result<(SessionRecord, PathBuf), ApiError> {
+        let id = id.to_string();
+        let session = self
+            .store
+            .read(move |c| sessions::get(c, &id))
+            .await
+            .map_err(internal)?
+            .ok_or_else(not_found)?;
+        let path = PathBuf::from(&session.workspace_path);
+        // Without its own `.git`, git would answer for a repository around the folder.
+        if is_chat(&session) || path.as_os_str().is_empty() || !path.join(".git").exists() {
+            return Err(ApiError::conflict(
+                "WORKTREE_MISSING",
+                "This chat has no worktree.",
+            ));
+        }
+        Ok((session, path))
+    }
+
+    /// `GET .../workspace/git` (see [`crate::workspace_git`]).
+    pub async fn workspace_git(&self, id: &str) -> Result<workspace_git::Overview, ApiError> {
+        let (session, path) = self.git_workspace(id).await?;
+        workspace_git::overview(&path, &session.base_ref, &session.base_sha)
+            .await
+            .map_err(git_failed)
+    }
+
+    /// `GET .../workspace/git/file` (see [`crate::workspace_git`]).
+    pub async fn workspace_git_file(
+        &self,
+        id: &str,
+        path: &str,
+    ) -> Result<workspace_git::FileChange, ApiError> {
+        if path.is_empty() {
+            return Err(ApiError::bad_request(
+                "WORKSPACE_PATH_REQUIRED",
+                "path is required",
+            ));
+        }
+        let (_, dir) = self.git_workspace(id).await?;
+        workspace_git::file_change(&dir, path)
+            .await
+            .map_err(git_failed)
+    }
+
     /// `GET .../conversation/messages/{messageId}/images/{index}` (Rust-only):
     /// one image a message carries, as `{mimeType, data}` (base64).
     pub async fn message_image(
@@ -2154,6 +2203,34 @@ pub async fn file_diff_handler(
     Query(q): Query<FileDiffQuery>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(s.file_diff(&id, q).await?))
+}
+
+fn git_failed(err: String) -> ApiError {
+    ApiError::internal(
+        "GIT_FAILED",
+        format!("Git could not read the folder: {err}"),
+    )
+}
+
+pub async fn workspace_git_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<workspace_git::Overview>, ApiError> {
+    Ok(Json(s.workspace_git(&id).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkspaceFileQuery {
+    #[serde(default)]
+    pub path: String,
+}
+
+pub async fn workspace_git_file_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<WorkspaceFileQuery>,
+) -> Result<Json<workspace_git::FileChange>, ApiError> {
+    Ok(Json(s.workspace_git_file(&id, &q.path).await?))
 }
 
 pub async fn send_handler(

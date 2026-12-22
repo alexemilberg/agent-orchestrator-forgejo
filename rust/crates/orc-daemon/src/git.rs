@@ -21,6 +21,16 @@ pub async fn run<S: AsRef<OsStr>>(
     args: &[S],
     timeout: Duration,
 ) -> Result<String, String> {
+    let out = run_raw(dir, args, timeout).await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// As [`run`], with stdout exactly as git wrote it.
+pub async fn run_raw<S: AsRef<OsStr>>(
+    dir: &Path,
+    args: &[S],
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-C")
         .arg(dir)
@@ -50,7 +60,7 @@ pub async fn run<S: AsRef<OsStr>>(
         }
     };
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(out.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         Err(if stderr.is_empty() {
