@@ -201,6 +201,45 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN ends_at TEXT;
     "#,
+    // 15: scheduled prompts. Each fires on a cron expression (in its
+    // timezone) or once at `run_at`, either starting a new chat or sending
+    // the prompt to `session_id`. `next_run_at` is NULL once a schedule has
+    // nothing left to run; every firing (or skip) is a `schedule_runs` row.
+    r#"
+    CREATE TABLE schedules (
+        id               TEXT PRIMARY KEY,
+        project_id       TEXT NOT NULL,
+        name             TEXT NOT NULL,
+        prompt           TEXT NOT NULL,
+        harness          TEXT NOT NULL DEFAULT '',
+        model            TEXT NOT NULL DEFAULT '',
+        permission_mode  TEXT NOT NULL DEFAULT '',
+        plan_mode        INTEGER NOT NULL DEFAULT 0,
+        cron             TEXT,
+        run_at           TEXT,
+        timezone         TEXT NOT NULL DEFAULT 'UTC',
+        session_id       TEXT,
+        enabled          INTEGER NOT NULL DEFAULT 1,
+        next_run_at      TEXT,
+        last_run_at      TEXT,
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL
+    );
+    CREATE INDEX schedules_by_next_run ON schedules (enabled, next_run_at);
+
+    CREATE TABLE schedule_runs (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        schedule_id  TEXT NOT NULL REFERENCES schedules (id) ON DELETE CASCADE,
+        -- started | skipped | failed
+        status       TEXT NOT NULL,
+        session_id   TEXT,
+        -- When the run was due, and when it was handled.
+        due_at       TEXT NOT NULL,
+        fired_at     TEXT NOT NULL,
+        note         TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX schedule_runs_by_schedule ON schedule_runs (schedule_id, id);
+    "#,
 ];
 
 /// The schema version this build writes.
