@@ -4033,6 +4033,110 @@ async fn a_scheduled_message_does_not_reopen_a_chat_that_was_put_away() {
     d.stop().await;
 }
 
+/// A schedule of plain chats has no project: it starts a plain chat (with the
+/// chat profile), or sends to one, and only plain chats are its targets.
+#[tokio::test]
+async fn schedules_of_plain_chats() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+
+    let (status, body) = create_schedule(
+        &d,
+        json!({ "kind": "chat", "prompt": "profile", "cron": "0 7 * * *" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["schedule"]["kind"], "chat");
+    assert_eq!(body["schedule"]["projectId"], "");
+    let morning = body["schedule"]["id"].as_str().unwrap().to_string();
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/schedules/{morning}/run"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let sid = body["run"]["sessionId"].as_str().unwrap().to_string();
+    assert!(sid.starts_with("chat-"), "{sid}");
+    let conv = wait_for(&d, &sid, "the scheduled plain chat", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["profile: chat"]);
+    let s = session(&d, &sid).await;
+    assert_eq!(s["workspace"]["kind"], "chat");
+    assert_eq!(s["displayName"], "profile");
+
+    // A follow-up on a plain chat sends to it.
+    let (status, body) = create_schedule(
+        &d,
+        json!({ "kind": "chat", "prompt": "any news?", "cron": "0 * * * *", "sessionId": sid }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let follow_up = body["schedule"]["id"].as_str().unwrap().to_string();
+    let (_, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/schedules/{follow_up}/run"),
+            None,
+        )
+        .await;
+    assert_eq!(body["run"]["sessionId"], sid.as_str(), "{body}");
+    let conv = wait_for(&d, &sid, "the follow-up", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "user"), ["profile", "any news?"]);
+
+    // Plain and coding targets do not mix; plain chats have no modes or other agents.
+    let project_id = project(&d, work.path(), "coder").await;
+    let coder = spawn_chat(&d, &project_id, "hello").await;
+    let refused = [
+        (
+            json!({ "kind": "chat", "prompt": "x", "cron": "0 * * * *", "sessionId": coder }),
+            "SESSION_PROJECT_MISMATCH",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "x", "cron": "0 * * * *", "sessionId": sid }),
+            "SESSION_PROJECT_MISMATCH",
+        ),
+        (
+            json!({ "kind": "chat", "prompt": "x", "cron": "0 * * * *", "harness": "cursor" }),
+            "HARNESS_NOT_SUPPORTED",
+        ),
+        (
+            json!({ "kind": "chat", "prompt": "x", "cron": "0 * * * *", "permissionMode": "auto" }),
+            "INVALID_PERMISSION_MODE",
+        ),
+        (
+            json!({ "kind": "nope", "prompt": "x", "cron": "0 * * * *" }),
+            "KIND_NOT_SUPPORTED",
+        ),
+        (
+            json!({ "prompt": "x", "cron": "0 * * * *" }),
+            "PROJECT_ID_REQUIRED",
+        ),
+    ];
+    for (body, code) in refused {
+        let (status, answer) = create_schedule(&d, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} → {answer}");
+        assert_eq!(answer["code"], code, "{body} → {answer}");
+    }
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            format!("/schedules/{morning}"),
+            Some(json!({ "planMode": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // A coding schedule says so.
+    let (_, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "nightly", "cron": "0 3 * * *" }),
+    )
+    .await;
+    assert_eq!(body["schedule"]["kind"], "code");
+    d.stop().await;
+}
+
 #[tokio::test]
 async fn running_a_schedule_now_and_continuing_a_chat() {
     let d = Daemon::start().await;

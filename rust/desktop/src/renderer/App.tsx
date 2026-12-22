@@ -19,6 +19,7 @@ import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { ScheduleDialogHost } from "./components/ScheduleDialog";
 import { SchedulesPage } from "./components/SchedulesPage";
+import { schedulesFor } from "./lib/schedules";
 import { Sidebar } from "./components/Sidebar";
 import { SidebarProvider, useSidebarState } from "./components/SidebarToggle";
 import { WindowFrame } from "./components/WindowFrame";
@@ -113,9 +114,8 @@ export function App() {
 		enterMode("code");
 		setView({ kind: "board" });
 	};
-	// Schedules start chats in projects: a code page, for now.
+	// Both modes have a Schedules page, each listing its own schedules: it opens in the current mode.
 	const openSchedules = () => {
-		enterMode("code");
 		setView({ kind: "schedules" });
 	};
 	// A chat without a project is a plain chat.
@@ -207,6 +207,18 @@ export function App() {
 				</div>
 			</Page>
 		);
+	} else if (view.kind === "schedules") {
+		page = (
+			<SchedulesPage
+				state={schedules}
+				mode={mode}
+				canCreate={mode === "chat" ? (daemons ?? []).some((d) => d.state.phase === "ready") : projects.length > 0}
+				projects={projects}
+				sessions={allSessions}
+				daemonLabels={daemonLabels}
+				onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
+			/>
+		);
 	} else if (mode === "chat") {
 		page = <PlainChatHome daemons={daemons} onStarted={(id) => go(() => setView({ kind: "plain", id }))} />;
 	} else if (view.kind === "session" && project) {
@@ -222,16 +234,6 @@ export function App() {
 		);
 	} else if (view.kind === "board") {
 		page = <BoardPage projects={projects} sessions={codeSessions} daemonLabels={daemonLabels} onOpenSession={(projectId, id) => go(() => openSession(projectId, id))} />;
-	} else if (view.kind === "schedules") {
-		page = (
-			<SchedulesPage
-				state={schedules}
-				projects={projects}
-				sessions={allSessions}
-				daemonLabels={daemonLabels}
-				onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
-			/>
-		);
 	} else if (project) {
 		page = (
 			<ProjectPage
@@ -288,7 +290,7 @@ export function App() {
 							boardSelected={view.kind === "board"}
 							onBoard={() => go(openBoard)}
 							schedulesSelected={view.kind === "schedules"}
-							scheduleCount={schedules.schedules.filter((s) => s.enabled).length}
+							scheduleCount={schedulesFor(mode, schedules.schedules).filter((s) => s.enabled).length}
 							onSchedules={() => go(openSchedules)}
 							onSelect={(id) => go(() => openProject(id))}
 							onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
@@ -308,7 +310,7 @@ export function App() {
 					onOpenBoard={() => go(openBoard)}
 					onOpenSchedules={() => go(openSchedules)}
 				/>
-				<ScheduleDialogHost projects={projects} daemonLabels={daemonLabels} />
+				<ScheduleDialogHost projects={projects} daemons={daemons} daemonLabels={daemonLabels} />
 				<AddProjectDialog
 					open={addOpen}
 					onOpenChange={setAddOpen}

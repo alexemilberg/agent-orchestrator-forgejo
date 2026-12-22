@@ -68,7 +68,8 @@ function qualifySchedule(daemonId: string, s: Schedule): Schedule {
 	return {
 		...s,
 		id: qualify(daemonId, s.id),
-		projectId: qualify(daemonId, s.projectId),
+		// A schedule of plain chats has no project: its empty id stays empty.
+		projectId: s.projectId ? qualify(daemonId, s.projectId) : "",
 		sessionId: s.sessionId ? qualify(daemonId, s.sessionId) : undefined,
 	};
 }
@@ -170,6 +171,14 @@ export const api = {
 		const { daemonId, id } = target(projectId);
 		const session = sessionId ? target(sessionId).id : undefined;
 		return map(await call<{ schedule: Schedule }>(daemonId, "POST", "/api/v1/schedules", { ...fields, projectId: id, sessionId: session }), (d) => ({
+			schedule: qualifySchedule(daemonId, d.schedule),
+		}));
+	},
+	/** A schedule of plain chats on `daemonId`'s computer: it starts a plain chat each time, or with `sessionId` (a plain chat there) sends to it. */
+	createPlainSchedule: async (daemonId: string, fields: ScheduleFields, sessionId?: string) => {
+		const session = sessionId ? target(sessionId).id : undefined;
+		const { harness: _harness, permissionMode: _mode, ...plain } = fields;
+		return map(await call<{ schedule: Schedule }>(daemonId, "POST", "/api/v1/schedules", { ...plain, kind: "chat", sessionId: session }), (d) => ({
 			schedule: qualifySchedule(daemonId, d.schedule),
 		}));
 	},

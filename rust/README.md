@@ -93,7 +93,7 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204; Rust-only `answers` for a question request (see Questions below) |
 | `GET /api/v1/schedules[?project=]` | token | Rust-only: `{schedules: Schedule[]}`, oldest first. See [Schedules](#schedules) |
-| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}` → 201 `{schedule}` |
+| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}`, or `{kind: "chat", prompt, …}` without `projectId` for plain chats → 201 `{schedule}` |
 | `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
 | `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
 | `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
@@ -431,6 +431,14 @@ mode; with `sessionId` the prompt is sent to that chat, queueing behind
 anything it is doing. A schedule without a `name` is named after the
 prompt's first line.
 
+With `kind: "chat"` (and no `projectId`) a schedule is for plain chats: each
+run starts a plain chat on the daemon's computer (as `POST /sessions` with
+`kind: "chat"` does), or with `sessionId` sends to a plain chat. It has no
+approval or plan mode and runs Claude Code only (`INVALID_PERMISSION_MODE`,
+`HARNESS_NOT_SUPPORTED`); its `sessionId` must be a plain chat, and a project's
+schedule cannot target one (`SESSION_PROJECT_MISMATCH`). Every schedule's view
+has `kind`: `chat` or `code`; a plain-chat schedule's `projectId` is `""`.
+
 The daemon runs them, so they fire with no desktop connected. It sleeps until
 the earliest `nextRunAt` (a minute at most) and wakes early when a schedule
 changes. Rules:
@@ -459,7 +467,8 @@ Changes are on the event stream as `schedule_created`, `schedule_updated`
 `SCHEDULE_TRIGGER_REQUIRED` (neither or both of `cron` and `runAt`),
 `INVALID_CRON`, `INVALID_TIMEZONE`, `RUN_AT_IN_PAST`, `UNKNOWN_HARNESS`,
 `INVALID_PERMISSION_MODE`, `PROJECT_NOT_FOUND`, `SESSION_NOT_FOUND`,
-`SESSION_PROJECT_MISMATCH`, `SESSION_TERMINATED`, `SCHEDULE_NOT_FOUND`.
+`SESSION_PROJECT_MISMATCH`, `SESSION_TERMINATED`, `SCHEDULE_NOT_FOUND`,
+`KIND_NOT_SUPPORTED`, `HARNESS_NOT_SUPPORTED`.
 
 ## Worktrees
 
