@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
+	CalendarClock,
 	ChevronRight,
 	Code2,
 	Folder,
@@ -53,6 +54,9 @@ export function Sidebar({
 	onHome,
 	boardSelected,
 	onBoard,
+	schedulesSelected,
+	scheduleCount,
+	onSchedules,
 	onSelect,
 	onSelectSession,
 	onAdd,
@@ -84,6 +88,11 @@ export function Sidebar({
 	/** The idea board is on screen. */
 	boardSelected: boolean;
 	onBoard: () => void;
+	/** The Schedules page is on screen. */
+	schedulesSelected: boolean;
+	/** Schedules that are on, on every daemon. */
+	scheduleCount: number;
+	onSchedules: () => void;
 	onSelect: (id: string) => void;
 	onSelectSession: (projectId: string, id: string) => void;
 	onAdd: () => void;
@@ -284,6 +293,23 @@ export function Sidebar({
 					{waitingIdeas > 0 ? (
 						<span className="text-caption text-passive tabular-nums" aria-label={`${waitingIdeas} ${waitingIdeas === 1 ? "idea" : "ideas"} waiting`}>
 							{waitingIdeas}
+						</span>
+					) : null}
+				</Pressable>
+				<Pressable
+					aria-current={schedulesSelected ? "page" : undefined}
+					onClick={onSchedules}
+					className={cn(
+						"flex h-8 w-full items-center gap-[7px] rounded-md pr-2.5 pl-[7px] text-control text-muted-foreground",
+						"hover:bg-interactive-hover hover:text-foreground",
+						schedulesSelected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+					)}
+				>
+					<CalendarClock aria-hidden size={14} className="shrink-0" />
+					<span className="min-w-0 flex-1 truncate">Schedules</span>
+					{scheduleCount > 0 ? (
+						<span className="text-caption text-passive tabular-nums" aria-label={`${scheduleCount} ${scheduleCount === 1 ? "schedule" : "schedules"} on`}>
+							{scheduleCount}
 						</span>
 					) : null}
 				</Pressable>

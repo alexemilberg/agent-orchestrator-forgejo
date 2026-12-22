@@ -22,6 +22,7 @@ pub mod paths;
 pub mod projects;
 pub mod router;
 pub mod runfile;
+pub mod schedules;
 pub mod server;
 pub mod sessions;
 pub mod settings;

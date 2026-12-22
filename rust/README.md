@@ -92,6 +92,11 @@ are listed in this file.
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204; Rust-only `answers` for a question request (see Questions below) |
+| `GET /api/v1/schedules[?project=]` | token | Rust-only: `{schedules: Schedule[]}`, oldest first. See [Schedules](#schedules) |
+| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}` → 201 `{schedule}` |
+| `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
+| `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
+| `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -414,6 +419,42 @@ reset (the exact time on hover) and a bar that turns amber at 75% and red at
 100%, as in the main app. It reads them on start, every minute while the
 window is visible and when it comes back into view; the refresh button asks
 again now.
+
+## Schedules
+
+A schedule sends a prompt on its own: on a five-field cron expression
+(`minute hour day month weekday`, read in its IANA `timezone`, `UTC` by
+default, so `0 9 * * 1-5` is 09:00 local on weekdays across DST), or once at
+`runAt`. Without `sessionId` each run starts a new chat in the project, named
+after the schedule, with the schedule's agent, model, approval mode and plan
+mode; with `sessionId` the prompt is sent to that chat, queueing behind
+anything it is doing. A schedule without a `name` is named after the
+prompt's first line.
+
+The daemon runs them, so they fire with no desktop connected. It sleeps until
+the earliest `nextRunAt` (a minute at most) and wakes early when a schedule
+changes. Rules:
+
+- The next run is recorded before the prompt goes out, so a crash cannot send
+  the same run twice. Every run, skipped or not, is a `runs` row: `started`
+  (with the chat's `sessionId`), `skipped` or `failed` (with a `note`).
+- A run more than 6 hours late (the daemon was down) is skipped, not replayed:
+  a schedule that missed several runs fires once, then follows its timetable.
+- A new-chat schedule skips a run while the chat from its previous run is
+  still starting, working or waiting for an approval. Unattended runs stop at
+  approval prompts, so give a schedule an approval mode such as `auto` when
+  nobody will be there to answer.
+- A one-off turns off once it has run. A schedule whose chat has ended turns
+  off at its next run; removing a project deletes its schedules.
+
+Changes are on the event stream as `schedule_created`, `schedule_updated`
+(`{schedule}`), `schedule_deleted` (`{scheduleId}`) and `schedule_run`
+(`{scheduleId, run}`). Error codes: `PROJECT_ID_REQUIRED`,
+`SCHEDULE_PROMPT_REQUIRED`, `SCHEDULE_NAME_REQUIRED`, `SCHEDULE_NAME_TOO_LONG`,
+`SCHEDULE_TRIGGER_REQUIRED` (neither or both of `cron` and `runAt`),
+`INVALID_CRON`, `INVALID_TIMEZONE`, `RUN_AT_IN_PAST`, `UNKNOWN_HARNESS`,
+`INVALID_PERMISSION_MODE`, `PROJECT_NOT_FOUND`, `SESSION_NOT_FOUND`,
+`SESSION_PROJECT_MISMATCH`, `SESSION_TERMINATED`, `SCHEDULE_NOT_FOUND`.
 
 ## Worktrees
 

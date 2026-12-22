@@ -2162,9 +2162,11 @@ pub async fn agent_models_handler(
 pub async fn remove_project_handler(
     State(projects): State<Arc<Projects>>,
     State(s): State<Arc<Sessions>>,
+    State(schedules): State<Arc<crate::schedules::Schedules>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     projects.remove(&id).await?;
+    schedules.delete_project(&id).await;
     s.terminate_project(&id).await;
     Ok(Json(json!({ "projectId": id, "removedStorageDir": false })))
 }

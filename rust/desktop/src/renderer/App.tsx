@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonState } from "../shared/bridge";
 import { daemonOf } from "../shared/daemon-ids";
-import { useAllSessions, useDaemons, useProjects, useSessions } from "./hooks";
+import { useAllSessions, useDaemons, useProjects, useSchedules, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { useUnseenChats } from "./lib/unseen-chats";
 import { usePruneIdeas } from "./lib/board";
@@ -17,6 +17,8 @@ import { ArchiveChatHost } from "./components/EndChat";
 import { AddProjectDialog, type RegisterProject } from "./components/AddProjectDialog";
 import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
+import { ScheduleDialogHost } from "./components/ScheduleDialog";
+import { SchedulesPage } from "./components/SchedulesPage";
 import { Sidebar } from "./components/Sidebar";
 import { SidebarProvider, useSidebarState } from "./components/SidebarToggle";
 import { WindowFrame } from "./components/WindowFrame";
@@ -32,6 +34,7 @@ import { LoaderCircle } from "lucide-react";
 type View =
 	| { kind: "home" }
 	| { kind: "board" }
+	| { kind: "schedules" }
 	| { kind: "project"; id: string; since: number }
 	| { kind: "session"; projectId: string; id: string; since: number }
 	/** A plain chat (chat mode): no project; its id names its daemon. */
@@ -63,6 +66,7 @@ export function App() {
 	const modeSessions = useMemo(() => (mode === "chat" ? chatsFor("chat", allSessions) : codeSessions), [mode, allSessions, codeSessions]);
 	const plainSession = view.kind === "plain" ? allSessions.find((s) => s.id === view.id) : undefined;
 	const plainDaemon = view.kind === "plain" ? daemons?.find((d) => d.id === daemonOf(view.id)) : undefined;
+	const schedules = useSchedules(daemons);
 	// Names for telling projects on different daemons apart, when there are several.
 	const labelKey = (daemons ?? []).map((d) => `${d.id}=${d.label}`).join("\n");
 	const daemonLabels = useMemo(
@@ -84,7 +88,7 @@ export function App() {
 	const viewList = viewDaemonId ? byDaemon.get(viewDaemonId) : undefined;
 	const daemonGone = daemons !== null && viewDaemonId !== null && !projectDaemon;
 	useEffect(() => {
-		if (view.kind === "home" || view.kind === "board" || view.kind === "plain" || project) return;
+		if (view.kind === "home" || view.kind === "board" || view.kind === "schedules" || view.kind === "plain" || project) return;
 		if (daemonGone || (viewList && !viewList.loading && viewList.error === null && viewList.loadedAt > view.since)) setView({ kind: "home" });
 	}, [view, project, viewList, daemonGone]);
 
@@ -108,6 +112,11 @@ export function App() {
 	const openBoard = () => {
 		enterMode("code");
 		setView({ kind: "board" });
+	};
+	// Schedules start chats in projects: a code page, for now.
+	const openSchedules = () => {
+		enterMode("code");
+		setView({ kind: "schedules" });
 	};
 	// A chat without a project is a plain chat.
 	const openSession = (projectId: string, id: string) => {
@@ -213,6 +222,16 @@ export function App() {
 		);
 	} else if (view.kind === "board") {
 		page = <BoardPage projects={projects} sessions={codeSessions} daemonLabels={daemonLabels} onOpenSession={(projectId, id) => go(() => openSession(projectId, id))} />;
+	} else if (view.kind === "schedules") {
+		page = (
+			<SchedulesPage
+				state={schedules}
+				projects={projects}
+				sessions={allSessions}
+				daemonLabels={daemonLabels}
+				onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
+			/>
+		);
 	} else if (project) {
 		page = (
 			<ProjectPage
@@ -268,6 +287,9 @@ export function App() {
 							onHome={() => go(() => setView({ kind: "home" }))}
 							boardSelected={view.kind === "board"}
 							onBoard={() => go(openBoard)}
+							schedulesSelected={view.kind === "schedules"}
+							scheduleCount={schedules.schedules.filter((s) => s.enabled).length}
+							onSchedules={() => go(openSchedules)}
 							onSelect={(id) => go(() => openProject(id))}
 							onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
 							onAdd={addProject}
@@ -284,7 +306,9 @@ export function App() {
 					onOpenProject={(id) => go(() => openProject(id))}
 					onAddProject={() => void addProject()}
 					onOpenBoard={() => go(openBoard)}
+					onOpenSchedules={() => go(openSchedules)}
 				/>
+				<ScheduleDialogHost projects={projects} daemonLabels={daemonLabels} />
 				<AddProjectDialog
 					open={addOpen}
 					onOpenChange={setAddOpen}
