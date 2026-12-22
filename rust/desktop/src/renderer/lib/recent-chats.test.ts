@@ -32,12 +32,21 @@ describe("recentChats", () => {
 
 	it("interleaves several daemons by last activity, keeping each one's order", () => {
 		const sessions = [
-			chat("l1", "local:x", "2026-12-10T00:00:00Z"),
-			chat("l2", "local:x", "2026-12-02T00:00:00Z"),
-			chat("r1", "srv:y", "2026-12-12T00:00:00Z"),
-			chat("r2", "srv:y", "2026-12-05T00:00:00Z"),
+			chat("local:l1", "local:x", "2026-12-10T00:00:00Z"),
+			chat("local:l2", "local:x", "2026-12-02T00:00:00Z"),
+			chat("srv:r1", "srv:y", "2026-12-12T00:00:00Z"),
+			chat("srv:r2", "srv:y", "2026-12-05T00:00:00Z"),
 		];
-		expect(recentChats(sessions, null).map((s) => s.id)).toEqual(["r1", "l1", "r2", "l2"]);
+		expect(recentChats(sessions, null).map((s) => s.id)).toEqual(["srv:r1", "local:l1", "srv:r2", "local:l2"]);
+	});
+
+	it("finds a plain chat's daemon by its own id: it has no project", () => {
+		const sessions = [
+			chat("local:chat-1", "", "2026-12-10T00:00:00Z"),
+			chat("srv:chat-1", "", "2026-12-12T00:00:00Z"),
+			chat("local:chat-2", "", "2026-12-01T00:00:00Z"),
+		];
+		expect(recentChats(sessions, null).map((s) => s.id)).toEqual(["srv:chat-1", "local:chat-1", "local:chat-2"]);
 	});
 });
 

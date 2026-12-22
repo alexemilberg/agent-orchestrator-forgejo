@@ -4,6 +4,7 @@ import type { SessionView } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 import { archiveChat, EndChatDialog, setChatFinished, unarchiveChat } from "./EndChat";
 import { sessionTitle } from "./SessionStatus";
+import { isPlainChat } from "../lib/app-mode";
 import { actionMenuDestructiveItemClass, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "./ui/context-menu";
 
 /** Opens a chat in a window of its own: the chat page without the sidebar. */
@@ -25,10 +26,13 @@ export function ChatContextMenu({ session, children }: { session: SessionView; c
 			<ContextMenu>
 				<ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
 				<ContextMenuContent aria-label={`${title} actions`}>
-					<ContextMenuItem onSelect={() => openChatInNewWindow(session)}>
-						<AppWindow aria-hidden />
-						Open in new window
-					</ContextMenuItem>
+					{/* The chat window finds its chat through the project; a plain chat has none (yet). */}
+					{isPlainChat(session) ? null : (
+						<ContextMenuItem onSelect={() => openChatInNewWindow(session)}>
+							<AppWindow aria-hidden />
+							Open in new window
+						</ContextMenuItem>
+					)}
 					{session.isTerminated ? null : session.endsAt ? (
 						// Marked done: take it back, or end it without waiting.
 						<>
@@ -64,7 +68,7 @@ export function ChatContextMenu({ session, children }: { session: SessionView; c
 					)}
 				</ContextMenuContent>
 			</ContextMenu>
-			{ending ? <EndChatDialog sessionId={session.id} title={title} open onOpenChange={(open) => !open && setEnding(false)} /> : null}
+			{ending ? <EndChatDialog sessionId={session.id} title={title} plain={isPlainChat(session)} open onOpenChange={(open) => !open && setEnding(false)} /> : null}
 		</>
 	);
 }

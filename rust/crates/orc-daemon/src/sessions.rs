@@ -50,6 +50,8 @@ use crate::worktree::{Removal, Worktrees};
 mod workspace {
     pub const KIND_WORKTREE: &str = "worktree";
     pub const KIND_PROJECT: &str = "project";
+    /// A plain chat (no project): it runs in an empty folder of its own.
+    pub const KIND_CHAT: &str = "chat";
     pub const PREPARING: &str = "preparing";
     pub const READY: &str = "ready";
     pub const REMOVED: &str = "removed";
@@ -63,6 +65,8 @@ pub struct Sessions {
     store: Store,
     agents: AgentSettings,
     worktrees: Worktrees,
+    /// Where plain chats' folders are (`<data>/chats/<id>`).
+    chats_root: PathBuf,
     /// Sessions whose agent task is alive.
     /// Each entry carries the generation it was registered with, so an agent
     /// that exits late cannot unregister the one that replaced it.
@@ -81,6 +85,10 @@ pub struct Sessions {
 pub struct SpawnInput {
     #[serde(default)]
     pub project_id: String,
+    /// Rust-only: `chat` for a plain chat (no project, no coding tools); a
+    /// coding chat in a project otherwise (`code`, or left out).
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
     #[serde(default)]
@@ -242,6 +250,10 @@ impl Sessions {
         Arc::new_cyclic(|me| Self {
             store,
             agents,
+            chats_root: worktrees_root
+                .parent()
+                .map(|data| data.join("chats"))
+                .unwrap_or_else(|| worktrees_root.join("chats")),
             worktrees: Worktrees::new(worktrees_root),
             live: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
@@ -279,7 +291,7 @@ impl Sessions {
             .into_iter()
             .filter(|s| {
                 s.is_terminated
-                    && s.workspace_kind == workspace::KIND_WORKTREE
+                    && (s.workspace_kind == workspace::KIND_WORKTREE || is_chat(s))
                     && s.workspace_state == workspace::READY
             });
         for session in leftovers {
@@ -304,7 +316,11 @@ impl Sessions {
             spec: self
                 .agents
                 .launch(harness, Path::new(&session.workspace_path), mode),
-            session_meta: agent::session_meta(harness, mode),
+            session_meta: if is_chat(session) {
+                agent::chat_session_meta(harness)
+            } else {
+                agent::session_meta(harness, mode)
+            },
         }
     }
 
@@ -379,6 +395,16 @@ impl Sessions {
     }
 
     pub async fn create(&self, input: SpawnInput) -> Result<(Value, usize), ApiError> {
+        match input.kind.as_deref().map(str::trim) {
+            None | Some("" | "code") => {}
+            Some(KIND_CHAT_INPUT) => return self.create_chat(input).await,
+            Some(other) => {
+                return Err(ApiError::bad_request(
+                    "KIND_NOT_SUPPORTED",
+                    format!("Unknown chat kind {other:?}: use \"code\" or \"chat\"."),
+                ));
+            }
+        }
         let project_id = input.project_id.trim().to_string();
         if project_id.is_empty() {
             return Err(ApiError::bad_request(
@@ -469,7 +495,12 @@ impl Sessions {
             .store
             .write(move |c| {
                 let now = Utc::now();
-                let number = sessions::next_number(c, &project_for_id)?;
+                // An id another chat already has (a plain chat's `chat-<n>`
+                // for a project prefixed `chat`) is skipped.
+                let mut number = sessions::next_number(c, &project_for_id)?;
+                while sessions::get(c, &format!("{prefix}-{number}"))?.is_some() {
+                    number += 1;
+                }
                 let id = format!("{prefix}-{number}");
                 let path = managed_root.join(&project_for_id).join(&id);
                 let record = SessionRecord {
@@ -537,6 +568,173 @@ impl Sessions {
                 me.provision(session, repo, generation, first_turn, commands)
                     .await;
             });
+        }
+        let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
+        Ok((session_view(&session), prompt_bytes))
+    }
+
+    /// A plain chat: no project and no worktree. Its agent runs in an empty
+    /// folder of its own with the chat profile (web search and fetch only,
+    /// a chat system prompt), and starts at once.
+    async fn create_chat(&self, input: SpawnInput) -> Result<(Value, usize), ApiError> {
+        let harness = match input
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
+            None => Harness::ClaudeCode,
+            Some(h) => Harness::parse(h).ok_or_else(|| unknown_harness(h, false))?,
+        };
+        if !agent::supports_chat(harness) {
+            return Err(ApiError::bad_request(
+                "HARNESS_NOT_SUPPORTED",
+                format!(
+                    "Plain chats run on Claude Code for now, not {}.",
+                    harness.id()
+                ),
+            ));
+        }
+        let display_name = input
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        if display_name
+            .as_ref()
+            .is_some_and(|n| n.chars().count() > MAX_DISPLAY_NAME_LEN)
+        {
+            return Err(ApiError::bad_request(
+                "DISPLAY_NAME_TOO_LONG",
+                format!("Display name must be {MAX_DISPLAY_NAME_LEN} characters or fewer"),
+            ));
+        }
+        let prompt = input.prompt.filter(|p| !p.trim().is_empty());
+        // No permission or plan mode: a chat's tools only read the web, and
+        // the driver allows them up front.
+        let wanted = settings::resolve(
+            harness,
+            &SettingsInput {
+                model: input.model,
+                approval_mode: None,
+                plan_mode: None,
+            },
+            "",
+            &self.agent_catalog(harness.id()).await?,
+        )?;
+        let explicit = display_name.is_some();
+        let name = display_name.unwrap_or_default();
+        let chats_root = self.chats_root.clone();
+        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
+        let turn_for_write = first_turn.clone();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                let now = Utc::now();
+                // Numbered apart from every project; an id a project's chat
+                // already has (a project prefixed `chat`) is skipped.
+                let mut number = sessions::next_number(c, "")?;
+                while sessions::get(c, &format!("{CHAT_PREFIX}-{number}"))?.is_some() {
+                    number += 1;
+                }
+                let id = format!("{CHAT_PREFIX}-{number}");
+                let path = chats_root.join(&id);
+                let record = SessionRecord {
+                    id: id.clone(),
+                    project_id: String::new(),
+                    number,
+                    display_name: name,
+                    display_name_explicit: explicit,
+                    harness: harness.id().into(),
+                    workspace_path: path.display().to_string(),
+                    branch: String::new(),
+                    base_ref: String::new(),
+                    base_sha: String::new(),
+                    workspace_kind: workspace::KIND_CHAT.into(),
+                    workspace_state: workspace::READY.into(),
+                    workspace_note: String::new(),
+                    activity_state: activity::STARTING.into(),
+                    is_terminated: false,
+                    provider_session_id: String::new(),
+                    provision_error: String::new(),
+                    last_turn_error: String::new(),
+                    latest_sequence: 0,
+                    created_at: now,
+                    updated_at: now,
+                    last_activity_at: now,
+                    hibernated_at: None,
+                    done_at: None,
+                    ends_at: None,
+                    model: wanted.model.unwrap_or_default(),
+                    permission_mode: String::new(),
+                    config_options: String::new(),
+                    commands: String::new(),
+                    context_used: 0,
+                    context_window: 0,
+                };
+                sessions::insert(c, &record)?;
+                if let Some((turn, prompt)) = &turn_for_write {
+                    add_user_turn(c, &id, turn, prompt, "", &[])?;
+                }
+                let created = NewEvent {
+                    project_id: String::new(),
+                    session_id: Some(id.clone()),
+                    event_type: "session_created",
+                    payload: json!({ "id": &id, "sessionId": &id, "projectId": "" }),
+                };
+                let session = sessions::get(c, &id)?.expect("just inserted");
+                Ok((session, vec![created]))
+            })
+            .await
+            .map_err(internal)?;
+
+        // Without its folder the agent cannot start: say why on the chat, as a
+        // coding chat whose worktree failed does, and fail the first turn.
+        if let Err(err) = self.prepare_workspace(&session).await {
+            tracing::warn!(session = %session.id, error = %err.message, "could not create the chat's folder");
+            let (id, message) = (session.id.clone(), err.message);
+            let turn = first_turn.map(|(t, _)| t);
+            let (session, _) = self
+                .store
+                .write(move |c| {
+                    let now = Utc::now();
+                    if let Some(turn) = &turn {
+                        conversation::finish_turn(
+                            c,
+                            turn,
+                            "failed",
+                            &message,
+                            "CHAT_FOLDER_MISSING",
+                            now,
+                        )?;
+                    }
+                    sessions::update(
+                        c,
+                        &id,
+                        &SessionPatch {
+                            activity_state: Some(activity::EXITED.into()),
+                            provision_error: Some(message.clone()),
+                            ..Default::default()
+                        },
+                        now,
+                    )?;
+                    let session = sessions::get(c, &id)?.expect("just inserted");
+                    Ok((session, updated_event(c, &id)?))
+                })
+                .await
+                .map_err(internal)?;
+            let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
+            return Ok((session_view(&session), prompt_bytes));
+        }
+        {
+            let mut live = self.live.lock().expect("live lock");
+            self.start_agent(
+                &mut live,
+                &session,
+                None,
+                first_turn.map(|(t, p)| (t, Prompt::text(p))),
+            );
         }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
@@ -1302,6 +1500,15 @@ impl Sessions {
     /// worktrees keep using the project folder.
     async fn prepare_workspace(&self, session: &SessionRecord) -> Result<(), ApiError> {
         let path = PathBuf::from(&session.workspace_path);
+        if is_chat(session) && !path.as_os_str().is_empty() {
+            // One small folder: quick enough to make on the runtime thread.
+            return std::fs::create_dir_all(&path).map_err(|err| {
+                ApiError::conflict(
+                    "CHAT_FOLDER_MISSING",
+                    format!("Could not create the chat's folder: {err}"),
+                )
+            });
+        }
         if path.as_os_str().is_empty() {
             return Err(ApiError::conflict(
                 "WORKTREE_MISSING",
@@ -1338,6 +1545,9 @@ impl Sessions {
 
     async fn retire_worktree(&self, session: &SessionRecord) {
         let path = PathBuf::from(&session.workspace_path);
+        if is_chat(session) {
+            return self.retire_chat_folder(session, path).await;
+        }
         if !self.worktrees.manages(&path) {
             return;
         }
@@ -1400,6 +1610,78 @@ impl Sessions {
             );
         }
     }
+}
+
+impl Sessions {
+    /// Removes an ended plain chat's folder (only ever one under
+    /// `<data>/chats`), and records that it is gone.
+    async fn retire_chat_folder(&self, session: &SessionRecord, path: PathBuf) {
+        if path.as_os_str().is_empty() || path.parent() != Some(self.chats_root.as_path()) {
+            return;
+        }
+        let removing = path.clone();
+        // On Windows the agent that just stopped can hold its folder (its
+        // working directory) for a moment: try again for a few seconds.
+        let removed = tokio::task::spawn_blocking(move || {
+            let mut attempt = 0;
+            loop {
+                match std::fs::remove_dir_all(&removing) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(err) if attempt < 25 => {
+                        tracing::debug!(error = %err, attempt, "the chat's folder is still in use");
+                        attempt += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                    other => return other,
+                }
+            }
+        })
+        .await;
+        match removed {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(session = %session.id, error = %err, "could not remove the chat's folder");
+                return;
+            }
+            Err(err) => {
+                tracing::warn!(session = %session.id, error = %err, "could not remove the chat's folder");
+                return;
+            }
+        }
+        let id = session.id.clone();
+        if let Err(err) = self
+            .store
+            .write(move |c| {
+                sessions::update(
+                    c,
+                    &id,
+                    &SessionPatch {
+                        workspace_state: Some(workspace::REMOVED.into()),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                Ok(((), updated_event(c, &id)?))
+            })
+            .await
+        {
+            tracing::warn!(
+                session = %session.id,
+                error = %format!("{err:#}"),
+                "could not record that the chat's folder is gone"
+            );
+        }
+    }
+}
+
+/// What `kind` asks for a plain chat in a create request.
+const KIND_CHAT_INPUT: &str = "chat";
+/// Plain chats' ids: `chat-<number>`.
+const CHAT_PREFIX: &str = "chat";
+
+/// Whether the session is a plain chat (no project, no coding tools).
+pub fn is_chat(s: &SessionRecord) -> bool {
+    s.workspace_kind == workspace::KIND_CHAT
 }
 
 /// The Rust-only `workspace` object: kind, path, base, state and note.

@@ -308,9 +308,11 @@ pub fn latest_commands(
 
 /// `latest_commands`' query. The harness test is an `IN` list (not an `OR`)
 /// so SQLite can look the rows up in `sessions_by_commands` (migration 11).
+/// Plain chats (`workspace_kind = 'chat'`) run without skills, so their
+/// list is never offered to a coding chat.
 pub(crate) const LATEST_COMMANDS_SQL: &str = "SELECT commands, project_id FROM sessions
      WHERE harness IN (?1, CASE WHEN ?1 = 'claude-code' THEN '' END)
-       AND commands != '' AND commands != '[]'
+       AND commands != '' AND commands != '[]' AND workspace_kind != 'chat'
      ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1";
 
 /// A list `latest_commands` found, and the project of the chat that reported it.

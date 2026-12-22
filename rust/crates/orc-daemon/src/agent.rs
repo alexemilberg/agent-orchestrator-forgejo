@@ -226,6 +226,21 @@ pub fn session_meta(harness: Harness, mode: &str) -> Option<Value> {
         .then(|| json!({ "autoMode": true }))
 }
 
+/// Whether plain chats (no project, no coding tools) can run on `harness`.
+/// Only our own Claude Code driver can take its coding tools away; the others
+/// would still edit files and run commands.
+pub fn supports_chat(harness: Harness) -> bool {
+    harness == Harness::ClaudeCode
+}
+
+/// What a plain chat's agent is told on `session/new`, `session/load` and
+/// `session/resume`: `_meta.orc.profile = "chat"` makes our Claude Code
+/// driver start Claude Code with web search and fetch as its only tools and
+/// a chat system prompt (see `orc_claude::cli::Profile`).
+pub fn chat_session_meta(harness: Harness) -> Option<Value> {
+    supports_chat(harness).then(|| json!({ "orc": { "profile": "chat" } }))
+}
+
 /// `explicit`, else `name` on `PATH`, else `installed` if it exists.
 fn user_binary(
     explicit: Option<&PathBuf>,
