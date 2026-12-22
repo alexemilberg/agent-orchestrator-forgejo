@@ -58,6 +58,9 @@ pub struct SessionRecord {
     /// Set while the user has marked the chat done. Sending it a message
     /// clears it again.
     pub done_at: Option<DateTime<Utc>>,
+    /// Set while the chat is marked done: when the daemon ends it for good
+    /// (stops the agent, cleans up the worktree). A message clears it.
+    pub ends_at: Option<DateTime<Utc>>,
     /// The model the chat runs with, as the agent names it (`opus`, ...);
     /// empty for the agent's default. Chosen by the user, or what the agent
     /// last reported.
@@ -90,6 +93,8 @@ pub struct SessionPatch {
     /// `Some(true)` marks the chat done (an earlier mark keeps its time),
     /// `Some(false)` reopens it.
     pub done: Option<bool>,
+    /// `Some(Some(t))` schedules the chat to end at `t`, `Some(None)` cancels it.
+    pub ends_at: Option<Option<DateTime<Utc>>>,
     pub workspace_path: Option<String>,
     pub branch: Option<String>,
     pub base_ref: Option<String>,
@@ -214,6 +219,7 @@ pub fn update(
              context_used        = COALESCE(?20, context_used),
              context_window      = COALESCE(?21, context_window),
              done_at             = CASE WHEN ?22 IS NULL THEN done_at WHEN ?22 THEN COALESCE(done_at, ?8) ELSE NULL END,
+             ends_at             = CASE WHEN ?23 IS NULL THEN ends_at ELSE ?24 END,
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -240,10 +246,20 @@ pub fn update(
             patch.context_used,
             patch.context_window,
             patch.done,
+            patch.ends_at.map(|_| true),
+            patch.ends_at.flatten().map(format_time),
         ],
     )
     .context("update session")?;
     get(conn, id)
+}
+
+/// Chats still running whose scheduled end (`ends_at`) is at or before `now`.
+pub fn due_to_end(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT id FROM sessions WHERE is_terminated = 0 AND ends_at IS NOT NULL AND ends_at <= ?1 ORDER BY ends_at")?;
+    let rows = stmt.query_map([format_time(now)], |r| r.get(0))?;
+    rows.collect::<rusqlite::Result<Vec<String>>>()
+        .context("sessions due to end")
 }
 
 /// The settings catalog a `harness` agent reported most recently, across
@@ -292,9 +308,11 @@ pub fn latest_commands(
 
 /// `latest_commands`' query. The harness test is an `IN` list (not an `OR`)
 /// so SQLite can look the rows up in `sessions_by_commands` (migration 11).
+/// Plain chats (`workspace_kind = 'chat'`) run without skills, so their
+/// list is never offered to a coding chat.
 pub(crate) const LATEST_COMMANDS_SQL: &str = "SELECT commands, project_id FROM sessions
      WHERE harness IN (?1, CASE WHEN ?1 = 'claude-code' THEN '' END)
-       AND commands != '' AND commands != '[]'
+       AND commands != '' AND commands != '[]' AND workspace_kind != 'chat'
      ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1";
 
 /// A list `latest_commands` found, and the project of the chat that reported it.
@@ -391,6 +409,11 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
             .transpose()?,
         done_at: row
             .get::<_, Option<String>>("done_at")?
+            .as_deref()
+            .map(parse_time)
+            .transpose()?,
+        ends_at: row
+            .get::<_, Option<String>>("ends_at")?
             .as_deref()
             .map(parse_time)
             .transpose()?,

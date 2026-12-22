@@ -2,6 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonInfo, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../shared/daemon-ids";
 import { api } from "./lib/api";
+import type { Schedule, ScheduleRun } from "./lib/schedules";
 import { getBridge } from "./bridge";
 
 /** What a list of models is for: a chat, or a new chat with `agent` on a daemon. */
@@ -13,21 +14,56 @@ export type ModelsSource = { sessionId: string } | { daemonId: string; agent: st
  * chat's list follows its agent starting and its settings changing.
  */
 export function useModels(source: ModelsSource, key: string, enabled: boolean): ModelsResponse | null {
-	const [models, setModels] = useState<ModelsResponse | null>(null);
+	// A chat's pickers keep the last catalog while the next chat's loads, rather than flash the fallback.
+	return useModelsState(source, key, enabled).last;
+}
+
+export interface ModelsState {
+	/** The source's catalog; null until it loads (never another source's). */
+	catalog: ModelsResponse | null;
+	/** Whether a read for this source has answered, loaded or failed; true while disabled, as no read will come. */
+	settled: boolean;
+	/** The last catalog loaded, for this source or the one before it. */
+	last: ModelsResponse | null;
+}
+
+interface LoadedModels {
+	source: string;
+	/** Null when the read for `source` failed. */
+	catalog: ModelsResponse | null;
+	last: ModelsResponse | null;
+}
+
+/**
+ * `useModels`, also saying whether the read has answered. `catalog` is never
+ * a catalog read for another source (the agent or daemon before a switch): it
+ * may offer modes this one does not. Reloads for the same source keep showing
+ * the last catalog until the new one arrives.
+ */
+export function useModelsState(source: ModelsSource, key: string, enabled: boolean): ModelsState {
 	const sessionId = "sessionId" in source ? source.sessionId : null;
 	const daemonId = "daemonId" in source ? source.daemonId : null;
 	const agent = "agent" in source ? source.agent : null;
+	const sourceKey = sessionId ? `session:${sessionId}` : `agent:${daemonId ?? LOCAL_DAEMON}:${agent ?? "claude-code"}`;
+	const [loaded, setLoaded] = useState<LoadedModels | null>(null);
 	useEffect(() => {
 		if (!enabled) return;
 		let current = true;
 		void (sessionId ? api.getSessionModels(sessionId) : api.getAgentModels(daemonId ?? LOCAL_DAEMON, agent ?? "claude-code")).then((res) => {
-			if (current && res.ok) setModels(res.data);
+			if (!current) return;
+			setLoaded((prev) => ({
+				source: sourceKey,
+				// A failed reload keeps the catalog already shown for this source.
+				catalog: res.ok ? res.data : prev?.source === sourceKey ? prev.catalog : null,
+				last: res.ok ? res.data : (prev?.last ?? null),
+			}));
 		});
 		return () => {
 			current = false;
 		};
-	}, [sessionId, daemonId, agent, key, enabled]);
-	return models;
+	}, [sessionId, daemonId, agent, sourceKey, key, enabled]);
+	const mine = loaded?.source === sourceKey ? loaded : null;
+	return { catalog: mine?.catalog ?? null, settled: !enabled || mine !== null, last: loaded?.last ?? null };
 }
 
 const NO_SKILLS: ConversationSkillsResponse = { skills: [], fromOtherProject: false };
@@ -509,4 +545,49 @@ export function useConversation(sessionId: string, daemon: DaemonState): { conve
  */
 export function isRemote(qualifiedId: string): boolean {
 	return daemonOf(qualifiedId) !== LOCAL_DAEMON;
+}
+
+export interface SchedulesState {
+	/** Every ready daemon's schedules, in the daemons' order, oldest first within each. */
+	schedules: Schedule[];
+	/** Each schedule's latest run, if it has run. */
+	lastRuns: ReadonlyMap<string, ScheduleRun>;
+	loaded: boolean;
+	refresh: () => void;
+}
+
+/**
+ * Every daemon's schedules and their latest runs, kept current by the
+ * daemons' `schedule_*` events (and `project_*`: removing a project deletes
+ * its schedules). A daemon that is not ready has none to show.
+ */
+export function useSchedules(daemons: Daemons): SchedulesState {
+	const [state, setState] = useState<{ schedules: Schedule[]; lastRuns: ReadonlyMap<string, ScheduleRun>; loaded: boolean }>({ schedules: [], lastRuns: new Map(), loaded: false });
+	const ready = useRef<string[]>([]);
+	ready.current = (daemons ?? []).filter((d) => d.state.phase === "ready").map((d) => d.id);
+	const readyKeys = (daemons ?? []).map((d) => `${d.id}=${readyKey(d.state) ?? ""}`).join("|");
+
+	const refresh = useCoalescedLoader(async () => {
+		const ids = ready.current;
+		const lists = await Promise.all(ids.map((id) => api.listSchedules(id)));
+		const schedules = lists.flatMap((res) => (res.ok ? res.data.schedules : []));
+		// Asked for every schedule: a skipped run does not set lastRunAt.
+		const runs = await Promise.all(schedules.map((s) => api.listScheduleRuns(s.id, 1)));
+		const lastRuns = new Map<string, ScheduleRun>();
+		runs.forEach((res, i) => {
+			const run = res.ok ? res.data.runs[0] : undefined;
+			if (run) lastRuns.set(schedules[i].id, run);
+		});
+		setState({ schedules, lastRuns, loaded: true });
+	}, 250);
+
+	useEffect(() => {
+		if (daemons !== null) refresh();
+	}, [readyKeys, refresh]);
+
+	useDaemonEvents((event) => {
+		if (event.type.startsWith("schedule_") || event.type === "project_removed") refresh();
+	});
+
+	return { ...state, refresh };
 }

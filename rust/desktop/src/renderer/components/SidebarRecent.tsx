@@ -1,12 +1,15 @@
 import { useMemo } from "react";
-import { CircleCheck, CircleStop, RotateCcw } from "lucide-react";
+import { Archive, ArchiveArrowUp, CircleCheck, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { DaemonInfo, ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
-import { sessionTitle } from "./SessionStatus";
+import { sessionTitle, statusText } from "./SessionStatus";
 import { sessionRowTint, type RowTint } from "../lib/session-tint";
-import { ChatContextMenu, setChatDone } from "./ChatContextMenu";
+import { ChatContextMenu } from "./ChatContextMenu";
+import { archiveChat, setChatFinished, unarchiveChat } from "./EndChat";
+import { endsAtLabel } from "../lib/ended-chats";
+import { isPlainChat } from "../lib/app-mode";
 import { projectHues, recentChats, stripeStatus, type StripeStatus } from "../lib/recent-chats";
 
 // The card's status as its left border. Written out in full so Tailwind finds them.
@@ -27,32 +30,47 @@ const EDGE_ON_FILL: Record<StripeStatus, string> = {
 	settled: "border-l-passive",
 };
 
-/** A sidebar chat row's actions (Mark as done or Reopen, End chat); they show under the pointer or keyboard focus. */
-export function ChatRowActions({ session, title, tint, onEnd }: { session: SessionView; title: string; tint: RowTint | undefined; onEnd: () => void }) {
+/**
+ * A sidebar chat row's actions, under the pointer or keyboard focus: Archive
+ * (or Unarchive) and Done. Done acts at once; the daemon ends the chat 12
+ * hours later. A chat marked done shows here only while it is on screen, with
+ * Undo in Done's place.
+ */
+export function ChatRowActions({ session, title, tint }: { session: SessionView; title: string; tint: RowTint | undefined }) {
+	// A plain chat has no worktree to keep or remove.
+	const plain = isPlainChat(session);
 	return (
 		<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
-			{/* A done chat shows here only while it is on screen; this reopens it. */}
+			{!session.endsAt ? (
+				// An archived chat shows here only while it is on screen; this brings it back.
+				<Button
+					variant="quiet"
+					size="icon-xs"
+					aria-label={session.doneAt ? `Unarchive ${title}` : `Archive ${title}`}
+					title={session.doneAt ? "Unarchive" : plain ? "Archive" : "Archive (keeps the worktree)"}
+					onClick={() => (session.doneAt ? void unarchiveChat(session) : archiveChat(session))}
+					// On a coloured row it takes the row's text colour, as Done does.
+					className={tint?.text}
+				>
+					{session.doneAt ? <ArchiveArrowUp /> : <Archive />}
+				</Button>
+			) : null}
 			<Button
 				variant="quiet"
 				size="icon-xs"
-				aria-label={session.doneAt ? `Reopen ${title}` : `Mark ${title} as done`}
-				title={session.doneAt ? "Reopen" : "Mark as done"}
-				onClick={() => void setChatDone(session, !session.doneAt)}
-				// On a coloured row it takes the row's text colour, as End chat does.
-				className={tint?.text}
-			>
-				{session.doneAt ? <RotateCcw /> : <CircleCheck />}
-			</Button>
-			<Button
-				variant="quiet"
-				size="icon-xs"
-				aria-label={`End chat ${title}`}
-				title="End chat"
-				onClick={onEnd}
+				aria-label={session.endsAt ? `Undo done: ${title}` : `Mark ${title} as done`}
+				title={
+					session.endsAt
+						? `Undo done (it would end ${endsAtLabel(session.endsAt)})`
+						: plain
+							? "Done (ends the chat in 12 hours)"
+							: "Done (ends the chat and removes the worktree in 12 hours)"
+				}
+				onClick={() => void setChatFinished(session, !session.endsAt)}
 				// On a coloured row it rests in the row's text colour; muted grey would not read on the fill.
-				className={tint ? tint.action : "hover:text-destructive focus-visible:text-destructive"}
+				className={tint?.action}
 			>
-				<CircleStop />
+				{session.endsAt ? <Undo2 /> : <CircleCheck />}
 			</Button>
 		</div>
 	);
@@ -70,7 +88,6 @@ export function RecentChats({
 	unseenChats,
 	selectedSessionId,
 	onSelectSession,
-	onEnd,
 }: {
 	daemons: DaemonInfo[] | null;
 	projects: ProjectSummary[];
@@ -78,7 +95,6 @@ export function RecentChats({
 	unseenChats: ReadonlySet<string>;
 	selectedSessionId: string | null;
 	onSelectSession: (projectId: string, id: string) => void;
-	onEnd: (chat: { id: string; title: string }) => void;
 }) {
 	const chats = useMemo(() => recentChats(sessions, selectedSessionId), [sessions, selectedSessionId]);
 	const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
@@ -117,7 +133,7 @@ export function RecentChats({
 								type="button"
 								aria-current={current ? "page" : undefined}
 								aria-label={`${title}, in ${project}`}
-								title={`${project}${daemon ? ` (${daemon})` : ""}\n${title} (${s.displayStatus})`}
+								title={`${project}${daemon ? ` (${daemon})` : ""}\n${title} (${statusText(s)})`}
 								onClick={() => onSelectSession(s.projectId, s.id)}
 								className={cn(
 									"flex w-full flex-col gap-0.5 rounded-md py-1.5 pr-1.5 text-left text-muted-foreground outline-none",
@@ -147,7 +163,7 @@ export function RecentChats({
 								{/* No status glyph here: the left edge, the row's fill and its tooltip carry the status. */}
 								<span className="w-full min-w-0 truncate text-label font-semibold">{title}</span>
 							</button>
-							{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} onEnd={() => onEnd({ id: s.id, title })} /> : null}
+							{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} /> : null}
 						</li>
 					</ChatContextMenu>
 				);

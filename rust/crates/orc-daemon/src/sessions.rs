@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -31,14 +31,14 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use orc_acp::{Prompt, PromptImage};
 use orc_store::conversation::{self, NewMessage};
 use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
 use orc_store::{NewEvent, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::agent::{self, AgentSettings, Harness};
@@ -53,6 +53,8 @@ use crate::worktree::{Removal, Worktrees};
 mod workspace {
     pub const KIND_WORKTREE: &str = "worktree";
     pub const KIND_PROJECT: &str = "project";
+    /// A plain chat (no project): it runs in an empty folder of its own.
+    pub const KIND_CHAT: &str = "chat";
     pub const PREPARING: &str = "preparing";
     pub const READY: &str = "ready";
     pub const REMOVED: &str = "removed";
@@ -66,6 +68,8 @@ pub struct Sessions {
     store: Store,
     agents: AgentSettings,
     worktrees: Worktrees,
+    /// Where plain chats' folders are (`<data>/chats/<id>`).
+    chats_root: PathBuf,
     /// Sessions whose agent task is alive.
     /// Each entry carries the generation it was registered with, so an agent
     /// that exits late cannot unregister the one that replaced it.
@@ -74,8 +78,13 @@ pub struct Sessions {
     /// Work that outlives a request and writes to the store: chat tasks and
     /// preparing and removing worktrees. [`Self::shutdown`] waits for it.
     tasks: Mutex<JoinSet<()>>,
-    /// Set by [`Self::shutdown`]: no new agent or worktree removal starts.
-    stopping: AtomicBool,
+    /// Raised by [`Self::shutdown`]: no new agent or worktree removal
+    /// starts, and background loops ([`Self::stopped`]) end.
+    stop: watch::Sender<bool>,
+    /// Held while a scheduled end is checked and carried out, and while one
+    /// is called off (a message, Undo), so a chat whose end was just called
+    /// off is never ended.
+    end_lock: tokio::sync::Mutex<()>,
     me: Weak<Sessions>,
 }
 
@@ -85,6 +94,10 @@ pub struct Sessions {
 pub struct SpawnInput {
     #[serde(default)]
     pub project_id: String,
+    /// Rust-only: `chat` for a plain chat (no project, no coding tools); a
+    /// coding chat in a project otherwise (`code`, or left out).
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
     #[serde(default)]
@@ -136,6 +149,13 @@ pub const MAX_ATTACHMENT_BASE64: usize = 5 * 1024 * 1024;
 const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
 /// The largest send request: every image at its limit, plus the text.
 pub const MAX_SEND_BODY: usize = MAX_ATTACHMENTS * MAX_ATTACHMENT_BASE64 + 1024 * 1024;
+
+/// How long a chat marked done waits before the daemon ends it for good: a
+/// mistaken click can still be taken back, and the worktree outlives the day.
+pub const END_DELAY: chrono::TimeDelta = chrono::TimeDelta::hours(12);
+
+/// How often the daemon looks for chats whose end is due.
+const END_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Refuses images an agent would not take (the Go daemon's error codes).
 fn check_attachments(images: &[ImageInput]) -> Result<(), ApiError> {
@@ -239,25 +259,36 @@ impl Sessions {
         Arc::new_cyclic(|me| Self {
             store,
             agents,
+            chats_root: worktrees_root
+                .parent()
+                .map(|data| data.join("chats"))
+                .unwrap_or_else(|| worktrees_root.join("chats")),
             worktrees: Worktrees::new(worktrees_root),
             live: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
             tasks: Mutex::new(JoinSet::new()),
-            stopping: AtomicBool::new(false),
+            stop: watch::channel(false).0,
+            end_lock: tokio::sync::Mutex::new(()),
             me: me.clone(),
         })
     }
 
-    /// Runs `task` in the background, tracked for [`Self::shutdown`].
-    fn spawn_task(&self, task: impl Future<Output = ()> + Send + 'static) {
+    /// Runs `task` in the background, tracked for [`Self::shutdown`]. A task
+    /// that loops should end once [`Self::stopped`] resolves.
+    pub(crate) fn spawn_task(&self, task: impl Future<Output = ()> + Send + 'static) {
         let mut tasks = self.tasks.lock().expect("tasks lock");
         // Forget finished tasks, so the set holds only running ones.
         while tasks.try_join_next().is_some() {}
         tasks.spawn(task);
     }
 
-    fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::SeqCst)
+    pub(crate) fn stopping(&self) -> bool {
+        *self.stop.borrow()
+    }
+
+    /// Resolves once [`Self::shutdown`] has begun.
+    pub(crate) async fn stopped(&self) {
+        let _ = self.stop.subscribe().wait_for(|stopping| *stopping).await;
     }
 
     /// Stops every chat's agent and waits, up to `grace`, for the background
@@ -272,7 +303,7 @@ impl Sessions {
     /// A stopped chat records nothing, as when the process exits: the next
     /// daemon finds its chats live and treats them as after a restart.
     pub async fn shutdown(&self, grace: Duration) {
-        self.stopping.store(true, Ordering::SeqCst);
+        self.stop.send_replace(true);
         // A chat task with no command senders left kills its agent and ends.
         drop(std::mem::take(&mut *self.live.lock().expect("live lock")));
         let deadline = tokio::time::Instant::now() + grace;
@@ -325,7 +356,7 @@ impl Sessions {
             .into_iter()
             .filter(|s| {
                 s.is_terminated
-                    && s.workspace_kind == workspace::KIND_WORKTREE
+                    && (s.workspace_kind == workspace::KIND_WORKTREE || is_chat(s))
                     && s.workspace_state == workspace::READY
             });
         for session in leftovers {
@@ -350,7 +381,11 @@ impl Sessions {
             spec: self
                 .agents
                 .launch(harness, Path::new(&session.workspace_path), mode),
-            session_meta: agent::session_meta(harness, mode),
+            session_meta: if is_chat(session) {
+                agent::chat_session_meta(harness)
+            } else {
+                agent::session_meta(harness, mode)
+            },
         }
     }
 
@@ -430,6 +465,16 @@ impl Sessions {
     }
 
     pub async fn create(&self, input: SpawnInput) -> Result<(Value, usize), ApiError> {
+        match input.kind.as_deref().map(str::trim) {
+            None | Some("" | "code") => {}
+            Some(KIND_CHAT_INPUT) => return self.create_chat(input).await,
+            Some(other) => {
+                return Err(ApiError::bad_request(
+                    "KIND_NOT_SUPPORTED",
+                    format!("Unknown chat kind {other:?}: use \"code\" or \"chat\"."),
+                ));
+            }
+        }
         let project_id = input.project_id.trim().to_string();
         if project_id.is_empty() {
             return Err(ApiError::bad_request(
@@ -520,7 +565,12 @@ impl Sessions {
             .store
             .write(move |c| {
                 let now = Utc::now();
-                let number = sessions::next_number(c, &project_for_id)?;
+                // An id another chat already has (a plain chat's `chat-<n>`
+                // for a project prefixed `chat`) is skipped.
+                let mut number = sessions::next_number(c, &project_for_id)?;
+                while sessions::get(c, &format!("{prefix}-{number}"))?.is_some() {
+                    number += 1;
+                }
                 let id = format!("{prefix}-{number}");
                 let path = managed_root.join(&project_for_id).join(&id);
                 let record = SessionRecord {
@@ -548,6 +598,7 @@ impl Sessions {
                     last_activity_at: now,
                     hibernated_at: None,
                     done_at: None,
+                    ends_at: None,
                     model: wanted.model.unwrap_or_default(),
                     permission_mode: wanted.mode.unwrap_or_default(),
                     config_options: String::new(),
@@ -587,6 +638,173 @@ impl Sessions {
                 me.provision(session, repo, generation, first_turn, commands)
                     .await;
             });
+        }
+        let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
+        Ok((session_view(&session), prompt_bytes))
+    }
+
+    /// A plain chat: no project and no worktree. Its agent runs in an empty
+    /// folder of its own with the chat profile (web search and fetch only,
+    /// a chat system prompt), and starts at once.
+    async fn create_chat(&self, input: SpawnInput) -> Result<(Value, usize), ApiError> {
+        let harness = match input
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
+            None => Harness::ClaudeCode,
+            Some(h) => Harness::parse(h).ok_or_else(|| unknown_harness(h, false))?,
+        };
+        if !agent::supports_chat(harness) {
+            return Err(ApiError::bad_request(
+                "HARNESS_NOT_SUPPORTED",
+                format!(
+                    "Plain chats run on Claude Code for now, not {}.",
+                    harness.id()
+                ),
+            ));
+        }
+        let display_name = input
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        if display_name
+            .as_ref()
+            .is_some_and(|n| n.chars().count() > MAX_DISPLAY_NAME_LEN)
+        {
+            return Err(ApiError::bad_request(
+                "DISPLAY_NAME_TOO_LONG",
+                format!("Display name must be {MAX_DISPLAY_NAME_LEN} characters or fewer"),
+            ));
+        }
+        let prompt = input.prompt.filter(|p| !p.trim().is_empty());
+        // No permission or plan mode: a chat's tools only read the web, and
+        // the driver allows them up front.
+        let wanted = settings::resolve(
+            harness,
+            &SettingsInput {
+                model: input.model,
+                approval_mode: None,
+                plan_mode: None,
+            },
+            "",
+            &self.agent_catalog(harness.id()).await?,
+        )?;
+        let explicit = display_name.is_some();
+        let name = display_name.unwrap_or_default();
+        let chats_root = self.chats_root.clone();
+        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
+        let turn_for_write = first_turn.clone();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                let now = Utc::now();
+                // Numbered apart from every project; an id a project's chat
+                // already has (a project prefixed `chat`) is skipped.
+                let mut number = sessions::next_number(c, "")?;
+                while sessions::get(c, &format!("{CHAT_PREFIX}-{number}"))?.is_some() {
+                    number += 1;
+                }
+                let id = format!("{CHAT_PREFIX}-{number}");
+                let path = chats_root.join(&id);
+                let record = SessionRecord {
+                    id: id.clone(),
+                    project_id: String::new(),
+                    number,
+                    display_name: name,
+                    display_name_explicit: explicit,
+                    harness: harness.id().into(),
+                    workspace_path: path.display().to_string(),
+                    branch: String::new(),
+                    base_ref: String::new(),
+                    base_sha: String::new(),
+                    workspace_kind: workspace::KIND_CHAT.into(),
+                    workspace_state: workspace::READY.into(),
+                    workspace_note: String::new(),
+                    activity_state: activity::STARTING.into(),
+                    is_terminated: false,
+                    provider_session_id: String::new(),
+                    provision_error: String::new(),
+                    last_turn_error: String::new(),
+                    latest_sequence: 0,
+                    created_at: now,
+                    updated_at: now,
+                    last_activity_at: now,
+                    hibernated_at: None,
+                    done_at: None,
+                    ends_at: None,
+                    model: wanted.model.unwrap_or_default(),
+                    permission_mode: String::new(),
+                    config_options: String::new(),
+                    commands: String::new(),
+                    context_used: 0,
+                    context_window: 0,
+                };
+                sessions::insert(c, &record)?;
+                if let Some((turn, prompt)) = &turn_for_write {
+                    add_user_turn(c, &id, turn, prompt, "", &[])?;
+                }
+                let created = NewEvent {
+                    project_id: String::new(),
+                    session_id: Some(id.clone()),
+                    event_type: "session_created",
+                    payload: json!({ "id": &id, "sessionId": &id, "projectId": "" }),
+                };
+                let session = sessions::get(c, &id)?.expect("just inserted");
+                Ok((session, vec![created]))
+            })
+            .await
+            .map_err(internal)?;
+
+        // Without its folder the agent cannot start: say why on the chat, as a
+        // coding chat whose worktree failed does, and fail the first turn.
+        if let Err(err) = self.prepare_workspace(&session).await {
+            tracing::warn!(session = %session.id, error = %err.message, "could not create the chat's folder");
+            let (id, message) = (session.id.clone(), err.message);
+            let turn = first_turn.map(|(t, _)| t);
+            let (session, _) = self
+                .store
+                .write(move |c| {
+                    let now = Utc::now();
+                    if let Some(turn) = &turn {
+                        conversation::finish_turn(
+                            c,
+                            turn,
+                            "failed",
+                            &message,
+                            "CHAT_FOLDER_MISSING",
+                            now,
+                        )?;
+                    }
+                    sessions::update(
+                        c,
+                        &id,
+                        &SessionPatch {
+                            activity_state: Some(activity::EXITED.into()),
+                            provision_error: Some(message.clone()),
+                            ..Default::default()
+                        },
+                        now,
+                    )?;
+                    let session = sessions::get(c, &id)?.expect("just inserted");
+                    Ok((session, updated_event(c, &id)?))
+                })
+                .await
+                .map_err(internal)?;
+            let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
+            return Ok((session_view(&session), prompt_bytes));
+        }
+        {
+            let mut live = self.live.lock().expect("live lock");
+            self.start_agent(
+                &mut live,
+                &session,
+                None,
+                first_turn.map(|(t, p)| (t, Prompt::text(p))),
+            );
         }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
@@ -762,15 +980,17 @@ impl Sessions {
         Ok(())
     }
 
-    /// Marks a chat done, or reopens it. Only the label changes: a running
-    /// agent keeps running, and a message reopens the chat. An ended chat
-    /// cannot be marked done; it can still be reopened.
+    /// Archives a chat (the API calls it done), or reopens it. Only the label
+    /// changes: a running agent keeps running, and a message reopens the chat.
+    /// Archiving calls off a scheduled end: the two are exclusive. An ended
+    /// chat cannot be archived; it can still be reopened.
     pub async fn set_done(&self, id: &str, done: bool) -> Result<Value, ApiError> {
+        let _calling_off = self.end_lock.lock().await;
         let session = self.load(id).await?;
         if done && session.is_terminated {
             return Err(terminated());
         }
-        if session.done_at.is_some() == done {
+        if session.done_at.is_some() == done && !(done && session.ends_at.is_some()) {
             return Ok(session_view(&session));
         }
         let sid = id.to_string();
@@ -779,6 +999,7 @@ impl Sessions {
             .write(move |c| {
                 let patch = SessionPatch {
                     done: Some(done),
+                    ends_at: done.then_some(None),
                     ..Default::default()
                 };
                 let session = sessions::update(c, &sid, &patch, Utc::now())?
@@ -788,6 +1009,95 @@ impl Sessions {
             .await
             .map_err(internal)?;
         Ok(session_view(&session))
+    }
+
+    /// Marks a chat done for good, or takes that back: `Some` schedules the
+    /// chat to end at that time (the agent stops and the worktree is cleaned
+    /// up, as `terminate` does), `None` cancels it. Nothing else happens
+    /// until then; a message cancels it too. Scheduling unarchives the chat:
+    /// the two are exclusive, so taking it back always reopens it. An ended
+    /// chat cannot be scheduled.
+    pub async fn schedule_end(
+        &self,
+        id: &str,
+        at: Option<DateTime<Utc>>,
+    ) -> Result<Value, ApiError> {
+        let _calling_off = self.end_lock.lock().await;
+        let session = self.load(id).await?;
+        if session.is_terminated {
+            return Err(terminated());
+        }
+        // An earlier schedule keeps its time.
+        if at.is_some() == session.ends_at.is_some() && !(at.is_some() && session.done_at.is_some())
+        {
+            return Ok(session_view(&session));
+        }
+        let sid = id.to_string();
+        let (session, _) = self
+            .store
+            .write(move |c| {
+                let patch = SessionPatch {
+                    ends_at: Some(at),
+                    done: at.is_some().then_some(false),
+                    ..Default::default()
+                };
+                let session = sessions::update(c, &sid, &patch, Utc::now())?
+                    .ok_or_else(|| anyhow::anyhow!("session vanished"))?;
+                Ok((session, updated_event(c, &sid)?))
+            })
+            .await
+            .map_err(internal)?;
+        Ok(session_view(&session))
+    }
+
+    /// Ends the chats whose scheduled end is at or before `now`. Returns their ids.
+    pub async fn end_due(&self, now: DateTime<Utc>) -> Vec<String> {
+        let due = match self.store.read(move |c| sessions::due_to_end(c, now)).await {
+            Ok(ids) => ids,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not read the chats due to end");
+                return Vec::new();
+            }
+        };
+        let mut ended = Vec::new();
+        for id in due {
+            // Checked again under the lock: a message or Undo since the read calls it off.
+            let _ending = self.end_lock.lock().await;
+            let still_due = matches!(
+                self.load(&id).await,
+                Ok(s) if !s.is_terminated && s.ends_at.is_some_and(|at| at <= now)
+            );
+            if !still_due {
+                continue;
+            }
+            match self.terminate(&id).await {
+                Ok(()) => ended.push(id),
+                Err(err) => {
+                    tracing::warn!(session = %id, error = ?err, "could not end a chat marked done")
+                }
+            }
+        }
+        ended
+    }
+
+    /// Every minute, ends the chats marked done whose time has come (see `schedule_end`).
+    pub fn spawn_end_sweeper(&self) {
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        self.spawn_task(async move {
+            let mut tick = tokio::time::interval(END_SWEEP_INTERVAL);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    () = me.stopped() => return,
+                }
+                let ended = me.end_due(Utc::now()).await;
+                if !ended.is_empty() {
+                    tracing::info!(count = ended.len(), "ended chats marked done");
+                }
+            }
+        });
     }
 
     /// Ends every chat of a removed project.
@@ -941,19 +1251,27 @@ impl Sessions {
                 .collect(),
         };
         let (sid, turn, cid) = (id.to_string(), turn_id.clone(), client_id);
-        // A message reopens a chat that was marked done.
+        // A message reopens a chat that was archived, and calls off a scheduled end.
         let reopen = session.done_at.is_some();
+        // Under the end lock, and read inside the write: the sweeper may be ending it right now.
+        let calling_off = self.end_lock.lock().await;
+        if self.load(id).await?.is_terminated {
+            // The sweeper ended it just before this message got the lock.
+            return Err(terminated());
+        }
         let (prompt, _) = self
             .store
             .write(move |c| {
+                let unschedule = sessions::get(c, &sid)?.is_some_and(|s| s.ends_at.is_some());
                 add_user_turn(c, &sid, &turn, &prompt.text, &cid, &prompt.images)?;
-                if restart || reopen {
+                if restart || reopen || unschedule {
                     sessions::update(
                         c,
                         &sid,
                         &SessionPatch {
                             activity_state: restart.then(|| activity::STARTING.into()),
                             done: reopen.then_some(false),
+                            ends_at: unschedule.then_some(None),
                             ..Default::default()
                         },
                         Utc::now(),
@@ -963,6 +1281,7 @@ impl Sessions {
             })
             .await
             .map_err(internal)?;
+        drop(calling_off);
 
         // Hand the turn to the running agent, or start one with it. Checked
         // again under the lock: another message may have started it meanwhile.
@@ -1254,6 +1573,15 @@ impl Sessions {
     /// worktrees keep using the project folder.
     async fn prepare_workspace(&self, session: &SessionRecord) -> Result<(), ApiError> {
         let path = PathBuf::from(&session.workspace_path);
+        if is_chat(session) && !path.as_os_str().is_empty() {
+            // One small folder: quick enough to make on the runtime thread.
+            return std::fs::create_dir_all(&path).map_err(|err| {
+                ApiError::conflict(
+                    "CHAT_FOLDER_MISSING",
+                    format!("Could not create the chat's folder: {err}"),
+                )
+            });
+        }
         if path.as_os_str().is_empty() {
             return Err(ApiError::conflict(
                 "WORKTREE_MISSING",
@@ -1294,6 +1622,9 @@ impl Sessions {
 
     async fn retire_worktree(&self, session: &SessionRecord) {
         let path = PathBuf::from(&session.workspace_path);
+        if is_chat(session) {
+            return self.retire_chat_folder(session, path).await;
+        }
         if !self.worktrees.manages(&path) {
             return;
         }
@@ -1356,6 +1687,78 @@ impl Sessions {
             );
         }
     }
+}
+
+impl Sessions {
+    /// Removes an ended plain chat's folder (only ever one under
+    /// `<data>/chats`), and records that it is gone.
+    async fn retire_chat_folder(&self, session: &SessionRecord, path: PathBuf) {
+        if path.as_os_str().is_empty() || path.parent() != Some(self.chats_root.as_path()) {
+            return;
+        }
+        let removing = path.clone();
+        // On Windows the agent that just stopped can hold its folder (its
+        // working directory) for a moment: try again for a few seconds.
+        let removed = tokio::task::spawn_blocking(move || {
+            let mut attempt = 0;
+            loop {
+                match std::fs::remove_dir_all(&removing) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(err) if attempt < 25 => {
+                        tracing::debug!(error = %err, attempt, "the chat's folder is still in use");
+                        attempt += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                    other => return other,
+                }
+            }
+        })
+        .await;
+        match removed {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(session = %session.id, error = %err, "could not remove the chat's folder");
+                return;
+            }
+            Err(err) => {
+                tracing::warn!(session = %session.id, error = %err, "could not remove the chat's folder");
+                return;
+            }
+        }
+        let id = session.id.clone();
+        if let Err(err) = self
+            .store
+            .write(move |c| {
+                sessions::update(
+                    c,
+                    &id,
+                    &SessionPatch {
+                        workspace_state: Some(workspace::REMOVED.into()),
+                        ..Default::default()
+                    },
+                    Utc::now(),
+                )?;
+                Ok(((), updated_event(c, &id)?))
+            })
+            .await
+        {
+            tracing::warn!(
+                session = %session.id,
+                error = %format!("{err:#}"),
+                "could not record that the chat's folder is gone"
+            );
+        }
+    }
+}
+
+/// What `kind` asks for a plain chat in a create request.
+const KIND_CHAT_INPUT: &str = "chat";
+/// Plain chats' ids: `chat-<number>`.
+const CHAT_PREFIX: &str = "chat";
+
+/// Whether the session is a plain chat (no project, no coding tools).
+pub fn is_chat(s: &SessionRecord) -> bool {
+    s.workspace_kind == workspace::KIND_CHAT
 }
 
 /// The Rust-only `workspace` object: kind, path, base, state and note.
@@ -1434,8 +1837,10 @@ pub fn session_view(s: &SessionRecord) -> Value {
         match s.activity_state.as_str() {
             activity::WAITING_INPUT => ("needs_input", "Needs input"),
             activity::ACTIVE | activity::STARTING => ("working", "Working"),
-            // Marked done: says so once the agent is not busy or asking.
-            _ if s.done_at.is_some() => ("done", "Done"),
+            // Done (its end is scheduled) or archived (the API calls that done): says
+            // so once the agent is not busy or asking. Both leave the sidebar.
+            _ if s.ends_at.is_some() => ("done", "Done"),
+            _ if s.done_at.is_some() => ("done", "Archived"),
             activity::EXITED => ("exited", "Exited"),
             _ => ("idle", "Idle"),
         }
@@ -1485,6 +1890,9 @@ pub fn session_view(s: &SessionRecord) -> Value {
     }
     if let Some(at) = s.hibernated_at {
         view["hibernatedAt"] = json!(at);
+    }
+    if let Some(at) = s.ends_at {
+        view["endsAt"] = json!(at);
     }
     if let Some(at) = s.done_at {
         view["doneAt"] = json!(at);
@@ -1704,6 +2112,26 @@ pub async fn reopen_handler(
     Ok(Json(json!({ "session": s.set_done(&id, false).await? })))
 }
 
+/// `POST /api/v1/sessions/{id}/finish`: marks the chat done; the daemon ends
+/// it after `END_DELAY` → `{session}` (with `endsAt`).
+pub async fn finish_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let at = Utc::now() + END_DELAY;
+    Ok(Json(
+        json!({ "session": s.schedule_end(&id, Some(at)).await? }),
+    ))
+}
+
+/// `DELETE /api/v1/sessions/{id}/finish`: takes back marking it done → `{session}`.
+pub async fn unfinish_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "session": s.schedule_end(&id, None).await? })))
+}
+
 pub async fn conversation_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
@@ -1811,9 +2239,11 @@ pub async fn agent_models_handler(
 pub async fn remove_project_handler(
     State(projects): State<Arc<Projects>>,
     State(s): State<Arc<Sessions>>,
+    State(schedules): State<Arc<crate::schedules::Schedules>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     projects.remove(&id).await?;
+    schedules.delete_project(&id).await;
     s.terminate_project(&id).await;
     Ok(Json(json!({ "projectId": id, "removedStorageDir": false })))
 }
@@ -1850,6 +2280,7 @@ mod tests {
             last_activity_at: now,
             hibernated_at: None,
             done_at: None,
+            ends_at: None,
             model: String::new(),
             permission_mode: String::new(),
             config_options: String::new(),
@@ -1948,7 +2379,7 @@ mod tests {
             let mut live = s.live.lock().unwrap();
             s.register(&mut live, "app-1")
         };
-        let finished = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = finished.clone();
         s.spawn_task(async move {
             while commands.recv().await.is_some() {}
@@ -1975,6 +2406,17 @@ mod tests {
         )
         .await
         .expect("shutdown gives up after the grace");
+        assert!(s.tasks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_the_end_sweeper() {
+        let s = sessions();
+        s.spawn_end_sweeper();
+        // Ended by the stop signal, not by running out the grace.
+        tokio::time::timeout(Duration::from_secs(2), s.shutdown(Duration::from_secs(30)))
+            .await
+            .expect("the sweeper stops when told");
         assert!(s.tasks.lock().unwrap().is_empty());
     }
 

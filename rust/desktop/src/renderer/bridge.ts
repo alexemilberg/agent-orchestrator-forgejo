@@ -4,6 +4,7 @@ import { chatWindowQuery } from "../shared/chat-window";
 import type { OpenTarget } from "../shared/open-in";
 import type { DesktopWindowState } from "../shared/window-chrome";
 import { createPreviewChats } from "./preview-chats";
+import { createPreviewSchedules } from "./preview-schedules";
 
 /**
  * The main-process bridge. In development the renderer can also be opened in
@@ -62,9 +63,12 @@ function previewBridge(): OrcBridge {
 			projects.set(id, { id, name: id, kind: "single_repo", path: `/home/me/code/${id}`, repo, defaultBranch, folderMissing, agent: "claude-code" });
 		}
 		const chats = createPreviewChats((type, projectId, sessionId) => emit(type, projectId, sessionId));
+		const schedules = createPreviewSchedules((type, projectId) => emit(type, projectId), seeds.filter((s) => !s[3]).map(([id]) => id));
 		return (req: DaemonRequest): DaemonResponse => {
 			const chat = chats.handle(req);
 			if (chat) return chat as DaemonResponse;
+			const schedule = schedules.handle(req);
+			if (schedule) return schedule;
 			const id = decodeURIComponent(req.path.split("/")[4] ?? "");
 			if (req.path.split("?")[0] === "/api/v1/agents/accounts") {
 				// A Pro plan part-way through its session and most of its week.

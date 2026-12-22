@@ -41,7 +41,7 @@ type Emit = (type: string, projectId: string, sessionId: string) => void;
 const now = () => new Date().toISOString();
 
 function view(id: string, projectId: string, displayName: string, status = "idle"): SessionView {
-	const labels: Record<string, string> = { idle: "Idle", working: "Working", needs_input: "Needs input", done: "Done", terminated: "Terminated" };
+	const labels: Record<string, string> = { idle: "Idle", working: "Working", needs_input: "Needs input", done: "Archived", terminated: "Terminated" };
 	return {
 		id,
 		projectId,
@@ -53,13 +53,18 @@ function view(id: string, projectId: string, displayName: string, status = "idle
 		activity: { state: status === "working" ? "active" : status === "needs_input" ? "waiting_input" : "idle", lastActivityAt: now() },
 		isTerminated: status === "terminated",
 		provisionState: "ready",
-		branch: `orchestrator/${id}`,
-		workspace: {
-			kind: "worktree",
-			path: `/home/me/.orc/dev/data/worktrees/${projectId}/${id}`,
-			base: { ref: "refs/heads/main", sha: "0123abcd" },
-			state: "ready",
-		},
+		// No project: a plain chat, in a folder of its own, with no branch.
+		...(projectId
+			? {
+					branch: `orchestrator/${id}`,
+					workspace: {
+						kind: "worktree",
+						path: `/home/me/.orc/dev/data/worktrees/${projectId}/${id}`,
+						base: { ref: "refs/heads/main", sha: "0123abcd" },
+						state: "ready",
+					},
+				}
+			: { workspace: { kind: "chat", path: `/home/me/.orc/dev/data/chats/${id}`, state: "ready" } }),
 		createdAt: now(),
 		updatedAt: now(),
 	};
@@ -200,16 +205,19 @@ export function createPreviewChats(emit: Emit) {
 				return ok(200, { sessions: list });
 			}
 			if (parts.length === 1 && req.method === "POST") {
-				const body = req.body as { projectId: string; prompt?: string; model?: string; permissionMode?: string; planMode?: boolean };
-				const id = `${body.projectId.slice(0, 12)}-${chats.size + 2}`;
+				const body = req.body as { projectId?: string; kind?: string; prompt?: string; model?: string; permissionMode?: string; planMode?: boolean };
+				// A plain chat: no project, a folder of its own, as the daemon makes it.
+				const plain = body.kind === "chat";
+				const projectId = plain ? "" : (body.projectId ?? "");
+				const id = plain ? `chat-${chats.size + 1}` : `${projectId.slice(0, 12)}-${chats.size + 2}`;
 				const settings: TurnSettings = {};
 				if (body.model) settings.model = body.model;
 				if (body.permissionMode || body.planMode) settings.approvalMode = body.permissionMode ?? "default";
 				if (body.planMode) settings.planMode = true;
 				const conv: ConversationSnapshot = { conversationId: id, sessionId: id, controller: "ready", title: "", latestSequence: 0, turns: [], messages: [], activities: [], settings, usage: null };
-				const chat: Chat = { view: view(id, body.projectId, body.prompt?.split(" ").slice(0, 4).join(" ") ?? ""), conv, timers: [] };
+				const chat: Chat = { view: view(id, projectId, body.prompt?.split(" ").slice(0, 4).join(" ") ?? ""), conv, timers: [] };
 				chats.set(id, chat);
-				emit("session_created", body.projectId, id);
+				emit("session_created", projectId, id);
 				if (body.prompt) runTurn(chat, body.prompt);
 				return ok(201, { session: chat.view, promptBytes: body.prompt?.length ?? 0, systemPromptBytes: 0 });
 			}
@@ -231,11 +239,29 @@ export function createPreviewChats(emit: Emit) {
 			}
 			if (parts.length === 3 && parts[2] === "done") {
 				if (req.method === "POST" && chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
+				// Archiving calls off a scheduled end, as the daemon does: the two are exclusive.
 				const done = req.method === "POST";
-				if (done !== Boolean(chat.view.doneAt)) {
+				if (done !== Boolean(chat.view.doneAt) || (done && chat.view.endsAt)) {
 					const busy = chat.view.status === "working" || chat.view.status === "needs_input";
 					touch(chat, busy ? chat.view.status : done ? "done" : "idle");
-					if (done) chat.view.doneAt = now();
+					delete chat.view.endsAt;
+					if (done) chat.view.doneAt ??= now();
+					else delete chat.view.doneAt;
+				}
+				return ok(200, { session: chat.view });
+			}
+			if (parts.length === 3 && parts[2] === "finish") {
+				if (chat.view.isTerminated) return ok(409, { error: "conflict", code: "SESSION_TERMINATED", message: "This chat has ended." });
+				// Marking done unarchives, as the daemon does; taking it back leaves an open chat.
+				const finish = req.method === "POST";
+				if (finish !== Boolean(chat.view.endsAt) || (finish && chat.view.doneAt)) {
+					const busy = chat.view.status === "working" || chat.view.status === "needs_input";
+					touch(chat, busy ? chat.view.status : finish ? "done" : "idle");
+					delete chat.view.doneAt;
+					if (finish) {
+						chat.view.endsAt ??= new Date(Date.now() + 12 * 3600_000).toISOString();
+						if (!busy) chat.view.displayStatus = "Done";
+					} else delete chat.view.endsAt;
 				}
 				return ok(200, { session: chat.view });
 			}

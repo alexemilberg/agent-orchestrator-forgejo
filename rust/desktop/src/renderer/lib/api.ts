@@ -15,6 +15,7 @@ import type {
 } from "../../shared/bridge";
 import { LOCAL_DAEMON, qualify, splitQualified } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
+import type { Schedule, ScheduleFields, ScheduleRun } from "./schedules";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
 
@@ -59,8 +60,24 @@ function qualifyProject<P extends { id: string }>(daemonId: string, project: P):
 }
 
 function qualifySession(daemonId: string, session: SessionView): SessionView {
-	return { ...session, id: qualify(daemonId, session.id), projectId: qualify(daemonId, session.projectId) };
+	// A plain chat has no project: its empty id stays empty (the chat's own id names its daemon).
+	return { ...session, id: qualify(daemonId, session.id), projectId: session.projectId ? qualify(daemonId, session.projectId) : "" };
 }
+
+function qualifySchedule(daemonId: string, s: Schedule): Schedule {
+	return {
+		...s,
+		id: qualify(daemonId, s.id),
+		projectId: qualify(daemonId, s.projectId),
+		sessionId: s.sessionId ? qualify(daemonId, s.sessionId) : undefined,
+	};
+}
+
+function qualifyRun(daemonId: string, r: ScheduleRun): ScheduleRun {
+	return { ...r, scheduleId: qualify(daemonId, r.scheduleId), sessionId: r.sessionId ? qualify(daemonId, r.sessionId) : undefined };
+}
+
+const schedulePath = (id: string) => `/api/v1/schedules/${encodeURIComponent(id)}`;
 
 const projectPath = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`;
 const sessionPath = (id: string) => `/api/v1/sessions/${encodeURIComponent(id)}`;
@@ -113,6 +130,11 @@ export const api = {
 			session: qualifySession(daemonId, d.session),
 		}));
 	},
+	/** Starts a plain chat (no project, web search and fetch as its only tools) on `daemonId`'s computer, where it is kept. */
+	createPlainChat: async (daemonId: string, prompt: string, settings: Pick<StartSettings, "model"> = {}) =>
+		map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { kind: "chat", prompt, harness: "claude-code", ...settings }), (d) => ({
+			session: qualifySession(daemonId, d.session),
+		})),
 	/** `refresh` asks Claude Code again unless the daemon's reading is seconds old. */
 	listAgentAccounts: (daemonId: string, refresh = false) => call<{ accounts: AgentAccount[] }>(daemonId, "GET", `/api/v1/agents/accounts${refresh ? "?refresh=true" : ""}`),
 	getAgentModels: (daemonId: string, agent: string) => call<ModelsResponse>(daemonId, "GET", `/api/v1/agents/${encodeURIComponent(agent)}/models`),
@@ -127,6 +149,9 @@ export const api = {
 	/** Marks the chat done (`true`) or reopens it. */
 	setDone: async (id: string, done: boolean) =>
 		map(await onSession<{ session: SessionView }>(id, done ? "POST" : "DELETE", "/done"), (d) => ({ session: qualifySession(target(id).daemonId, d.session) })),
+	/** Marks the chat done (`true`): the daemon ends it and cleans up its worktree 12 hours later. `false` takes that back. */
+	setFinished: async (id: string, finished: boolean) =>
+		map(await onSession<{ session: SessionView }>(id, finished ? "POST" : "DELETE", "/finish"), (d) => ({ session: qualifySession(target(id).daemonId, d.session) })),
 	endSession: (id: string) => onSession<{ ok: boolean; sessionId: string }>(id, "DELETE", ""),
 	getConversation: async (id: string) => map(await onSession<ConversationSnapshot>(id, "GET", "/conversation"), (d) => ({ ...d, sessionId: id })),
 	/** One file's edits; `turnId` limits them to that turn. */
@@ -138,6 +163,34 @@ export const api = {
 	getMessageImage: (id: string, messageId: string, index: number) =>
 		onSession<ImageContent>(id, "GET", `/conversation/messages/${encodeURIComponent(messageId)}/images/${index}`),
 	interrupt: (id: string) => onSession<unknown>(id, "POST", "/conversation/interrupt"),
+	listSchedules: async (daemonId: string) =>
+		map(await call<{ schedules: Schedule[] }>(daemonId, "GET", "/api/v1/schedules"), (d) => ({ schedules: (d.schedules ?? []).map((s) => qualifySchedule(daemonId, s)) })),
+	/** A schedule in the project, on its daemon; with `sessionId` (a chat in that project) it sends to that chat. */
+	createSchedule: async (projectId: string, fields: ScheduleFields, sessionId?: string) => {
+		const { daemonId, id } = target(projectId);
+		const session = sessionId ? target(sessionId).id : undefined;
+		return map(await call<{ schedule: Schedule }>(daemonId, "POST", "/api/v1/schedules", { ...fields, projectId: id, sessionId: session }), (d) => ({
+			schedule: qualifySchedule(daemonId, d.schedule),
+		}));
+	},
+	updateSchedule: async (qualified: string, changes: Partial<ScheduleFields> & { enabled?: boolean }) => {
+		const { daemonId, id } = target(qualified);
+		return map(await call<{ schedule: Schedule }>(daemonId, "PATCH", schedulePath(id), changes), (d) => ({ schedule: qualifySchedule(daemonId, d.schedule) }));
+	},
+	deleteSchedule: (qualified: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<null>(daemonId, "DELETE", schedulePath(id));
+	},
+	/** Fires the schedule now; when it runs next does not change. */
+	runSchedule: async (qualified: string) => {
+		const { daemonId, id } = target(qualified);
+		return map(await call<{ run: ScheduleRun }>(daemonId, "POST", `${schedulePath(id)}/run`), (d) => ({ run: qualifyRun(daemonId, d.run) }));
+	},
+	/** The schedule's latest runs, newest first. */
+	listScheduleRuns: async (qualified: string, limit = 20) => {
+		const { daemonId, id } = target(qualified);
+		return map(await call<{ runs: ScheduleRun[] }>(daemonId, "GET", `${schedulePath(id)}/runs?limit=${limit}`), (d) => ({ runs: (d.runs ?? []).map((r) => qualifyRun(daemonId, r)) }));
+	},
 	/** `answers` goes with the decision on a question request (the approval's `detail.questions`). */
 	resolveApproval: (id: string, requestId: string, decisionId: string, answers?: QuestionAnswers) =>
 		onSession<unknown>(id, "POST", `/conversation/approvals/${encodeURIComponent(requestId)}/resolve`, answers ? { decisionId, answers } : { decisionId }),

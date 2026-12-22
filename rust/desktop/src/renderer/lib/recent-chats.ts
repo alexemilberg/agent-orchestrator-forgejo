@@ -108,7 +108,8 @@ export function recentChats(sessions: SessionView[], selectedId: string | null):
 	const shown = sidebarChats(sessions, selectedId);
 	const byDaemon = new Map<string, SessionView[]>();
 	for (const s of shown) {
-		const daemon = daemonOf(s.projectId);
+		// The chat's own id: a plain chat has no project.
+		const daemon = daemonOf(s.id);
 		const list = byDaemon.get(daemon);
 		if (list) list.push(s);
 		else byDaemon.set(daemon, [s]);

@@ -81,16 +81,22 @@ are listed in this file.
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
 | `GET /api/v1/agents/accounts[?refresh=true]` | token | `AgentAccountsResponse` with one account, `device-claude`: Claude Code's plan and usage limits. See [Usage limits](#usage-limits) |
 | `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
-| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
+| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}`. Rust-only `kind`: `code` (the default) or `chat` for a plain chat: no `projectId` and no worktree, id `chat-<n>`, run in `<data>/chats/<id>` (removed when the chat ends), `workspace.kind` `chat`, `projectId` `""`. Its Claude Code has web search and fetch as its only tools and a chat system prompt; only `claude-code` runs plain chats (400 `HARNESS_NOT_SUPPORTED`); another `kind` is 400 `KIND_NOT_SUPPORTED` |
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
-| `POST /api/v1/sessions/{id}/done`, `DELETE .../done` | token | Rust-only: marks the chat done or reopens it → `{session}`. Only a label: the agent keeps running, and a message reopens the chat. While set the view has `doneAt`, and `status` is `done` unless the agent is working or asking. An ended chat cannot be marked done (409 `SESSION_TERMINATED`) |
+| `POST /api/v1/sessions/{id}/done`, `DELETE .../done` | token | Rust-only: marks the chat done (the desktop calls it archived) or reopens it → `{session}`. Only a label: the agent keeps running, and a message reopens the chat. It calls off a scheduled end (`.../finish`): the two are exclusive. While set the view has `doneAt`, and `status` is `done` unless the agent is working or asking. An ended chat cannot be marked done (409 `SESSION_TERMINATED`) |
+| `POST /api/v1/sessions/{id}/finish`, `DELETE .../finish` | token | Rust-only: marks the chat done for good, or takes that back → `{session}`. It clears `doneAt`: the two are exclusive, so taking it back leaves an open chat. Nothing stops yet: the view gets `endsAt` (12 hours on; marking again keeps the first time) and `status` is `done` unless the agent is working or asking. Every minute the daemon ends chats whose `endsAt` has passed, as `DELETE /sessions/{id}` does (the agent stops, the worktree is cleaned up), also those that came due while it was down; a message or `DELETE` racing the sweeper wins. A message clears `endsAt`. An ended chat keeps `displayStatus` `Terminated` (the desktop shows Done). An ended chat cannot be finished (409 `SESSION_TERMINATED`) |
 | `GET /api/v1/sessions/{id}/conversation` | token | `ConversationSnapshotResponse`: turns, messages, activities (the whole conversation; no paging yet) |
 | `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]` |
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204; Rust-only `answers` for a question request (see Questions below) |
+| `GET /api/v1/schedules[?project=]` | token | Rust-only: `{schedules: Schedule[]}`, oldest first. See [Schedules](#schedules) |
+| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}` → 201 `{schedule}` |
+| `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
+| `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
+| `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -413,6 +419,47 @@ reset (the exact time on hover) and a bar that turns amber at 75% and red at
 100%, as in the main app. It reads them on start, every minute while the
 window is visible and when it comes back into view; the refresh button asks
 again now.
+
+## Schedules
+
+A schedule sends a prompt on its own: on a five-field cron expression
+(`minute hour day month weekday`, read in its IANA `timezone`, `UTC` by
+default, so `0 9 * * 1-5` is 09:00 local on weekdays across DST), or once at
+`runAt`. Without `sessionId` each run starts a new chat in the project, named
+after the schedule, with the schedule's agent, model, approval mode and plan
+mode; with `sessionId` the prompt is sent to that chat, queueing behind
+anything it is doing. A schedule without a `name` is named after the
+prompt's first line.
+
+The daemon runs them, so they fire with no desktop connected. It sleeps until
+the earliest `nextRunAt` (a minute at most) and wakes early when a schedule
+changes. Rules:
+
+- The next run is recorded before the prompt goes out, so a crash cannot send
+  the same run twice. Every run, skipped or not, is a `runs` row: `started`
+  (with the chat's `sessionId`), `skipped` or `failed` (with a `note`).
+- Missed runs (the daemon was down) are not replayed: a schedule fires once, for
+  the latest time it missed, then follows its timetable. If that time is more
+  than 6 hours ago the run is skipped.
+- A new-chat schedule skips a run while the chat from its previous run is
+  still starting, working or waiting for an approval. Unattended runs stop at
+  approval prompts, so give a schedule an approval mode such as `auto` when
+  nobody will be there to answer.
+- A schedule that sends to a chat skips its runs while that chat is archived or
+  marked done, and resumes when the chat is reopened. `POST
+  /schedules/{id}/run` still sends, which reopens the chat like any message.
+- A one-off turns off once it has run or been skipped; changing its `runAt` (or
+  giving it a `cron`) turns it back on. A schedule whose chat has ended turns
+  off at its next run; removing a project deletes its schedules.
+
+Changes are on the event stream as `schedule_created`, `schedule_updated`
+(`{schedule}`), `schedule_deleted` (`{scheduleId}`) and `schedule_run`
+(`{scheduleId, run}`). Error codes: `PROJECT_ID_REQUIRED`,
+`SCHEDULE_PROMPT_REQUIRED`, `SCHEDULE_NAME_REQUIRED`, `SCHEDULE_NAME_TOO_LONG`,
+`SCHEDULE_TRIGGER_REQUIRED` (neither or both of `cron` and `runAt`),
+`INVALID_CRON`, `INVALID_TIMEZONE`, `RUN_AT_IN_PAST`, `UNKNOWN_HARNESS`,
+`INVALID_PERMISSION_MODE`, `PROJECT_NOT_FOUND`, `SESSION_NOT_FOUND`,
+`SESSION_PROJECT_MISMATCH`, `SESSION_TERMINATED`, `SCHEDULE_NOT_FOUND`.
 
 ## Worktrees
 

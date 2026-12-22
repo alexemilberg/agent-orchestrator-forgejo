@@ -213,6 +213,8 @@ struct Session {
     id: String,
     cwd: PathBuf,
     executable: PathBuf,
+    /// A coding session or a plain chat (`_meta.orc.profile`).
+    profile: cli::Profile,
     conn: Arc<Conn>,
     state: Mutex<State>,
     /// One prompt at a time; later ones wait their turn.
@@ -222,7 +224,13 @@ struct Session {
 }
 
 impl Session {
-    fn new(id: String, cwd: PathBuf, executable: PathBuf, conn: Arc<Conn>) -> Arc<Self> {
+    fn new(
+        id: String,
+        cwd: PathBuf,
+        executable: PathBuf,
+        profile: cli::Profile,
+        conn: Arc<Conn>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
                 converter: Converter::new(cwd.clone()),
@@ -239,6 +247,7 @@ impl Session {
             id,
             cwd,
             executable,
+            profile,
             conn,
             prompting: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
@@ -248,6 +257,13 @@ impl Session {
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("session state lock")
+    }
+
+    /// Whether the session may switch to `bypassPermissions`: never for a
+    /// plain chat (its tools only read the web). The launch flag and the
+    /// modes offered both follow this, so they always agree.
+    fn allow_bypass(&self) -> bool {
+        self.profile == cli::Profile::Code && settings::allow_bypass()
     }
 
     fn running(&self) -> Option<Claude> {
@@ -265,7 +281,9 @@ impl Session {
             start: start.clone(),
             permission_mode: known.as_ref().map(|s| s.mode.clone()),
             model: known.as_ref().map(|s| s.model.clone()),
-            allow_bypass: settings::allow_bypass(),
+            // A chat's tools only read the web: nothing to bypass.
+            allow_bypass: self.allow_bypass(),
+            profile: self.profile,
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
             RpcError::internal(format!(
@@ -302,7 +320,7 @@ impl Session {
         {
             let mut state = self.state();
             if state.settings.is_none() {
-                state.settings = Some(Settings::from_initialize(&init, settings::allow_bypass()));
+                state.settings = Some(Settings::from_initialize(&init, self.allow_bypass()));
             }
             state.commands = available_commands(&init["commands"]);
         }
@@ -1327,6 +1345,7 @@ impl Agent {
             id.clone(),
             cwd,
             self.config.executable()?,
+            cli::Profile::from_meta(&params["_meta"]),
             self.conn.clone(),
         );
         session.start(start).await?;

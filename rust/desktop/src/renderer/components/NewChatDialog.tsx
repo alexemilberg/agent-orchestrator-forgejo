@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronLeft, Folder } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,10 @@ import { NewChatComposer } from "./NewChatComposer";
 interface Request {
 	open: boolean;
 	projectId?: string;
+	/** The first message, written already (an idea from the board). */
+	prompt?: string;
+	/** Called instead of opening the chat once it starts (the board stays on screen). */
+	onStarted?: (projectId: string, sessionId: string) => void;
 	seq: number;
 }
 let request: Request = { open: false, seq: 0 };
@@ -24,7 +28,7 @@ function setRequest(next: Request) {
 	listeners.forEach((l) => l());
 }
 
-export function openNewChat(options: { projectId?: string } = {}): void {
+export function openNewChat(options: Pick<Request, "projectId" | "prompt" | "onStarted"> = {}): void {
 	setRequest({ open: true, ...options, seq: request.seq + 1 });
 }
 
@@ -45,13 +49,18 @@ export function NewChatHost({
 	currentProjectId,
 	daemonLabels,
 	onStarted,
+	onPlainShortcut,
 }: {
 	projects: ProjectSummary[];
 	currentProjectId: string | null;
 	/** Each daemon's name, when there are several: the chat runs on its project's daemon. */
 	daemonLabels?: ReadonlyMap<string, string>;
 	onStarted: (projectId: string, sessionId: string) => void;
+	/** Set in chat mode: Ctrl+N starts a plain chat instead (no project to pick). */
+	onPlainShortcut?: () => void;
 }) {
+	const plainShortcut = useRef(onPlainShortcut);
+	plainShortcut.current = onPlainShortcut;
 	const req = useSyncExternalStore(
 		(l) => {
 			listeners.add(l);
@@ -69,7 +78,8 @@ export function NewChatHost({
 		const onKey = (e: KeyboardEvent) => {
 			if (!isNewChatShortcut(e) || anotherDialogOpen()) return;
 			e.preventDefault();
-			openNewChat();
+			if (plainShortcut.current) plainShortcut.current();
+			else openNewChat();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
@@ -142,13 +152,14 @@ export function NewChatHost({
 						key={`${req.seq}:${project.id}`}
 						projectId={project.id}
 						catalogKey={String(req.seq)}
+						initialPrompt={req.prompt}
 						autoFocus
 						variant="command"
 						onStarting={setStarting}
 						onStarted={(sessionId) => {
 							lastProjectId = project.id;
 							setRequest({ ...request, open: false });
-							onStarted(project.id, sessionId);
+							(req.onStarted ?? onStarted)(project.id, sessionId);
 						}}
 					/>
 				</DialogContent>

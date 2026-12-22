@@ -1460,7 +1460,7 @@ async fn marking_a_chat_done_and_reopening_it() {
     let (status, body) = d.json(reqwest::Method::POST, &done, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["session"]["status"], "done");
-    assert_eq!(body["session"]["displayStatus"], "Done");
+    assert_eq!(body["session"]["displayStatus"], "Archived");
     let at = body["session"]["doneAt"].clone();
     assert!(at.is_string(), "{body}");
     // Marking it again keeps the first mark.
@@ -1492,6 +1492,71 @@ async fn marking_a_chat_done_and_reopening_it() {
         .json(reqwest::Method::POST, "/sessions/nope-1/done", None)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn finishing_a_chat_schedules_its_end_and_can_be_taken_back() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "finishing-later").await;
+    let sid = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    let finish = format!("/sessions/{sid}/finish");
+
+    let before = chrono::Utc::now();
+    let (status, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "done");
+    assert_eq!(body["session"]["displayStatus"], "Done");
+    assert_eq!(body["session"]["isTerminated"], false, "nothing ends yet");
+    let at = body["session"]["endsAt"].clone();
+    let ends: chrono::DateTime<chrono::Utc> = at.as_str().expect("endsAt").parse().unwrap();
+    let delay = ends - before;
+    assert!(
+        delay > chrono::TimeDelta::hours(11)
+            && delay <= chrono::TimeDelta::hours(12) + chrono::TimeDelta::minutes(1),
+        "ends in about 12 hours: {body}"
+    );
+    // Finishing it again keeps the first time.
+    let (_, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert_eq!(body["session"]["endsAt"], at);
+
+    // Taking it back.
+    let (status, body) = d.json(reqwest::Method::DELETE, &finish, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session"]["status"], "idle");
+    assert!(body["session"].get("endsAt").is_none(), "{body}");
+
+    // Archived and done are exclusive: finishing an archived chat unarchives
+    // it, so taking it back leaves it open; archiving calls off the end.
+    let done = format!("/sessions/{sid}/done");
+    d.json(reqwest::Method::POST, &done, None).await;
+    let (_, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert!(body["session"].get("doneAt").is_none(), "{body}");
+    assert!(body["session"]["endsAt"].is_string(), "{body}");
+    let (_, body) = d.json(reqwest::Method::DELETE, &finish, None).await;
+    assert_eq!(body["session"]["status"], "idle", "{body}");
+    d.json(reqwest::Method::POST, &finish, None).await;
+    let (_, body) = d.json(reqwest::Method::POST, &done, None).await;
+    assert!(body["session"].get("endsAt").is_none(), "{body}");
+    assert_eq!(body["session"]["displayStatus"], "Archived", "{body}");
+    d.json(reqwest::Method::DELETE, &done, None).await;
+
+    // A message takes it back too.
+    d.json(reqwest::Method::POST, &finish, None).await;
+    send(&d, &sid, "one more thing").await;
+    assert!(session(&d, &sid).await.get("endsAt").is_none());
+    wait_for(&d, &sid, "the second turn", |c| all_done(c, 2)).await;
+
+    // An ended chat cannot be finished.
+    d.json(reqwest::Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    let (status, body) = d.json(reqwest::Method::POST, &finish, None).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SESSION_TERMINATED"))
+    );
     d.stop().await;
 }
 
@@ -1544,6 +1609,101 @@ async fn a_restart_hibernates_chats_and_a_message_resumes_them() {
     assert_eq!(fresh, "restarty-2");
     let conv = wait_for(&d, &fresh, "the new chat", |c| all_done(c, 1)).await;
     assert_eq!(texts(&conv, "assistant"), ["You said: hello."]);
+    d.stop().await;
+}
+
+async fn spawn_plain_chat(d: &Daemon, body: Value) -> (StatusCode, Value) {
+    let mut body = body;
+    if body.get("kind").is_none() {
+        body["kind"] = json!("chat");
+    }
+    d.json(reqwest::Method::POST, "/sessions", Some(body)).await
+}
+
+/// A plain chat needs no project: it runs in a folder of its own under the
+/// daemon's home, its agent is told it is a chat, and it outlives a restart.
+#[tokio::test]
+async fn a_plain_chat_needs_no_project() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+
+    let (status, body) = spawn_plain_chat(&d, json!({ "prompt": "hello there" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let s = &body["session"];
+    let sid = s["id"].as_str().unwrap().to_string();
+    assert_eq!(sid, "chat-1");
+    assert_eq!(s["projectId"], "");
+    assert_eq!(s["workspace"]["kind"], "chat");
+    assert_eq!(s["workspace"]["state"], "ready");
+    assert!(s.get("branch").is_none(), "{s}");
+    let folder = PathBuf::from(s["workspacePath"].as_str().unwrap());
+    assert!(
+        folder.ends_with(Path::new("chats").join("chat-1")),
+        "{folder:?}"
+    );
+    assert!(folder.starts_with(home.path()), "{folder:?}");
+
+    let conv = wait_for(&d, &sid, "the first reply", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["You said: hello there."]);
+    assert!(folder.is_dir(), "the chat's folder is made");
+    assert_eq!(send(&d, &sid, "profile").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the profile turn", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "assistant").last().unwrap(), "profile: chat");
+
+    // Listed with every other chat; numbered on its own.
+    let (_, list) = d.json(reqwest::Method::GET, "/sessions", None).await;
+    assert!(
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == sid.as_str()),
+        "{list}"
+    );
+    let (status, body) = spawn_plain_chat(&d, json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["session"]["id"], "chat-2");
+
+    // Ending a plain chat removes its folder.
+    let second = PathBuf::from(body["session"]["workspacePath"].as_str().unwrap());
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, "/sessions/chat-2", None)
+        .await;
+    assert!(status.is_success(), "{status}: {body}");
+    let s = retired(&d, "chat-2").await;
+    assert_eq!(s["workspace"]["state"], "removed");
+    assert!(!second.exists(), "the chat's folder is removed");
+
+    // A coding chat is not told it is a chat.
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "coder").await;
+    let coder = spawn_chat(&d, &project_id, "profile").await;
+    let conv = wait_for(&d, &coder, "the coder's profile", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["profile: "]);
+
+    // Only Claude Code can run without its coding tools, so far.
+    let (status, body) = spawn_plain_chat(&d, json!({ "harness": "cursor" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "HARNESS_NOT_SUPPORTED");
+    let (status, body) = spawn_plain_chat(&d, json!({ "kind": "nope" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // After a restart the chat resumes, still as a chat.
+    d.stop().await;
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    assert_eq!(send(&d, &sid, "are you back?").await, StatusCode::ACCEPTED);
+    assert_eq!(send(&d, &sid, "profile").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the resumed turns", |c| all_done(c, 4)).await;
+    let replies = texts(&conv, "assistant");
+    assert_eq!(
+        replies[replies.len() - 2..],
+        ["(resumed) You said: are you back?.", "profile: chat"]
+    );
+
+    // A project prefixed `chat` skips the ids plain chats already have.
+    let chatty = project(&d, work.path(), "chat").await;
+    let coder = spawn_chat(&d, &chatty, "hello").await;
+    assert_eq!(coder, "chat-3");
     d.stop().await;
 }
 
@@ -3560,5 +3720,398 @@ async fn a_dropped_clone_request_cancels_the_clone() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     held.abort();
+    d.stop().await;
+}
+
+// ── Schedules ───────────────────────────────────────────────────────────────
+
+async fn create_schedule(d: &Daemon, body: Value) -> (StatusCode, Value) {
+    d.json(reqwest::Method::POST, "/schedules", Some(body))
+        .await
+}
+
+async fn schedule_runs(d: &Daemon, id: &str) -> Vec<Value> {
+    let (status, body) = d
+        .json(reqwest::Method::GET, format!("/schedules/{id}/runs"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["runs"].as_array().unwrap().clone()
+}
+
+/// Polls a schedule's runs until `done` holds (10 s at most).
+async fn wait_for_runs(d: &Daemon, id: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let runs = schedule_runs(d, id).await;
+        if done(&runs) {
+            return runs;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the runs of {id}: {runs:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+#[tokio::test]
+async fn schedules_are_checked_listed_changed_and_deleted() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "scheduled").await;
+
+    let bad = [
+        (
+            json!({ "prompt": "hi", "cron": "0 9 * * *" }),
+            "PROJECT_ID_REQUIRED",
+        ),
+        (
+            json!({ "projectId": project_id, "cron": "0 9 * * *" }),
+            "SCHEDULE_PROMPT_REQUIRED",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "hi" }),
+            "SCHEDULE_TRIGGER_REQUIRED",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "hi", "cron": "nope" }),
+            "INVALID_CRON",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "hi", "cron": "0 9 * * *", "timezone": "Nowhere" }),
+            "INVALID_TIMEZONE",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "hi", "runAt": "2020-01-01T00:00:00Z" }),
+            "RUN_AT_IN_PAST",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "hi", "cron": "0 9 * * *", "harness": "nope" }),
+            "UNKNOWN_HARNESS",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "hi", "cron": "0 9 * * *", "permissionMode": "yolo" }),
+            "INVALID_PERMISSION_MODE",
+        ),
+        (
+            json!({ "projectId": "nope", "prompt": "hi", "cron": "0 9 * * *" }),
+            "PROJECT_NOT_FOUND",
+        ),
+        (
+            json!({ "projectId": project_id, "prompt": "hi", "cron": "0 9 * * *", "sessionId": "nope" }),
+            "SESSION_NOT_FOUND",
+        ),
+    ];
+    for (body, code) in bad {
+        let (status, err) = create_schedule(&d, body.clone()).await;
+        assert!(status.is_client_error(), "{body}: {status} {err}");
+        assert_eq!(err["code"], code, "{body}: {err}");
+    }
+
+    let (status, body) = create_schedule(
+        &d,
+        json!({
+            "projectId": project_id,
+            "prompt": "Triage the open PRs\nand summarise them",
+            "cron": "0 9 * * 1-5",
+            "timezone": "Europe/Stockholm",
+            "permissionMode": "auto",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let s = &body["schedule"];
+    let id = s["id"].as_str().unwrap().to_string();
+    assert_eq!(s["name"], "Triage the open PRs", "named after the prompt");
+    assert_eq!(s["enabled"], true);
+    assert_eq!(s["permissionMode"], "auto");
+    let next: chrono::DateTime<chrono::Utc> = s["nextRunAt"].as_str().unwrap().parse().unwrap();
+    assert!(next > chrono::Utc::now());
+    assert!(s.get("lastRunAt").is_none());
+
+    let (_, list) = d.json(reqwest::Method::GET, "/schedules", None).await;
+    assert_eq!(list["schedules"].as_array().unwrap().len(), 1);
+    let (_, list) = d
+        .json(reqwest::Method::GET, "/schedules?project=other", None)
+        .await;
+    assert!(list["schedules"].as_array().unwrap().is_empty());
+
+    // Turning it off clears the next run; on again brings it back.
+    let path = format!("/schedules/{id}");
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["schedule"].get("nextRunAt").is_none(), "{body}");
+    let (_, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "enabled": true, "name": "Morning triage", "cron": "*/5 * * * *" })),
+        )
+        .await;
+    assert_eq!(body["schedule"]["name"], "Morning triage");
+    assert_eq!(body["schedule"]["cron"], "*/5 * * * *");
+    assert!(body["schedule"]["nextRunAt"].is_string());
+    let (status, err) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "cron": "bad" })),
+        )
+        .await;
+    assert_eq!(
+        (status, err["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("INVALID_CRON"))
+    );
+
+    let (status, _) = d.json(reqwest::Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, err) = d.json(reqwest::Method::GET, &path, None).await;
+    assert_eq!(
+        (status, err["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("SCHEDULE_NOT_FOUND"))
+    );
+
+    // Removing the project takes its schedules with it.
+    create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "hi", "cron": "0 9 * * *" }),
+    )
+    .await;
+    d.json(
+        reqwest::Method::DELETE,
+        format!("/projects/{project_id}"),
+        None,
+    )
+    .await;
+    let (_, list) = d.json(reqwest::Method::GET, "/schedules", None).await;
+    assert!(list["schedules"].as_array().unwrap().is_empty(), "{list}");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_one_off_schedule_starts_a_chat_when_it_is_due() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "scheduled-once").await;
+
+    let at = chrono::Utc::now() + chrono::TimeDelta::seconds(1);
+    let (status, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "name": "Soon", "prompt": "good morning", "runAt": at }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["schedule"]["id"].as_str().unwrap().to_string();
+
+    let runs = wait_for_runs(&d, &id, |runs| {
+        runs.iter().any(|r| r["sessionId"].is_string())
+    })
+    .await;
+    assert_eq!(runs.len(), 1, "{runs:#?}");
+    assert_eq!(runs[0]["status"], "started");
+    let sid = runs[0]["sessionId"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the scheduled turn", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "user"), ["good morning"]);
+    assert_eq!(session(&d, &sid).await["displayName"], "Soon");
+
+    // A one-off is done once it has run.
+    let (_, body) = d
+        .json(reqwest::Method::GET, format!("/schedules/{id}"), None)
+        .await;
+    assert_eq!(body["schedule"]["enabled"], false, "{body}");
+    assert!(body["schedule"].get("nextRunAt").is_none(), "{body}");
+    assert!(body["schedule"]["lastRunAt"].is_string(), "{body}");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_scheduled_message_does_not_reopen_a_chat_that_was_put_away() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "scheduled-away").await;
+    let chat = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &chat, "the first turn", |c| all_done(c, 1)).await;
+    let soon = || chrono::Utc::now() + chrono::TimeDelta::milliseconds(300);
+
+    // Archived: the run is skipped and the chat stays archived.
+    let archive = format!("/sessions/{chat}/done");
+    d.json(reqwest::Method::POST, &archive, None).await;
+    let (status, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "any news?", "runAt": soon(), "sessionId": chat }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["schedule"]["id"].as_str().unwrap().to_string();
+    let path = format!("/schedules/{id}");
+    let runs = wait_for_runs(&d, &id, |r| r.len() == 1).await;
+    assert_eq!(runs[0]["status"], "skipped", "{runs:?}");
+    assert!(
+        runs[0]["note"].as_str().unwrap().contains("archived"),
+        "{runs:?}"
+    );
+    let session = format!("/sessions/{chat}");
+    let (_, body) = d.json(reqwest::Method::GET, &session, None).await;
+    assert!(body["session"]["doneAt"].is_string(), "{body}");
+
+    // The one-off is over. Changing its prompt leaves it so; a new time puts
+    // it back on. Marked done: skipped too, and the end keeps its time.
+    let (_, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "prompt": "still there?" })),
+        )
+        .await;
+    assert_eq!(body["schedule"]["enabled"], false, "{body}");
+    let (_, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{chat}/finish"),
+            None,
+        )
+        .await;
+    let ends = body["session"]["endsAt"].clone();
+    assert!(ends.is_string(), "{body}");
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "runAt": soon() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["schedule"]["enabled"], true, "{body}");
+    let runs = wait_for_runs(&d, &id, |r| r.len() == 2).await;
+    assert_eq!(runs[0]["status"], "skipped", "{runs:?}");
+    let (_, body) = d.json(reqwest::Method::GET, &session, None).await;
+    assert_eq!(body["session"]["endsAt"], ends, "{body}");
+
+    // Reopened: it sends again.
+    d.json(
+        reqwest::Method::DELETE,
+        format!("/sessions/{chat}/finish"),
+        None,
+    )
+    .await;
+    d.json(
+        reqwest::Method::PATCH,
+        &path,
+        Some(json!({ "runAt": soon() })),
+    )
+    .await;
+    let conv = wait_for(&d, &chat, "the scheduled message", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "user"), ["hello", "still there?"]);
+
+    // A schedule that was turned off on purpose stays off when it is retimed.
+    let (_, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "nightly", "cron": "0 3 * * *" }),
+    )
+    .await;
+    let path = format!("/schedules/{}", body["schedule"]["id"].as_str().unwrap());
+    d.json(
+        reqwest::Method::PATCH,
+        &path,
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    let (_, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "cron": "0 4 * * *" })),
+        )
+        .await;
+    assert_eq!(body["schedule"]["enabled"], false, "{body}");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn running_a_schedule_now_and_continuing_a_chat() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "scheduled-now").await;
+
+    // A recurring schedule run by hand keeps its timetable.
+    let (_, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "nightly check", "cron": "0 3 * * *" }),
+    )
+    .await;
+    let nightly = body["schedule"]["id"].as_str().unwrap().to_string();
+    let next = body["schedule"]["nextRunAt"].clone();
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/schedules/{nightly}/run"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["run"]["status"], "started", "{body}");
+    let sid = body["run"]["sessionId"].as_str().unwrap().to_string();
+    wait_for(&d, &sid, "the hand-run turn", |c| all_done(c, 1)).await;
+    let (_, body) = d
+        .json(reqwest::Method::GET, format!("/schedules/{nightly}"), None)
+        .await;
+    assert_eq!(body["schedule"]["nextRunAt"], next);
+
+    // A schedule aimed at a chat sends it the prompt.
+    let chat = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &chat, "the first turn", |c| all_done(c, 1)).await;
+    let (status, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "any news?", "cron": "0 * * * *", "sessionId": chat }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let follow_up = body["schedule"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["schedule"]["sessionId"], chat.as_str());
+    let (_, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/schedules/{follow_up}/run"),
+            None,
+        )
+        .await;
+    assert_eq!(body["run"]["sessionId"], chat.as_str(), "{body}");
+    let conv = wait_for(&d, &chat, "the scheduled message", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "user"), ["hello", "any news?"]);
+
+    // Once the chat has ended, the run fails and the schedule turns off.
+    d.json(reqwest::Method::DELETE, format!("/sessions/{chat}"), None)
+        .await;
+    let (_, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/schedules/{follow_up}/run"),
+            None,
+        )
+        .await;
+    assert_eq!(body["run"]["status"], "failed", "{body}");
+    assert!(body["run"]["note"].is_string(), "{body}");
+    let (_, body) = d
+        .json(
+            reqwest::Method::GET,
+            format!("/schedules/{follow_up}"),
+            None,
+        )
+        .await;
+    assert_eq!(body["schedule"]["enabled"], false, "{body}");
+    let runs = schedule_runs(&d, &follow_up).await;
+    assert_eq!(
+        runs.iter()
+            .map(|r| r["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["failed", "started"],
+        "newest first"
+    );
     d.stop().await;
 }

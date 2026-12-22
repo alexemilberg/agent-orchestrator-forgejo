@@ -69,6 +69,8 @@ struct Settings {
     used: u64,
     /// `_meta.autoMode` on the session's last open (Grok's auto mode).
     auto_mode: bool,
+    /// `_meta.orc.profile` on the session's last open (orc's plain chats).
+    profile: String,
 }
 
 impl Default for Settings {
@@ -79,6 +81,7 @@ impl Default for Settings {
             mode: p.default_mode.clone(),
             used: 0,
             auto_mode: false,
+            profile: String::new(),
         }
     }
 }
@@ -94,7 +97,8 @@ impl Default for Settings {
 /// - Grok (`agent [--always-approve] stdio`): no `mode` option at all.
 ///
 /// A prompt containing "flags" is answered with the arguments the agent was
-/// started with and whether its session had `_meta.autoMode`.
+/// started with and whether its session had `_meta.autoMode`; one containing
+/// "profile" with the session's `_meta.orc.profile` (empty when it had none).
 struct Persona {
     modes: Vec<(String, String)>,
     models: Vec<(String, String)>,
@@ -103,6 +107,14 @@ struct Persona {
     /// Keeps a session only once it had a prompt, and answers an unknown one
     /// with "invalid params … not found" (Cursor).
     saves_on_prompt: bool,
+}
+
+/// `_meta.orc.profile` on a `session/new`, `session/load` or `session/resume`.
+fn meta_profile(message: &Value) -> String {
+    message["params"]["_meta"]["orc"]["profile"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
 }
 
 fn persona() -> &'static Persona {
@@ -270,6 +282,17 @@ impl Agent {
         self.cancelled.store(false, Ordering::SeqCst);
         if persona().saves_on_prompt {
             remember(&session);
+        }
+        if prompt.contains("profile") {
+            let profile = self.with_settings(&session, |s| s.profile.clone()).await;
+            self.text(
+                &session,
+                "agent_message_chunk",
+                &format!("profile: {profile}"),
+            )
+            .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
         }
         if prompt.contains("flags") {
             let args: Vec<String> = std::env::args().skip(1).collect();
@@ -609,9 +632,11 @@ async fn serve() {
                     remember(&session);
                 }
                 let auto = message["params"]["_meta"]["autoMode"] == true;
+                let profile = meta_profile(&message);
                 let options = agent
                     .with_settings(&session, |s| {
                         s.auto_mode = auto;
+                        s.profile = profile;
                         catalog(s)
                     })
                     .await;
@@ -645,9 +670,11 @@ async fn serve() {
                     }
                     agent.resumed.lock().await.insert(session.clone());
                     let auto = message["params"]["_meta"]["autoMode"] == true;
+                    let profile = meta_profile(&message);
                     let options = agent
                         .with_settings(&session, |s| {
                             s.auto_mode = auto;
+                            s.profile = profile;
                             catalog(s)
                         })
                         .await;

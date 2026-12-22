@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.27.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.27.0...orc-v0.27.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **rust:** schedules catch up, can be rescheduled and leave closed chats alone ([898f3ad](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/898f3ade8a599827271aa5453f65871d6dd6a1f3))
+
+## [0.27.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.26.0...orc-v0.27.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** plain chats beside coding, with a Code/Chat mode switch ([1bcde73](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/1bcde7381665b3a82ed8887f8d18895fd2d2c76d))
+
+## [0.26.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.25.0...orc-v0.26.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** schedule prompts to run on a cron or once ([274613d](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/274613dbcb4af7a64c915731d216c0d56ea8128c))
+* **rust:** schedule prompts to run on a cron or once ([35b74f3](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/35b74f371c28e81c0e55836a80ee18643aee8d73))
+* **rust:** schedules page and dialog in the desktop app ([beda20f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/beda20f06cb503272f8e1cb7073e02149212fbd8))
+* **rust:** schedules page and dialog in the desktop app ([9657ff8](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/9657ff8ac4f847d0276e08c43e836a464a4bdc7a))
+
+## [0.25.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.24.0...orc-v0.25.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** set the default conversation mode in settings ([#130](https://github.com/alexemilberg/agent-orchestrator-forgejo/issues/130)) ([081a301](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/081a3015ea4521fa9d28c31e7771b27782511e9e))
+
+## [0.24.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.23.0...orc-v0.24.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** idea board, Done with a 12-hour grace period, and Archive ([0cf0313](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/0cf03136d8f787fddffdaee1a68a847d0502858e))
+* **rust:** mark chats done with a 12-hour grace period and show every chat on the board ([4a92508](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/4a925083b79ab45b4a698965cf8dccf576685475))
+* **rust:** start the details rail closed in new chats ([1412db6](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/1412db67c9d04025a84968a4393825d7748ecc1e))
+* **rust:** start the details rail closed in new chats ([167e9e8](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/167e9e8f74911a4cb2153d61c0876240d1f56254))
+
 ## [0.23.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.22.0...orc-v0.23.0) (2026-12-19)
 
 

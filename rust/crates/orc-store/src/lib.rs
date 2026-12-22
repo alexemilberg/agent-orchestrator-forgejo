@@ -10,6 +10,7 @@
 pub mod conversation;
 pub mod device_tokens;
 mod migrations;
+pub mod schedules;
 pub mod sessions;
 
 use std::path::Path;

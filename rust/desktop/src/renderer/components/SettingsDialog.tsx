@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Palette, Server, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
+import { MessageSquare, Palette, Server, SquareArrowOutUpRight, XIcon, type LucideIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { resolveMode, setThemeMode, setThemeStyle, useThemeSettings, type ThemeMode, type ThemeStyle } from "../lib/theme";
 import { THEMES } from "../lib/theme-palettes";
@@ -12,11 +13,14 @@ import { preferredTarget } from "../../shared/open-in";
 import { MODES, ThemeSwatch } from "./AppearanceMenu";
 import { AppIcon } from "./OpenInButton";
 import { ServerSection } from "./ServerSettings";
+import { permissionIcon } from "./ComposerSettings";
+import { APPROVAL_MODES, APPROVAL_MODE_LABELS, setChatDefaults, useChatDefaults, type ApprovalMode } from "../lib/chat-defaults";
 
-type SectionId = "appearance" | "server" | "open-in";
+type SectionId = "appearance" | "chats" | "server" | "open-in";
 
 const SECTIONS: { id: SectionId; label: string; Icon: LucideIcon }[] = [
 	{ id: "appearance", label: "Appearance", Icon: Palette },
+	{ id: "chats", label: "Chats", Icon: MessageSquare },
 	{ id: "server", label: "Servers", Icon: Server },
 	{ id: "open-in", label: "Open in", Icon: SquareArrowOutUpRight },
 ];
@@ -130,7 +134,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 							</nav>
 						</aside>
 						<div className="settings-dialog-body @container/pane flex min-h-0 flex-col gap-6 overflow-y-auto px-3 pt-3 pb-4 [grid-area:body] @xl/settings:px-4 @xl/settings:pt-0">
-							{section === "appearance" ? <AppearanceSection /> : section === "server" ? <ServerSection /> : <OpenInSection />}
+							{section === "appearance" ? <AppearanceSection /> : section === "chats" ? <ChatsSection /> : section === "server" ? <ServerSection /> : <OpenInSection />}
 						</div>
 					</div>
 				</DialogPrimitive.Content>
@@ -182,6 +186,37 @@ function AppearanceSection() {
 					options={THEMES.map((theme) => ({ value: theme.id, label: theme.label, icon: <ThemeSwatch theme={theme} mode={resolved} /> }))}
 					onValueChange={(style) => setThemeStyle(style as ThemeStyle)}
 				/>
+			</SettingsRow>
+		</SettingsGroup>
+	);
+}
+
+function ChatsSection() {
+	const defaults = useChatDefaults();
+	return (
+		<SettingsGroup title="Default conversation mode">
+			<SettingsRow
+				label="Permissions"
+				description={
+					defaults.approvalMode === "bypass-permissions" ? (
+						<span className="text-warning">Every new chat edits files and runs commands without asking first.</span>
+					) : (
+						"What a new chat starts with. Where its agent doesn't offer it, the chat starts by asking for approval."
+					)
+				}
+			>
+				<Select
+					label="Permissions"
+					value={defaults.approvalMode}
+					options={APPROVAL_MODES.map((value) => {
+						const Icon = permissionIcon(value);
+						return { value, label: APPROVAL_MODE_LABELS[value], icon: <Icon aria-hidden className={cn("size-3.5 shrink-0", value === "bypass-permissions" && "text-warning")} /> };
+					})}
+					onValueChange={(approvalMode) => setChatDefaults({ approvalMode: approvalMode as ApprovalMode })}
+				/>
+			</SettingsRow>
+			<SettingsRow label="Start in plan mode" description="The agent plans before it changes anything. Where its agent has no plan mode, the chat starts without it.">
+				<Switch aria-label="Start new chats in plan mode" checked={defaults.planMode} onCheckedChange={(planMode) => setChatDefaults({ planMode })} />
 			</SettingsRow>
 		</SettingsGroup>
 	);

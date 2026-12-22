@@ -1,18 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, Folder, FolderPlus, FolderTree, FolderX, ListIcon, LoaderCircle, MessageSquarePlus, Plus, Settings } from "lucide-react";
+import {
+	CalendarClock,
+	ChevronRight,
+	Code2,
+	Folder,
+	FolderPlus,
+	FolderTree,
+	FolderX,
+	ListIcon,
+	LoaderCircle,
+	MessageSquarePlus,
+	MessagesSquare,
+	Plus,
+	Settings,
+	SquareKanban,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Pressable } from "@/components/ui/pressable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { DaemonInfo, ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../../shared/daemon-ids";
 import { daemonsLabel, overallState, StatusGlyph, statusLabel } from "./DaemonPanel";
-import { SessionGlyph, sessionTitle } from "./SessionStatus";
+import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 import { sessionRowTint } from "../lib/session-tint";
 import { SidebarToggle } from "./SidebarToggle";
-import { EndChatDialog } from "./EndChat";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { ChatRowActions, RecentChats } from "./SidebarRecent";
-import { setSidebarLayout, useSidebarLayout } from "../lib/recent-chats";
+import { recentChats, setSidebarLayout, useSidebarLayout } from "../lib/recent-chats";
+import { setAppMode, type AppMode } from "../lib/app-mode";
 import { UpdateControl } from "./UpdateControl";
 import { openNewChat } from "./NewChatDialog";
 import { AppearanceMenu } from "./AppearanceMenu";
@@ -21,6 +37,7 @@ import { settingsShortcutLabel } from "../lib/shortcuts";
 import { UsageMeters } from "./UsageMeters";
 import { useClaudeUsage, type DaemonProjects, type Daemons } from "../hooks";
 import { sidebarChats } from "../lib/ended-chats";
+import { laneOf, useIdeas } from "../lib/ideas";
 import { peekOverlayClass, type PeekOverlay } from "./EdgePeek";
 
 export function Sidebar({
@@ -35,13 +52,24 @@ export function Sidebar({
 	selectedSessionId,
 	adding,
 	onHome,
+	boardSelected,
+	onBoard,
+	schedulesSelected,
+	scheduleCount,
+	onSchedules,
 	onSelect,
 	onSelectSession,
 	onAdd,
+	mode,
+	onNewPlainChat,
 	peek,
 }: {
 	/** Set while the sidebar is hidden: it overlays the page and slides in from the edge (see EdgePeek). */
 	peek?: PeekOverlay;
+	/** Coding chats in projects, or plain chats; `sessions` holds only this mode's chats. */
+	mode: AppMode;
+	/** Chat mode: opens the page that starts a plain chat. */
+	onNewPlainChat: () => void;
 	daemons: Daemons;
 	/** Every ready daemon's projects, ids qualified. */
 	projects: ProjectSummary[];
@@ -50,13 +78,21 @@ export function Sidebar({
 	selectedId: string | null;
 	/** The project of the page on screen (its own page or one of its chats); it opens when it changes. */
 	activeProjectId: string | null;
-	/** Every project's chats, the one with the latest message first. Ended and done ones are hidden but for the one on screen. */
+	/** This mode's chats (every project's, or the plain ones), the one with the latest message first. Ended and done ones are hidden but for the one on screen. */
 	sessions: SessionView[];
 	/** Chats whose turn ended while they were not open (see useUnseenChats). */
 	unseenChats: ReadonlySet<string>;
 	selectedSessionId: string | null;
 	adding: boolean;
 	onHome: () => void;
+	/** The idea board is on screen. */
+	boardSelected: boolean;
+	onBoard: () => void;
+	/** The Schedules page is on screen. */
+	schedulesSelected: boolean;
+	/** Schedules that are on, on every daemon. */
+	scheduleCount: number;
+	onSchedules: () => void;
 	onSelect: (id: string) => void;
 	onSelectSession: (projectId: string, id: string) => void;
 	onAdd: () => void;
@@ -66,6 +102,7 @@ export function Sidebar({
 	// Claude's limits on the first daemon that is up: this computer's when it runs.
 	const usage = useClaudeUsage(readyDaemons[0]?.id ?? null);
 	const { expanded, toggle, expand, keepOnly } = useExpandedProjects();
+	const waitingIdeas = useIdeas().filter((i) => laneOf(i) === "ideas").length;
 	// Once a daemon's list has loaded, drop its removed projects from the remembered set.
 	// Not before, and not for a daemon that is down: an empty list then would forget its projects.
 	// Joined so the effect runs when the ids change, not on every new array (ids never contain "|").
@@ -79,10 +116,9 @@ export function Sidebar({
 	const groups: { daemon: DaemonInfo | null; projects: ProjectSummary[] }[] =
 		daemons && daemons.length > 1 ? daemons.map((d) => ({ daemon: d, projects: projects.filter((p) => daemonOf(p.id) === d.id) })) : [{ daemon: null, projects }];
 	const [width, setWidth, saveWidth] = useSidebarWidth();
-	/** The chat whose End chat confirmation is open. */
-	const [ending, setEnding] = useState<{ id: string; title: string } | null>(null);
 	const layout = useSidebarLayout();
 	const flat = layout === "recent";
+	const chatMode = mode === "chat";
 
 	useEffect(() => {
 		if (activeProjectId) expand(activeProjectId);
@@ -162,7 +198,7 @@ export function Sidebar({
 											<button
 												type="button"
 												aria-current={current ? "page" : undefined}
-												title={`${title} (${s.displayStatus})`}
+												title={`${title} (${statusText(s)})`}
 												onClick={() => onSelectSession(project.id, s.id)}
 												className={cn(
 													"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-7 text-left text-label text-muted-foreground outline-none",
@@ -177,7 +213,7 @@ export function Sidebar({
 												<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
 												<span className="truncate">{title}</span>
 											</button>
-											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} onEnd={() => setEnding({ id: s.id, title })} /> : null}
+											{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} /> : null}
 										</li>
 									</ChatContextMenu>
 								);
@@ -214,6 +250,69 @@ export function Sidebar({
 				>
 					<span className="font-semibold">orc</span>
 				</button>
+			</div>
+
+			<div className="shrink-0 px-1.5 pb-1.5">
+				<ModeSwitch mode={mode} />
+			</div>
+
+			{chatMode ? (
+				<>
+					<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
+						<span className="text-caption text-muted-foreground">Chats</span>
+						<Button variant="quiet" size="icon-xs" aria-label="New chat" title="New chat" onClick={onNewPlainChat} disabled={!ready}>
+							<MessageSquarePlus />
+						</Button>
+					</div>
+					<ScrollArea className="min-h-0 flex-1">
+						<nav aria-label="Chats" className="px-1.5 pb-2">
+							<PlainChats
+								daemons={daemons}
+								sessions={sessions}
+								unseenChats={unseenChats}
+								selectedSessionId={selectedSessionId}
+								onSelect={(id) => onSelectSession("", id)}
+							/>
+						</nav>
+					</ScrollArea>
+				</>
+			) : (
+				<>
+			<div className="shrink-0 px-1.5 pb-1">
+				<Pressable
+					aria-current={boardSelected ? "page" : undefined}
+					onClick={onBoard}
+					className={cn(
+						"flex h-8 w-full items-center gap-[7px] rounded-md pr-2.5 pl-[7px] text-control text-muted-foreground",
+						"hover:bg-interactive-hover hover:text-foreground",
+						boardSelected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+					)}
+				>
+					<SquareKanban aria-hidden size={14} className="shrink-0" />
+					<span className="min-w-0 flex-1 truncate">Board</span>
+					{waitingIdeas > 0 ? (
+						<span className="text-caption text-passive tabular-nums" aria-label={`${waitingIdeas} ${waitingIdeas === 1 ? "idea" : "ideas"} waiting`}>
+							{waitingIdeas}
+						</span>
+					) : null}
+				</Pressable>
+				<Pressable
+					aria-current={schedulesSelected ? "page" : undefined}
+					onClick={onSchedules}
+					className={cn(
+						"flex h-8 w-full items-center gap-[7px] rounded-md pr-2.5 pl-[7px] text-control text-muted-foreground",
+						"hover:bg-interactive-hover hover:text-foreground",
+						schedulesSelected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+					)}
+				>
+					<CalendarClock aria-hidden size={14} className="shrink-0" />
+					<span className="min-w-0 flex-1 truncate">Schedules</span>
+					{scheduleCount > 0 ? (
+						<span className="text-caption text-passive tabular-nums" aria-label={`${scheduleCount} ${scheduleCount === 1 ? "schedule" : "schedules"} on`}>
+							{scheduleCount}
+						</span>
+					) : null}
+				</Pressable>
 			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
@@ -253,7 +352,6 @@ export function Sidebar({
 								unseenChats={unseenChats}
 								selectedSessionId={selectedSessionId}
 								onSelectSession={onSelectSession}
-								onEnd={setEnding}
 							/>
 						)
 					) : groups.length === 1 && groups[0].daemon === null ? (
@@ -290,6 +388,8 @@ export function Sidebar({
 					)}
 				</nav>
 			</ScrollArea>
+				</>
+			)}
 
 			{ready ? <UsageMeters usage={usage} /> : null}
 
@@ -311,11 +411,98 @@ export function Sidebar({
 					<Settings aria-hidden className="size-3.5" />
 				</Button>
 			</div>
-
-			{ending ? (
-				<EndChatDialog sessionId={ending.id} title={ending.title} open onOpenChange={(open) => !open && setEnding(null)} />
-			) : null}
 		</aside>
+	);
+}
+
+/** Code or Chat: which chats the app shows. The two never mix. */
+function ModeSwitch({ mode }: { mode: AppMode }) {
+	const options: { value: AppMode; label: string; Icon: typeof Code2 }[] = [
+		{ value: "code", label: "Code", Icon: Code2 },
+		{ value: "chat", label: "Chat", Icon: MessagesSquare },
+	];
+	return (
+		<div role="radiogroup" aria-label="Mode" className="flex h-8 items-center gap-0.5 rounded-md bg-foreground/[0.05] p-0.5">
+			{options.map(({ value, label, Icon }) => {
+				const checked = value === mode;
+				return (
+					<button
+						key={value}
+						type="button"
+						role="radio"
+						aria-checked={checked}
+						onClick={() => setAppMode(value)}
+						className={cn(
+							"flex h-full flex-1 items-center justify-center gap-1.5 rounded-[5px] text-control text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
+							checked ? "bg-interactive-active text-foreground" : "hover:text-foreground",
+						)}
+					>
+						<Icon aria-hidden size={14} />
+						{label}
+					</button>
+				);
+			})}
+		</div>
+	);
+}
+
+/**
+ * Chat mode's list: the plain chats on every computer in one list, the one
+ * with the latest message first, as the flat sidebar orders them. With
+ * several computers each row names its own, but they are not grouped.
+ */
+function PlainChats({
+	daemons,
+	sessions,
+	unseenChats,
+	selectedSessionId,
+	onSelect,
+}: {
+	daemons: Daemons;
+	sessions: SessionView[];
+	unseenChats: ReadonlySet<string>;
+	selectedSessionId: string | null;
+	onSelect: (id: string) => void;
+}) {
+	const chats = useMemo(() => recentChats(sessions, selectedSessionId), [sessions, selectedSessionId]);
+	const daemonLabels = daemons && daemons.length > 1 ? new Map(daemons.map((d) => [d.id, d.label])) : null;
+	if (chats.length === 0) {
+		return <p className="m-0 px-1.5 py-1 text-caption text-passive">{sessions.length > 0 ? "No open chats" : "No chats yet"}</p>;
+	}
+	return (
+		<ul aria-label="Chats" className="m-0 flex list-none flex-col gap-[5px] p-0">
+			{chats.map((s) => {
+				const current = s.id === selectedSessionId;
+				const title = sessionTitle(s);
+				const tint = current ? undefined : sessionRowTint(s, unseenChats.has(s.id));
+				const computer = daemonLabels?.get(daemonOf(s.id));
+				return (
+					<ChatContextMenu key={s.id} session={s}>
+						<li className="group/chat relative">
+							<button
+								type="button"
+								aria-current={current ? "page" : undefined}
+								title={`${title} (${statusText(s)})${computer ? `\nOn ${computer}` : ""}`}
+								onClick={() => onSelect(s.id)}
+								className={cn(
+									"flex h-8 w-full items-center gap-2 rounded-md pr-1.5 pl-2 text-left text-label text-muted-foreground outline-none",
+									"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
+									!s.isTerminated && "group-hover/chat:pr-14 group-has-[:focus-visible]/chat:pr-14",
+									current
+										? "bg-interactive-active text-foreground hover:bg-interactive-active group-hover/chat:bg-interactive-active"
+										: (tint?.row ?? "hover:bg-interactive-hover group-hover/chat:bg-interactive-hover"),
+								)}
+							>
+								<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
+								<span className="min-w-0 flex-1 truncate">{title}</span>
+								{computer ? <span className={cn("shrink-0 truncate text-caption", tint ? "opacity-80" : "text-passive")}>{computer}</span> : null}
+							</button>
+							{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} /> : null}
+						</li>
+					</ChatContextMenu>
+				);
+			})}
+		</ul>
 	);
 }
 
