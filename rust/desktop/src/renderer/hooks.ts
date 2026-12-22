@@ -261,6 +261,8 @@ export interface ProjectsState {
 	projects: ProjectSummary[];
 	/** True until every ready daemon's first list has loaded. */
 	loading: boolean;
+	/** Loaded, and no daemon is still starting. */
+	settled: boolean;
 	/** Each ready daemon's list. */
 	byDaemon: ReadonlyMap<string, DaemonProjects>;
 	/** Bumped each time any list loads, so callers can tell a fresh list from an old one. */
@@ -338,7 +340,10 @@ export function useProjects(daemons: Daemons): ProjectsState {
 	const projects = useMemo(() => (order ? order.split("|") : []).flatMap((id) => lists.get(id)?.projects ?? []), [order, lists]);
 	const loading = daemons === null || (daemons.some((d) => d.state.phase === "ready") && (daemons ?? []).some((d) => d.state.phase === "ready" && (lists.get(d.id)?.loading ?? true)));
 
-	return { projects, loading, byDaemon: lists, version, refresh };
+	// Unlike `loading`, also waits for daemons still starting: then `projects` is all there is.
+	const settled = !loading && (daemons ?? []).every((d) => d.state.phase !== "starting");
+
+	return { projects, loading, settled, byDaemon: lists, version, refresh };
 }
 
 /**

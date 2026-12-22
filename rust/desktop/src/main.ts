@@ -113,8 +113,13 @@ app.setName("orc");
 if (process.platform === "win32") app.setAppUserModelId(APP_ID);
 app.setPath("userData", resolveUserDataDir(process.env, os.homedir(), app.isPackaged));
 
+/** Quitting is agreed: nothing is running, the user said yes, or there is nothing to ask about. */
+let quitConfirmed = false;
+/** The daemons are being stopped; the app quits once they have. */
+let quitting = false;
+
 if (!app.requestSingleInstanceLock()) {
-	app.quit();
+	quitNow();
 }
 
 /** The full app: sidebar and every page. */
@@ -244,9 +249,13 @@ function applyConnections(): Promise<void> {
 const updater = new AppUpdater({
 	repo: process.env.ORC_RELEASE_REPO ?? "",
 	root: stateRoot(os.homedir()),
-	onState: (state) => broadcast(IPC.updateState, state),
+	onState: (state) => {
+		broadcast(IPC.updateState, state);
+		refreshTray();
+	},
 	// The update replaces orcd, so the daemon (and its chats) stop first.
 	beforeInstall: async () => {
+		quitConfirmed = true;
 		stopEventStreams();
 		await daemons.stopAll();
 	},
@@ -693,13 +702,7 @@ function createAppWindow(options: { bounds: { x?: number; y?: number; width: num
 	if (process.platform !== "darwin") win.setMenuBarVisibility(false);
 	win.on("close", (event) => onWindowClose(event, win));
 	win.on("closed", () => appWindows.delete(win));
-	// The menu's Ctrl+Q (Cmd+Q) would quit without asking about running chats. Windows has no such shortcut.
-	win.webContents.on("before-input-event", (event, input) => {
-		const mod = process.platform === "darwin" ? input.meta : input.control;
-		if (process.platform === "win32" || input.type !== "keyDown" || !mod || input.shift || input.alt || input.key.toLowerCase() !== "q") return;
-		event.preventDefault();
-		void requestQuit(win);
-	});
+	win.on("show", () => inTray.delete(win));
 	// A move by the user (a drag by a drag region, Windows and macOS) runs
 	// from `will-move` to `moved`; the title bar's peek holds off meanwhile.
 	win.on("will-move", () => movingWindows.add(win));
@@ -818,18 +821,29 @@ function createTray(): void {
 		console.error("[tray] could not be made", error);
 		return;
 	}
-	tray.setToolTip("orc");
+	refreshTray();
+	// macOS opens the menu on a click.
+	if (process.platform !== "darwin") tray.on("click", showMainWindow);
+	tray.on("balloon-click", showMainWindow);
+}
+
+/**
+ * The tray's menu and tooltip. They offer a downloaded update: in the tray the
+ * app seldom quits, which is when an update otherwise installs.
+ */
+function refreshTray(): void {
+	if (!tray) return;
+	const updateReady = updater.getState().phase === "ready";
+	tray.setToolTip(updateReady ? "orc: update ready" : "orc");
 	tray.setContextMenu(
 		Menu.buildFromTemplate([
 			{ label: "Open orc", click: showMainWindow },
 			{ label: "New chat", click: newChatFromTray },
 			{ type: "separator" },
-			{ label: "Quit orc", click: () => void requestQuit() },
+			...(updateReady ? [{ label: "Restart to update", click: () => void requestUpdate() }] : []),
+			{ label: "Quit orc", click: () => app.quit() },
 		]),
 	);
-	// macOS opens the menu on a click.
-	if (process.platform !== "darwin") tray.on("click", showMainWindow);
-	tray.on("balloon-click", showMainWindow);
 }
 
 /** Set until the main window takes it: one opened for this is not listening yet. */
@@ -888,30 +902,65 @@ async function askOnce(ask: () => Promise<void>): Promise<void> {
 	}
 }
 
-/** A message box over `parent` when it is on screen, else on its own (from the tray). */
+/** A message box over `parent` when it is on screen, else on its own (from the tray, or over a minimised window). */
 function ask(parent: BrowserWindow | null, options: MessageBoxOptions): Promise<MessageBoxReturnValue> {
-	return parent && !parent.isDestroyed() && parent.isVisible() ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+	return parent && !parent.isDestroyed() && parent.isVisible() && !parent.isMinimized() ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+}
+
+/** Whether to go on with something that stops this computer's chats; asks only when some are running. */
+async function confirmStop(parent: BrowserWindow | null, text: { title: string; detail: string; button: string }): Promise<boolean> {
+	const running = runningNote(await runningChats());
+	if (!running) return true;
+	const { response } = await ask(parent, {
+		type: "warning",
+		title: text.title,
+		message: running,
+		detail: text.detail,
+		buttons: [text.button, "Cancel"],
+		defaultId: 1,
+		cancelId: 1,
+		noLink: true,
+	});
+	return response === 0;
+}
+
+/** Quits without asking. */
+function quitNow(): void {
+	quitConfirmed = true;
+	app.quit();
 }
 
 /** Quits, first asking when that would stop running chats. */
 function requestQuit(parent: BrowserWindow | null = BrowserWindow.getFocusedWindow() ?? mainWindow): Promise<void> {
 	return askOnce(async () => {
-		const running = runningNote(await runningChats());
-		if (running) {
-			const { response } = await ask(parent, {
-				type: "warning",
-				title: "Quit orc?",
-				message: running,
-				detail: "Quitting orc stops what they are doing.",
-				buttons: ["Quit orc", "Cancel"],
-				defaultId: 1,
-				cancelId: 1,
-				noLink: true,
-			});
-			if (response !== 0) return;
-		}
-		app.quit();
+		if (await confirmStop(parent, { title: "Quit orc?", detail: "Quitting orc stops what they are doing.", button: "Quit orc" })) quitNow();
 	});
+}
+
+/** The tray's "Restart to update". It asks as quitting does: from the tray, running chats are out of sight. */
+function requestUpdate(): Promise<void> {
+	return askOnce(async () => {
+		const text = { title: "Restart orc to update?", detail: "Restarting orc stops what they are doing.", button: "Restart" };
+		if (await confirmStop(BrowserWindow.getFocusedWindow() ?? mainWindow, text)) await updater.install();
+	});
+}
+
+/** Windows hidden to the tray, until they show again. */
+const inTray = new WeakSet<BrowserWindow>();
+/** Windows on their way out: still in `appWindows` until their `closed` event. */
+const closing = new WeakSet<BrowserWindow>();
+
+function hideToTray(win: BrowserWindow): void {
+	const hide = () => {
+		if (win.isDestroyed()) return;
+		inTray.add(win);
+		win.hide();
+	};
+	// Hidden in full screen, a macOS window would leave its Space behind, black.
+	if (process.platform === "darwin" && win.isFullScreen()) {
+		win.once("leave-full-screen", hide);
+		win.setFullScreen(false);
+	} else hide();
 }
 
 /** The "Ask every time" question. It names the running chats itself, so quitting from it asks nothing more. */
@@ -931,22 +980,25 @@ function askHowToClose(win: BrowserWindow): Promise<void> {
 		});
 		if (response === 2) return;
 		if (checkboxChecked) await updateWindowFile({ closeAction: response === 0 ? "tray" : "quit" });
-		if (response === 1) app.quit();
-		else if (!win.isDestroyed()) win.hide();
+		if (response === 1) quitNow();
+		else if (!win.isDestroyed()) hideToTray(win);
 	});
 }
 
 /** The user closes a window: by its button, Alt+F4 or the taskbar. */
 function onWindowClose(event: { preventDefault(): void }, win: BrowserWindow): void {
 	if (quitting) return;
-	const last = [...appWindows].every((other) => other === win || other.isDestroyed());
+	const last = [...appWindows].every((other) => other === win || other.isDestroyed() || closing.has(other) || inTray.has(other));
 	const step = closeStep({ main: win === mainWindow, last }, closeAction(windowFile, process.platform), tray !== null);
-	if (step === "close") return;
+	if (step === "close") {
+		closing.add(win);
+		return;
+	}
 	event.preventDefault();
 	if (step === "quit") void requestQuit(win);
 	else if (step === "ask") void askHowToClose(win);
 	else {
-		win.hide();
+		hideToTray(win);
 		showTrayNotice();
 	}
 }
@@ -958,6 +1010,10 @@ app.whenReady().then(() => {
 	if (process.platform === "darwin" && !app.isPackaged) {
 		const iconPath = windowIconPath();
 		if (iconPath) app.dock?.setIcon(nativeImage.createFromPath(iconPath));
+	}
+	// Told to stop by the system or a terminal: a question could go unseen and hold it up.
+	if (process.platform !== "win32") {
+		for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, quitNow);
 	}
 	createTray();
 	void applyConnections();
@@ -975,13 +1031,18 @@ app.on("window-all-closed", () => {
 	if (!tray && process.platform !== "darwin") app.quit();
 });
 
-// Stop the daemon before quitting. If this is skipped (a crash), the daemon
-// still stops: its stdin pipe closes when this process exits.
-let quitting = false;
+// Every way to quit comes through here (the tray, the app menu, the Dock), so
+// this is where it asks about running chats. Then the daemon stops before the
+// app does. If this is skipped (a crash), the daemon still stops: its stdin
+// pipe closes when this process exits.
 app.on("before-quit", (event) => {
 	if (quitting) return;
-	quitting = true;
 	event.preventDefault();
+	if (!quitConfirmed) {
+		void requestQuit();
+		return;
+	}
+	quitting = true;
 	updater.stop();
 	stopEventStreams();
 	void daemons.stopAll().finally(() => app.quit());

@@ -47,15 +47,15 @@ interface ProjectItem extends CommandItem {
  */
 export function NewChatHost({
 	projects,
-	loading,
+	settled,
 	currentProjectId,
 	daemonLabels,
 	onStarted,
 	onPlainShortcut,
 }: {
 	projects: ProjectSummary[];
-	/** The projects are still being read (the app just started). */
-	loading: boolean;
+	/** Every daemon has started (or failed to) and its projects are in. */
+	settled: boolean;
 	currentProjectId: string | null;
 	/** Each daemon's name, when there are several: the chat runs on its project's daemon. */
 	daemonLabels?: ReadonlyMap<string, string>;
@@ -90,22 +90,38 @@ export function NewChatHost({
 	}, []);
 
 	// The tray's "New chat" does what the shortcut does. Asked for once the
-	// projects are in, as the window may have been opened for it.
+	// projects are in, as the dialog lists the ones there are when it opens.
+	// With another dialog open (Settings, left open when the window went to the
+	// tray) it waits for that one to close, so nothing typed there is lost.
 	useEffect(() => {
-		if (loading) return;
+		if (!settled) return;
 		const bridge = getBridge();
-		const take = () =>
+		const closed = new MutationObserver(() => {
+			if (!anotherDialogOpen()) take();
+		});
+		const take = () => {
+			if (!request.open && anotherDialogOpen()) {
+				// Dialogs are portals, straight under the body.
+				closed.observe(document.body, { childList: true });
+				return;
+			}
+			closed.disconnect();
 			void bridge.takeNewChat().then(
 				(asked) => {
-					if (!asked || anotherDialogOpen()) return;
+					if (!asked || request.open) return;
 					if (plainShortcut.current) plainShortcut.current();
 					else openNewChat();
 				},
 				() => {},
 			);
+		};
 		take();
-		return bridge.onNewChat(take);
-	}, [loading]);
+		const unsubscribe = bridge.onNewChat(take);
+		return () => {
+			unsubscribe();
+			closed.disconnect();
+		};
+	}, [settled]);
 
 	useEffect(() => {
 		if (!req.open) return;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { SessionView } from "../../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
@@ -31,6 +31,16 @@ export function nextUnseen(
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 	return a.size === b.size && [...a].every((id) => b.has(id));
+}
+
+function watchVisibility(listener: () => void): () => void {
+	document.addEventListener("visibilitychange", listener);
+	return () => document.removeEventListener("visibilitychange", listener);
+}
+
+/** Whether this window can be seen: not hidden to the tray, nor minimised. */
+export function usePageVisible(): boolean {
+	return useSyncExternalStore(watchVisibility, () => document.visibilityState === "visible");
 }
 
 /** The chats open in windows of their own, as the main process reports them. */
