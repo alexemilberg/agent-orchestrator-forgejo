@@ -1226,10 +1226,10 @@ async fn approvals_interrupt_errors_and_ending_a_chat() {
         texts(c, "assistant").iter().any(|t| t.contains("tick"))
     })
     .await;
-    let (status, _) = d
+    let (status, body) = d
         .json(reqwest::Method::POST, &path("/interrupt"), None)
         .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let conv = wait_for(&d, &sid, "the interrupted turn", |c| all_done(c, 2)).await;
     assert_eq!(turn_states(&conv)[1], "interrupted");
     assert!(

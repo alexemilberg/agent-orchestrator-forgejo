@@ -1001,8 +1001,14 @@ impl Schedules {
         let Some(me) = self.me.upgrade() else {
             return;
         };
-        tokio::spawn(async move {
+        // Tracked by the chats, so a stopping daemon waits for a run being
+        // sent and this loop ends before the database is let go.
+        let sessions = self.sessions.clone();
+        sessions.spawn_task(async move {
             loop {
+                if me.sessions.stopping() {
+                    return;
+                }
                 me.fire_due(Utc::now()).await;
                 let next = me
                     .store
@@ -1020,6 +1026,7 @@ impl Schedules {
                 tokio::select! {
                     _ = tokio::time::sleep(sleep) => {}
                     _ = me.wake.notified() => {}
+                    () = me.sessions.stopped() => return,
                 }
             }
         });
