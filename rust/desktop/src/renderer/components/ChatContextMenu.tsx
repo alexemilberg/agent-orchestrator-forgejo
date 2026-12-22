@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { AppWindow, Archive, ArchiveArrowUp, CircleCheck, CircleStop, Undo2 } from "lucide-react";
+import { AppWindow, Archive, ArchiveArrowUp, CalendarPlus, CircleCheck, CircleStop, Undo2 } from "lucide-react";
 import type { SessionView } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 import { archiveChat, EndChatDialog, setChatFinished, unarchiveChat } from "./EndChat";
+import { openScheduleDialog } from "./ScheduleDialog";
 import { sessionTitle } from "./SessionStatus";
 import { actionMenuDestructiveItemClass, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -29,6 +30,12 @@ export function ChatContextMenu({ session, children }: { session: SessionView; c
 						<AppWindow aria-hidden />
 						Open in new window
 					</ContextMenuItem>
+					{session.isTerminated ? null : (
+						<ContextMenuItem onSelect={() => openScheduleDialog({ session })}>
+							<CalendarPlus aria-hidden />
+							Schedule a follow-up…
+						</ContextMenuItem>
+					)}
 					{session.isTerminated ? null : session.endsAt ? (
 						// Marked done: take it back, or end it without waiting.
 						<>

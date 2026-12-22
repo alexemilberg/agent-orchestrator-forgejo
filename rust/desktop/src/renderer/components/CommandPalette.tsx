@@ -15,6 +15,8 @@ import {
 	Sun,
 	Undo2,
 	SquareKanban,
+	CalendarClock,
+	CalendarPlus,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { ProjectSummary, SessionView } from "../../shared/bridge";
@@ -26,6 +28,7 @@ import { filterEntries, GROUP_LABELS, type PaletteEntry } from "../lib/palette";
 import { isPaletteShortcut, newChatShortcutLabel, settingsShortcutLabel, shortcutLabel } from "../lib/shortcuts";
 import { setThemeMode } from "../lib/theme";
 import { openChatInNewWindow } from "./ChatContextMenu";
+import { openScheduleDialog } from "./ScheduleDialog";
 import { archiveChat, EndChatDialog, setChatFinished, unarchiveChat } from "./EndChat";
 import { COMMAND_SURFACE, CommandList, type CommandItem } from "./CommandList";
 import { sessionTitle } from "./SessionStatus";
@@ -49,6 +52,7 @@ export function CommandPalette({
 	onOpenProject,
 	onAddProject,
 	onOpenBoard,
+	onOpenSchedules,
 }: {
 	projects: ProjectSummary[];
 	sessions: SessionView[];
@@ -59,6 +63,7 @@ export function CommandPalette({
 	onOpenProject: (id: string) => void;
 	onAddProject: () => void;
 	onOpenBoard: () => void;
+	onOpenSchedules: () => void;
 }) {
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -87,8 +92,8 @@ export function CommandPalette({
 	}, []);
 
 	const entries = useMemo(
-		() => buildItems({ projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onOpenBoard, onEnd: setEnding }),
-		[projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onOpenBoard],
+		() => buildItems({ projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onOpenBoard, onOpenSchedules, onEnd: setEnding }),
+		[projects, sessions, currentSession, daemonLabels, sidebar, onOpenSession, onOpenProject, onAddProject, onOpenBoard, onOpenSchedules],
 	);
 	const items = useMemo(() => filterEntries(entries, query), [entries, query]);
 	const searching = query.trim() !== "";
@@ -139,6 +144,7 @@ function buildItems({
 	onOpenProject,
 	onAddProject,
 	onOpenBoard,
+	onOpenSchedules,
 	onEnd,
 }: {
 	projects: ProjectSummary[];
@@ -150,6 +156,7 @@ function buildItems({
 	onOpenProject: (id: string) => void;
 	onAddProject: () => void;
 	onOpenBoard: () => void;
+	onOpenSchedules: () => void;
 	onEnd: (session: SessionView) => void;
 }): Item[] {
 	// No new-chat entries: starting a chat is Ctrl+N's job.
@@ -173,6 +180,9 @@ function buildItems({
 			);
 		}
 		items.push({ id: "chat:window", group: "chat", label: "Open chat in new window", whenEmpty: true, icon: AppWindow, run: () => openChatInNewWindow(s) });
+		if (!s.isTerminated) {
+			items.push({ id: "chat:schedule", group: "chat", label: "Schedule a follow-up…", keywords: ["later", "remind", "cron", "timer"], icon: CalendarPlus, run: () => openScheduleDialog({ session: s }) });
+		}
 		if (s.branch) {
 			const branch = s.branch;
 			items.push({ id: "chat:branch", group: "chat", label: "Copy branch name", keywords: [branch], icon: Copy, hint: branch, run: () => void getBridge().copyText(branch) });
@@ -217,6 +227,8 @@ function buildItems({
 
 	items.push(
 		{ id: "act:board", group: "actions", label: "Open board", keywords: ["ideas", "kanban", "notes"], icon: SquareKanban, run: onOpenBoard },
+		{ id: "act:schedules", group: "actions", label: "Open schedules", keywords: ["cron", "timer", "recurring", "automation"], icon: CalendarClock, run: onOpenSchedules },
+		{ id: "act:new-schedule", group: "actions", label: "New schedule…", keywords: ["cron", "timer", "recurring", "automation", "later"], icon: CalendarPlus, run: () => openScheduleDialog({ projectId: currentSession?.projectId }) },
 		{ id: "act:add-project", group: "actions", label: "Add project…", keywords: ["folder", "open", "repository"], icon: FolderPlus, run: onAddProject },
 		{ id: "act:settings", group: "actions", label: "Open settings", keywords: ["preferences"], icon: Settings, shortcut: settingsShortcutLabel(), run: openSettings },
 	);
