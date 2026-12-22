@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.29.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.28.0...orc-v0.29.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** add overview and changes views to the right sidebar ([eb7740f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/eb7740fcce2ae4cf41cc82b9e6d09d7771254881))
+* **rust:** add overview and changes views to the right sidebar ([6d1b1d5](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/6d1b1d5be6441bd138aec36ca387b7c081dd7da8))
+
 ## [0.28.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.27.1...orc-v0.28.0) (2026-12-22)
 
 
