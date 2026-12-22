@@ -53,13 +53,18 @@ function view(id: string, projectId: string, displayName: string, status = "idle
 		activity: { state: status === "working" ? "active" : status === "needs_input" ? "waiting_input" : "idle", lastActivityAt: now() },
 		isTerminated: status === "terminated",
 		provisionState: "ready",
-		branch: `orchestrator/${id}`,
-		workspace: {
-			kind: "worktree",
-			path: `/home/me/.orc/dev/data/worktrees/${projectId}/${id}`,
-			base: { ref: "refs/heads/main", sha: "0123abcd" },
-			state: "ready",
-		},
+		// No project: a plain chat, in a folder of its own, with no branch.
+		...(projectId
+			? {
+					branch: `orchestrator/${id}`,
+					workspace: {
+						kind: "worktree",
+						path: `/home/me/.orc/dev/data/worktrees/${projectId}/${id}`,
+						base: { ref: "refs/heads/main", sha: "0123abcd" },
+						state: "ready",
+					},
+				}
+			: { workspace: { kind: "chat", path: `/home/me/.orc/dev/data/chats/${id}`, state: "ready" } }),
 		createdAt: now(),
 		updatedAt: now(),
 	};
@@ -200,16 +205,19 @@ export function createPreviewChats(emit: Emit) {
 				return ok(200, { sessions: list });
 			}
 			if (parts.length === 1 && req.method === "POST") {
-				const body = req.body as { projectId: string; prompt?: string; model?: string; permissionMode?: string; planMode?: boolean };
-				const id = `${body.projectId.slice(0, 12)}-${chats.size + 2}`;
+				const body = req.body as { projectId?: string; kind?: string; prompt?: string; model?: string; permissionMode?: string; planMode?: boolean };
+				// A plain chat: no project, a folder of its own, as the daemon makes it.
+				const plain = body.kind === "chat";
+				const projectId = plain ? "" : (body.projectId ?? "");
+				const id = plain ? `chat-${chats.size + 1}` : `${projectId.slice(0, 12)}-${chats.size + 2}`;
 				const settings: TurnSettings = {};
 				if (body.model) settings.model = body.model;
 				if (body.permissionMode || body.planMode) settings.approvalMode = body.permissionMode ?? "default";
 				if (body.planMode) settings.planMode = true;
 				const conv: ConversationSnapshot = { conversationId: id, sessionId: id, controller: "ready", title: "", latestSequence: 0, turns: [], messages: [], activities: [], settings, usage: null };
-				const chat: Chat = { view: view(id, body.projectId, body.prompt?.split(" ").slice(0, 4).join(" ") ?? ""), conv, timers: [] };
+				const chat: Chat = { view: view(id, projectId, body.prompt?.split(" ").slice(0, 4).join(" ") ?? ""), conv, timers: [] };
 				chats.set(id, chat);
-				emit("session_created", body.projectId, id);
+				emit("session_created", projectId, id);
 				if (body.prompt) runTurn(chat, body.prompt);
 				return ok(201, { session: chat.view, promptBytes: body.prompt?.length ?? 0, systemPromptBytes: 0 });
 			}

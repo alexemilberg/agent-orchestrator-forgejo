@@ -1612,6 +1612,101 @@ async fn a_restart_hibernates_chats_and_a_message_resumes_them() {
     d.stop().await;
 }
 
+async fn spawn_plain_chat(d: &Daemon, body: Value) -> (StatusCode, Value) {
+    let mut body = body;
+    if body.get("kind").is_none() {
+        body["kind"] = json!("chat");
+    }
+    d.json(reqwest::Method::POST, "/sessions", Some(body)).await
+}
+
+/// A plain chat needs no project: it runs in a folder of its own under the
+/// daemon's home, its agent is told it is a chat, and it outlives a restart.
+#[tokio::test]
+async fn a_plain_chat_needs_no_project() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+
+    let (status, body) = spawn_plain_chat(&d, json!({ "prompt": "hello there" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let s = &body["session"];
+    let sid = s["id"].as_str().unwrap().to_string();
+    assert_eq!(sid, "chat-1");
+    assert_eq!(s["projectId"], "");
+    assert_eq!(s["workspace"]["kind"], "chat");
+    assert_eq!(s["workspace"]["state"], "ready");
+    assert!(s.get("branch").is_none(), "{s}");
+    let folder = PathBuf::from(s["workspacePath"].as_str().unwrap());
+    assert!(
+        folder.ends_with(Path::new("chats").join("chat-1")),
+        "{folder:?}"
+    );
+    assert!(folder.starts_with(home.path()), "{folder:?}");
+
+    let conv = wait_for(&d, &sid, "the first reply", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["You said: hello there."]);
+    assert!(folder.is_dir(), "the chat's folder is made");
+    assert_eq!(send(&d, &sid, "profile").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the profile turn", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "assistant").last().unwrap(), "profile: chat");
+
+    // Listed with every other chat; numbered on its own.
+    let (_, list) = d.json(reqwest::Method::GET, "/sessions", None).await;
+    assert!(
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == sid.as_str()),
+        "{list}"
+    );
+    let (status, body) = spawn_plain_chat(&d, json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["session"]["id"], "chat-2");
+
+    // Ending a plain chat removes its folder.
+    let second = PathBuf::from(body["session"]["workspacePath"].as_str().unwrap());
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, "/sessions/chat-2", None)
+        .await;
+    assert!(status.is_success(), "{status}: {body}");
+    let s = retired(&d, "chat-2").await;
+    assert_eq!(s["workspace"]["state"], "removed");
+    assert!(!second.exists(), "the chat's folder is removed");
+
+    // A coding chat is not told it is a chat.
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "coder").await;
+    let coder = spawn_chat(&d, &project_id, "profile").await;
+    let conv = wait_for(&d, &coder, "the coder's profile", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["profile: "]);
+
+    // Only Claude Code can run without its coding tools, so far.
+    let (status, body) = spawn_plain_chat(&d, json!({ "harness": "cursor" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "HARNESS_NOT_SUPPORTED");
+    let (status, body) = spawn_plain_chat(&d, json!({ "kind": "nope" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // After a restart the chat resumes, still as a chat.
+    d.stop().await;
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    assert_eq!(send(&d, &sid, "are you back?").await, StatusCode::ACCEPTED);
+    assert_eq!(send(&d, &sid, "profile").await, StatusCode::ACCEPTED);
+    let conv = wait_for(&d, &sid, "the resumed turns", |c| all_done(c, 4)).await;
+    let replies = texts(&conv, "assistant");
+    assert_eq!(
+        replies[replies.len() - 2..],
+        ["(resumed) You said: are you back?.", "profile: chat"]
+    );
+
+    // A project prefixed `chat` skips the ids plain chats already have.
+    let chatty = project(&d, work.path(), "chat").await;
+    let coder = spawn_chat(&d, &chatty, "hello").await;
+    assert_eq!(coder, "chat-3");
+    d.stop().await;
+}
+
 #[tokio::test]
 async fn a_chat_works_on_its_own_branch() {
     let d = Daemon::start().await;

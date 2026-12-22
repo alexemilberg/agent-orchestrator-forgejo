@@ -52,7 +52,50 @@ pub struct Options {
     pub model: Option<String>,
     /// Let the session switch to `bypassPermissions` later.
     pub allow_bypass: bool,
+    pub profile: Profile,
 }
+
+/// What the session is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Profile {
+    /// Claude Code as it is: a coding agent in the chat's worktree.
+    #[default]
+    Code,
+    /// A plain chat: web search and fetch are its only tools (allowed without
+    /// asking), our own system prompt replaces the coding one, and no MCP
+    /// servers, skills or project settings are loaded.
+    Chat,
+}
+
+impl Profile {
+    /// `_meta.orc.profile` on `session/new`, `session/load` or `session/resume`.
+    pub fn from_meta(meta: &Value) -> Self {
+        match meta["orc"]["profile"].as_str() {
+            Some("chat") => Profile::Chat,
+            _ => Profile::Code,
+        }
+    }
+}
+
+/// The tools a plain chat has.
+pub const CHAT_TOOLS: &str = "WebSearch,WebFetch";
+
+/// A plain chat's system prompt, in place of Claude Code's coding one.
+pub const CHAT_SYSTEM_PROMPT: &str = "\
+You are Claude, a helpful, thoughtful assistant, talking with the user in a \
+chat app. This is an ordinary conversation, not a coding session: there is no \
+project, repository or file system to work in.
+
+You can search the web (WebSearch) and read web pages (WebFetch). Use them \
+when a question depends on recent events, facts you are unsure of, prices, \
+documentation or anything a source should back up, and say where your \
+information comes from, with links. Do not search for things you know well.
+
+Write in clear, natural prose and match the length to the question: a short \
+answer for a simple question, more depth when it is asked for. Use Markdown \
+(headings, lists, tables, code blocks) when it makes an answer easier to \
+read, not by default. Ask a short clarifying question when a request is \
+ambiguous. Be honest about uncertainty and about what you cannot do.";
 
 impl Options {
     /// The command line, as the TypeScript Agent SDK builds it for a session
@@ -71,11 +114,24 @@ impl Options {
             "stdio",
             // Echo our prompts back (with their uuid), so a turn's start is known.
             "--replay-user-messages",
-            "--setting-sources=user,project,local",
         ]
         .into_iter()
         .map(str::to_string)
         .collect();
+        match self.profile {
+            Profile::Code => args.push("--setting-sources=user,project,local".into()),
+            Profile::Chat => {
+                // The user's own settings (login, environment, model) still
+                // apply; the chat's empty folder has no project settings.
+                args.push("--setting-sources=user".into());
+                args.push(format!("--tools={CHAT_TOOLS}"));
+                args.push(format!("--allowedTools={CHAT_TOOLS}"));
+                args.push("--strict-mcp-config".into());
+                args.push("--disable-slash-commands".into());
+                args.push("--system-prompt".into());
+                args.push(CHAT_SYSTEM_PROMPT.into());
+            }
+        }
         if let Some(mode) = &self.permission_mode {
             args.push("--permission-mode".into());
             args.push(mode.clone());
@@ -391,6 +447,7 @@ mod tests {
             permission_mode: None,
             model: None,
             allow_bypass: false,
+            profile: Profile::Code,
         }
     }
 
@@ -398,6 +455,45 @@ mod tests {
         args.into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_coding_session_loads_every_setting_source_and_keeps_its_tools() {
+        let args = strings(opts(Start::New("abc".into())).args());
+        assert!(
+            args.iter()
+                .any(|a| a == "--setting-sources=user,project,local")
+        );
+        assert!(!args.iter().any(|a| a.starts_with("--tools")));
+        assert!(!args.iter().any(|a| a == "--system-prompt"));
+    }
+
+    #[test]
+    fn a_chat_has_only_web_tools_and_the_chat_system_prompt() {
+        let mut o = opts(Start::New("abc".into()));
+        o.profile = Profile::Chat;
+        let args = strings(o.args());
+        for expected in [
+            "--setting-sources=user",
+            "--tools=WebSearch,WebFetch",
+            "--allowedTools=WebSearch,WebFetch",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ] {
+            assert!(args.iter().any(|a| a == expected), "{expected} in {args:?}");
+        }
+        let prompt = args.iter().position(|a| a == "--system-prompt").unwrap();
+        assert_eq!(args[prompt + 1], CHAT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn the_profile_comes_from_the_session_meta() {
+        assert_eq!(
+            Profile::from_meta(&json!({ "orc": { "profile": "chat" } })),
+            Profile::Chat
+        );
+        assert_eq!(Profile::from_meta(&json!({})), Profile::Code);
+        assert_eq!(Profile::from_meta(&Value::Null), Profile::Code);
     }
 
     #[test]
