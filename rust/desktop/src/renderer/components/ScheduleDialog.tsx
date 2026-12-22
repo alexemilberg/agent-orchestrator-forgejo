@@ -21,6 +21,8 @@ import {
 	type Schedule,
 	type ScheduleFields,
 	type Timing,
+	DEFAULT_HARNESS,
+	withRepeat,
 } from "../lib/schedules";
 import { sessionTitle } from "./SessionStatus";
 
@@ -87,8 +89,8 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 	const [name, setName] = useState("");
 	const [prompt, setPrompt] = useState("");
 	const [timing, setTiming] = useState<Timing>(() => defaultTiming());
-	const [harness, setHarness] = useState("claude-code");
-	const [approval, setApproval] = useState(DEFAULT_APPROVAL);
+	const [harness, setHarness] = useState(DEFAULT_HARNESS);
+	const [approval, setApproval] = useState<string>(DEFAULT_APPROVAL);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const ids = { name: useId(), prompt: useId(), time: useId(), date: useId(), minute: useId(), cron: useId() };
@@ -103,8 +105,8 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 			setName(s.name);
 			setPrompt(s.prompt);
 			setTiming(timingOf(s));
-			setHarness(s.harness || "claude-code");
-			setApproval(s.permissionMode || "default");
+			setHarness(s.harness || DEFAULT_HARNESS);
+			setApproval(s.permissionMode ?? "");
 			return;
 		}
 		const usable = projects.filter((p) => !p.folderMissing);
@@ -113,7 +115,7 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 		setName("");
 		setPrompt("");
 		setTiming(defaultTiming());
-		setHarness("claude-code");
+		setHarness(DEFAULT_HARNESS);
 		setApproval(DEFAULT_APPROVAL);
 		// Only on opening.
 	}, [req.seq, req.open]);
@@ -220,7 +222,7 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 							<Select
 								value={timing.repeat}
 								options={(Object.keys(REPEAT_LABELS) as Repeat[]).map((r) => ({ value: r, label: REPEAT_LABELS[r] }))}
-								onValueChange={(r) => set({ repeat: r as Repeat })}
+								onValueChange={(r) => setTiming((t) => withRepeat(t, r as Repeat))}
 								label="Repeat"
 								disabled={saving}
 							/>
@@ -293,7 +295,11 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 							<Field label="Approvals">
 								<Select
 									value={approval}
-									options={APPROVAL_MODES.map((m) => ({ value: m, label: APPROVAL_MODE_LABELS[m] }))}
+									options={[
+										// Only a schedule made without one (over the API) has none.
+										...(editing && !editing.permissionMode ? [{ value: "", label: "Agent's default" }] : []),
+										...APPROVAL_MODES.map((m) => ({ value: m, label: APPROVAL_MODE_LABELS[m] })),
+									]}
 									onValueChange={setApproval}
 									label="Approvals"
 									disabled={saving}

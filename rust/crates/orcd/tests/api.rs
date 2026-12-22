@@ -3836,6 +3836,109 @@ async fn a_one_off_schedule_starts_a_chat_when_it_is_due() {
 }
 
 #[tokio::test]
+async fn a_scheduled_message_does_not_reopen_a_chat_that_was_put_away() {
+    let d = Daemon::start().await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "scheduled-away").await;
+    let chat = spawn_chat(&d, &project_id, "hello").await;
+    wait_for(&d, &chat, "the first turn", |c| all_done(c, 1)).await;
+    let soon = || chrono::Utc::now() + chrono::TimeDelta::milliseconds(300);
+
+    // Archived: the run is skipped and the chat stays archived.
+    let archive = format!("/sessions/{chat}/done");
+    d.json(reqwest::Method::POST, &archive, None).await;
+    let (status, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "any news?", "runAt": soon(), "sessionId": chat }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["schedule"]["id"].as_str().unwrap().to_string();
+    let path = format!("/schedules/{id}");
+    let runs = wait_for_runs(&d, &id, |r| r.len() == 1).await;
+    assert_eq!(runs[0]["status"], "skipped", "{runs:?}");
+    assert!(
+        runs[0]["note"].as_str().unwrap().contains("archived"),
+        "{runs:?}"
+    );
+    let session = format!("/sessions/{chat}");
+    let (_, body) = d.json(reqwest::Method::GET, &session, None).await;
+    assert!(body["session"]["doneAt"].is_string(), "{body}");
+
+    // The one-off is over. Changing its prompt leaves it so; a new time puts
+    // it back on. Marked done: skipped too, and the end keeps its time.
+    let (_, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "prompt": "still there?" })),
+        )
+        .await;
+    assert_eq!(body["schedule"]["enabled"], false, "{body}");
+    let (_, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{chat}/finish"),
+            None,
+        )
+        .await;
+    let ends = body["session"]["endsAt"].clone();
+    assert!(ends.is_string(), "{body}");
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "runAt": soon() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["schedule"]["enabled"], true, "{body}");
+    let runs = wait_for_runs(&d, &id, |r| r.len() == 2).await;
+    assert_eq!(runs[0]["status"], "skipped", "{runs:?}");
+    let (_, body) = d.json(reqwest::Method::GET, &session, None).await;
+    assert_eq!(body["session"]["endsAt"], ends, "{body}");
+
+    // Reopened: it sends again.
+    d.json(
+        reqwest::Method::DELETE,
+        format!("/sessions/{chat}/finish"),
+        None,
+    )
+    .await;
+    d.json(
+        reqwest::Method::PATCH,
+        &path,
+        Some(json!({ "runAt": soon() })),
+    )
+    .await;
+    let conv = wait_for(&d, &chat, "the scheduled message", |c| all_done(c, 2)).await;
+    assert_eq!(texts(&conv, "user"), ["hello", "still there?"]);
+
+    // A schedule that was turned off on purpose stays off when it is retimed.
+    let (_, body) = create_schedule(
+        &d,
+        json!({ "projectId": project_id, "prompt": "nightly", "cron": "0 3 * * *" }),
+    )
+    .await;
+    let path = format!("/schedules/{}", body["schedule"]["id"].as_str().unwrap());
+    d.json(
+        reqwest::Method::PATCH,
+        &path,
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    let (_, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            &path,
+            Some(json!({ "cron": "0 4 * * *" })),
+        )
+        .await;
+    assert_eq!(body["schedule"]["enabled"], false, "{body}");
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn running_a_schedule_now_and_continuing_a_chat() {
     let d = Daemon::start().await;
     let work = tempfile::tempdir().unwrap();

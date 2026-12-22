@@ -438,13 +438,18 @@ changes. Rules:
 - The next run is recorded before the prompt goes out, so a crash cannot send
   the same run twice. Every run, skipped or not, is a `runs` row: `started`
   (with the chat's `sessionId`), `skipped` or `failed` (with a `note`).
-- A run more than 6 hours late (the daemon was down) is skipped, not replayed:
-  a schedule that missed several runs fires once, then follows its timetable.
+- Missed runs (the daemon was down) are not replayed: a schedule fires once, for
+  the latest time it missed, then follows its timetable. If that time is more
+  than 6 hours ago the run is skipped.
 - A new-chat schedule skips a run while the chat from its previous run is
   still starting, working or waiting for an approval. Unattended runs stop at
   approval prompts, so give a schedule an approval mode such as `auto` when
   nobody will be there to answer.
-- A one-off turns off once it has run. A schedule whose chat has ended turns
+- A schedule that sends to a chat skips its runs while that chat is archived or
+  marked done, and resumes when the chat is reopened. `POST
+  /schedules/{id}/run` still sends, which reopens the chat like any message.
+- A one-off turns off once it has run or been skipped; changing its `runAt` (or
+  giving it a `cron`) turns it back on. A schedule whose chat has ended turns
   off at its next run; removing a project deletes its schedules.
 
 Changes are on the event stream as `schedule_created`, `schedule_updated`

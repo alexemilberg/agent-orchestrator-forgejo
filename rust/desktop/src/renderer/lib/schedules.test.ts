@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultTiming, describeTrigger, formatWhen, nextRunLabel, scheduleChanges, timingOf, triggerOf, type Schedule, type Timing } from "./schedules";
+import { defaultTiming, describeTrigger, formatWhen, nextRunLabel, scheduleChanges, timingOf, triggerOf, withRepeat, isOver, type Schedule, type Timing } from "./schedules";
 
 // Local wall-clock dates, so the tests hold in any timezone.
 const NOW = new Date(2026, 11, 20, 12, 0); // Sunday 20 Dec 2026, 12:00
@@ -25,6 +25,21 @@ describe("triggerOf", () => {
 		expect(triggerOf(timing({ repeat: "once", date: "" }))).toHaveProperty("error");
 		expect(triggerOf(timing({ repeat: "hourly", minute: 60 }))).toHaveProperty("error");
 		expect(triggerOf(timing({ repeat: "custom", cron: "0 9 * *" }))).toHaveProperty("error");
+	});
+});
+
+describe("withRepeat", () => {
+	it("starts Once at the next whole hour when the time has passed", () => {
+		// 09:00 today is three hours ago.
+		expect(withRepeat(defaultTiming(NOW), "once", NOW)).toMatchObject({ repeat: "once", date: "2026-12-20", time: "13:00" });
+		const late = new Date(2026, 11, 20, 23, 30);
+		expect(withRepeat(timing({ date: "2026-12-20", time: "23:10" }), "once", late)).toMatchObject({ date: "2026-12-21", time: "00:00" });
+		expect(withRepeat(timing({ time: "" }), "once", NOW)).toMatchObject({ time: "13:00" });
+	});
+
+	it("keeps a time that is still ahead, and leaves other repeats alone", () => {
+		expect(withRepeat(timing({ time: "15:30" }), "once", NOW)).toMatchObject({ repeat: "once", date: "2026-12-20", time: "15:30" });
+		expect(withRepeat(timing({ time: "08:00" }), "daily", NOW)).toEqual(timing({ repeat: "daily", time: "08:00" }));
 	});
 });
 
@@ -104,14 +119,34 @@ const schedule = (s: Partial<Schedule>): Schedule => ({
 });
 
 describe("nextRunLabel", () => {
-	it("says when, off, or done", () => {
-		expect(nextRunLabel(schedule({ nextRunAt: new Date(2026, 11, 21, 9).toISOString() }), NOW, "en-GB")).toMatch(/^Tomorrow /);
-		expect(nextRunLabel(schedule({ enabled: false }), NOW)).toBe("Off");
-		expect(nextRunLabel(schedule({ cron: undefined, runAt: NOW.toISOString(), lastRunAt: NOW.toISOString(), enabled: false }), NOW)).toBe("Done");
+	it("says when, or that it is off", () => {
+		expect(nextRunLabel(schedule({ nextRunAt: new Date(2026, 11, 21, 9).toISOString() }), undefined, NOW, "en-GB")).toMatch(/^Tomorrow /);
+		expect(nextRunLabel(schedule({ enabled: false }), { status: "skipped" }, NOW)).toBe("Off");
+	});
+
+	it("says how a one-off ended", () => {
+		const over = schedule({ cron: undefined, runAt: NOW.toISOString(), enabled: false });
+		expect(isOver(over, NOW)).toBe(true);
+		expect(nextRunLabel(over, { status: "started" }, NOW)).toBe("Done");
+		expect(nextRunLabel(over, { status: "skipped" }, NOW)).toBe("Skipped");
+		expect(nextRunLabel(over, { status: "failed" }, NOW)).toBe("Failed");
+	});
+
+	it("does not call a paused one-off over, even once run by hand", () => {
+		const paused = schedule({ cron: undefined, runAt: new Date(2026, 11, 22, 9).toISOString(), lastRunAt: NOW.toISOString(), enabled: false });
+		expect(isOver(paused, NOW)).toBe(false);
+		expect(nextRunLabel(paused, { status: "started" }, NOW)).toBe("Off");
 	});
 });
 
 describe("scheduleChanges", () => {
+	it("does not write defaults into a schedule that left them unset", () => {
+		const before = schedule({});
+		const same = { name: "Renamed", prompt: before.prompt, cron: before.cron, timezone: before.timezone };
+		expect(scheduleChanges(before, { ...same, harness: "claude-code", permissionMode: "" })).toEqual({ name: "Renamed" });
+		expect(scheduleChanges(before, { ...same, harness: "grok", permissionMode: "default" })).toEqual({ name: "Renamed", harness: "grok", permissionMode: "default" });
+	});
+
 	it("sends only what changed", () => {
 		const before = schedule({ permissionMode: "auto" });
 		expect(scheduleChanges(before, { name: "Triage", prompt: before.prompt, permissionMode: "auto", cron: "0 9 * * 1-5", timezone: "Europe/Stockholm" })).toEqual({});

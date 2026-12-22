@@ -571,10 +571,11 @@ export function useSchedules(daemons: Daemons): SchedulesState {
 		const ids = ready.current;
 		const lists = await Promise.all(ids.map((id) => api.listSchedules(id)));
 		const schedules = lists.flatMap((res) => (res.ok ? res.data.schedules : []));
-		const runs = await Promise.all(schedules.map((s) => (s.lastRunAt ? api.listScheduleRuns(s.id, 1) : null)));
+		// Asked for every schedule: a skipped run does not set lastRunAt.
+		const runs = await Promise.all(schedules.map((s) => api.listScheduleRuns(s.id, 1)));
 		const lastRuns = new Map<string, ScheduleRun>();
 		runs.forEach((res, i) => {
-			const run = res?.ok ? res.data.runs[0] : undefined;
+			const run = res.ok ? res.data.runs[0] : undefined;
 			if (run) lastRuns.set(schedules[i].id, run);
 		});
 		setState({ schedules, lastRuns, loaded: true });
