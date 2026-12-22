@@ -6,6 +6,8 @@
 /** A schedule as the daemon sends it; ids (its own, project and chat) qualified by the app. */
 export interface Schedule {
 	id: string;
+	/** `chat`: it starts (or sends to) plain chats, and has no project (`projectId` is ""). */
+	kind?: "chat" | "code";
 	projectId: string;
 	name: string;
 	prompt: string;
@@ -24,6 +26,16 @@ export interface Schedule {
 	lastRunAt?: string;
 	createdAt: string;
 	updatedAt: string;
+}
+
+/** A schedule of plain chats (no project). */
+export function isPlainSchedule(s: Pick<Schedule, "kind" | "projectId">): boolean {
+	return s.kind === "chat" || s.projectId === "";
+}
+
+/** The schedules a mode lists: plain-chat ones in chat mode, the rest in code mode. */
+export function schedulesFor<S extends Pick<Schedule, "kind" | "projectId">>(mode: "code" | "chat", schedules: S[]): S[] {
+	return schedules.filter((s) => isPlainSchedule(s) === (mode === "chat"));
 }
 
 export interface ScheduleRun {
