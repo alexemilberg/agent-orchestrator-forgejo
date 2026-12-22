@@ -81,7 +81,7 @@ are listed in this file.
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
 | `GET /api/v1/agents/accounts[?refresh=true]` | token | `AgentAccountsResponse` with one account, `device-claude`: Claude Code's plan and usage limits. See [Usage limits](#usage-limits) |
 | `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
-| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}` |
+| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}`. Rust-only `kind`: `code` (the default) or `chat` for a plain chat: no `projectId` and no worktree, id `chat-<n>`, run in `<data>/chats/<id>` (removed when the chat ends), `workspace.kind` `chat`, `projectId` `""`. Its Claude Code has web search and fetch as its only tools and a chat system prompt; only `claude-code` runs plain chats (400 `HARNESS_NOT_SUPPORTED`); another `kind` is 400 `KIND_NOT_SUPPORTED` |
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |

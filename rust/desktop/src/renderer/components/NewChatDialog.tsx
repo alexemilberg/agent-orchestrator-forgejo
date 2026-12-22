@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronLeft, Folder } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -49,13 +49,18 @@ export function NewChatHost({
 	currentProjectId,
 	daemonLabels,
 	onStarted,
+	onPlainShortcut,
 }: {
 	projects: ProjectSummary[];
 	currentProjectId: string | null;
 	/** Each daemon's name, when there are several: the chat runs on its project's daemon. */
 	daemonLabels?: ReadonlyMap<string, string>;
 	onStarted: (projectId: string, sessionId: string) => void;
+	/** Set in chat mode: Ctrl+N starts a plain chat instead (no project to pick). */
+	onPlainShortcut?: () => void;
 }) {
+	const plainShortcut = useRef(onPlainShortcut);
+	plainShortcut.current = onPlainShortcut;
 	const req = useSyncExternalStore(
 		(l) => {
 			listeners.add(l);
@@ -73,7 +78,8 @@ export function NewChatHost({
 		const onKey = (e: KeyboardEvent) => {
 			if (!isNewChatShortcut(e) || anotherDialogOpen()) return;
 			e.preventDefault();
-			openNewChat();
+			if (plainShortcut.current) plainShortcut.current();
+			else openNewChat();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);

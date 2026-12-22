@@ -48,6 +48,7 @@ import { buildTimeline, groupToolCalls, presentTimeline, queuedMessages, workLab
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
+import { isPlainChat } from "../lib/app-mode";
 import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
 import { CHAT_TAB, NO_TABS, closeTab, fileName, openDiff, scopeLabel, selectTab, type ChatTabs, type DiffTab } from "../lib/chat-tabs";
 import { displayPath } from "../lib/inspector";
@@ -106,15 +107,18 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	const disabledReason = session.isTerminated ? "This chat is done." : null;
 	const asleep = controller === "hibernated" || controller === "stopped";
 	const hasHistory = (conversation?.messages.length ?? 0) > 1;
-	const agentName = harnessName(session.harness);
+	// A plain chat is Claude, not the coding agent.
+	const agentName = isPlainChat(session) ? "Claude" : harnessName(session.harness);
 	const placeholder = asleep
 		? "Send a message to resume this chat"
 		: busy
 			? "Send another message (it waits for this turn)"
 			: `Message ${agentName}`;
 
+	// A plain chat has no worktree, files or permission modes: no details rail, no "open in".
+	const plain = isPlainChat(session);
 	const rail = useSessionRail(session.id, session.createdAt);
-	const peek = useEdgePeek("right", !rail.open);
+	const peek = useEdgePeek("right", !plain && !rail.open);
 	const headerToggle = useHeaderSidebarToggle();
 	// Why opening the worktree in an app failed; cleared on the next try or another chat.
 	const [openError, setOpenError] = useState<string | null>(null);
@@ -199,9 +203,9 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 						</TabStrip>
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
-						<OpenInButton session={session} onError={setOpenError} />
+						{plain ? null : <OpenInButton session={session} onError={setOpenError} />}
 						{/* While the rail shows, its own header has the hide button. */}
-						{!rail.open ? (
+						{!plain && !rail.open ? (
 							<Button variant="quiet" size="icon-sm" aria-label="Show details" aria-expanded={false} title={`Show details (${shortcutLabel("details")})`} onClick={() => rail.setOpen(true)}>
 								<PanelRight />
 							</Button>
@@ -262,6 +266,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 							disabledReason={disabledReason}
 							placeholder={placeholder}
 							harness={session.harness}
+							plain={plain}
 							conversation={conversation}
 							online={daemon.phase === "ready"}
 						/>
@@ -274,7 +279,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 				</div>
 			</div>
 			{/* Hidden, the rail mounts once it first peeks from the right edge, then slides out and back. */}
-			{rail.open || peek.mounted ? (
+			{!plain && (rail.open || peek.mounted) ? (
 				<ChatInspector
 					peek={rail.open ? undefined : { shown: peek.shown, ref: peek.panelRef }}
 					onPin={() => rail.setOpen(true)}
@@ -743,6 +748,7 @@ function Composer({
 	disabledReason,
 	placeholder,
 	harness,
+	plain,
 	conversation,
 	online,
 }: {
@@ -752,6 +758,8 @@ function Composer({
 	placeholder: string;
 	/** The chat's agent: its mark and name in the agent and model picker. */
 	harness: string;
+	/** A plain chat: no permission or plan mode to pick, no slash commands. */
+	plain: boolean;
 	conversation: ConversationSnapshot | null;
 	online: boolean;
 }) {
@@ -840,7 +848,7 @@ function Composer({
 
 	// A message starting with `/` offers the agent's commands; a busy chat
 	// queues the command like any message, so it runs after the turn.
-	const slash = useSlashMenu({ text, setText, area, source: { sessionId }, enabled: online && disabledReason === null });
+	const slash = useSlashMenu({ text, setText, area, source: { sessionId }, enabled: !plain && online && disabledReason === null });
 
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (slash.onKeyDown(e)) return;
@@ -897,7 +905,7 @@ function Composer({
 							<span />
 						)}
 						<div className="flex shrink-0 items-center gap-1">
-							{disabledReason === null ? (
+							{disabledReason === null && !plain ? (
 								<>
 									<PermissionPicker catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
 									<PlanPill settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />

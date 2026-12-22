@@ -60,7 +60,8 @@ function qualifyProject<P extends { id: string }>(daemonId: string, project: P):
 }
 
 function qualifySession(daemonId: string, session: SessionView): SessionView {
-	return { ...session, id: qualify(daemonId, session.id), projectId: qualify(daemonId, session.projectId) };
+	// A plain chat has no project: its empty id stays empty (the chat's own id names its daemon).
+	return { ...session, id: qualify(daemonId, session.id), projectId: session.projectId ? qualify(daemonId, session.projectId) : "" };
 }
 
 function qualifySchedule(daemonId: string, s: Schedule): Schedule {
@@ -129,6 +130,11 @@ export const api = {
 			session: qualifySession(daemonId, d.session),
 		}));
 	},
+	/** Starts a plain chat (no project, web search and fetch as its only tools) on `daemonId`'s computer, where it is kept. */
+	createPlainChat: async (daemonId: string, prompt: string, settings: Pick<StartSettings, "model"> = {}) =>
+		map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { kind: "chat", prompt, harness: "claude-code", ...settings }), (d) => ({
+			session: qualifySession(daemonId, d.session),
+		})),
 	/** `refresh` asks Claude Code again unless the daemon's reading is seconds old. */
 	listAgentAccounts: (daemonId: string, refresh = false) => call<{ accounts: AgentAccount[] }>(daemonId, "GET", `/api/v1/agents/accounts${refresh ? "?refresh=true" : ""}`),
 	getAgentModels: (daemonId: string, agent: string) => call<ModelsResponse>(daemonId, "GET", `/api/v1/agents/${encodeURIComponent(agent)}/models`),

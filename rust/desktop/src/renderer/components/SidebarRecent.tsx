@@ -9,6 +9,7 @@ import { sessionRowTint, type RowTint } from "../lib/session-tint";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { archiveChat, setChatFinished, unarchiveChat } from "./EndChat";
 import { endsAtLabel } from "../lib/ended-chats";
+import { isPlainChat } from "../lib/app-mode";
 import { projectHues, recentChats, stripeStatus, type StripeStatus } from "../lib/recent-chats";
 
 // The card's status as its left border. Written out in full so Tailwind finds them.
@@ -36,6 +37,8 @@ const EDGE_ON_FILL: Record<StripeStatus, string> = {
  * Undo in Done's place.
  */
 export function ChatRowActions({ session, title, tint }: { session: SessionView; title: string; tint: RowTint | undefined }) {
+	// A plain chat has no worktree to keep or remove.
+	const plain = isPlainChat(session);
 	return (
 		<div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/chat:opacity-100 group-has-[:focus-visible]/chat:opacity-100">
 			{!session.endsAt ? (
@@ -44,7 +47,7 @@ export function ChatRowActions({ session, title, tint }: { session: SessionView;
 					variant="quiet"
 					size="icon-xs"
 					aria-label={session.doneAt ? `Unarchive ${title}` : `Archive ${title}`}
-					title={session.doneAt ? "Unarchive" : "Archive (keeps the worktree)"}
+					title={session.doneAt ? "Unarchive" : plain ? "Archive" : "Archive (keeps the worktree)"}
 					onClick={() => (session.doneAt ? void unarchiveChat(session) : archiveChat(session))}
 					// On a coloured row it takes the row's text colour, as Done does.
 					className={tint?.text}
@@ -56,7 +59,13 @@ export function ChatRowActions({ session, title, tint }: { session: SessionView;
 				variant="quiet"
 				size="icon-xs"
 				aria-label={session.endsAt ? `Undo done: ${title}` : `Mark ${title} as done`}
-				title={session.endsAt ? `Undo done (it would end ${endsAtLabel(session.endsAt)})` : "Done (ends the chat and removes the worktree in 12 hours)"}
+				title={
+					session.endsAt
+						? `Undo done (it would end ${endsAtLabel(session.endsAt)})`
+						: plain
+							? "Done (ends the chat in 12 hours)"
+							: "Done (ends the chat and removes the worktree in 12 hours)"
+				}
 				onClick={() => void setChatFinished(session, !session.endsAt)}
 				// On a coloured row it rests in the row's text colour; muted grey would not read on the fill.
 				className={tint?.action}

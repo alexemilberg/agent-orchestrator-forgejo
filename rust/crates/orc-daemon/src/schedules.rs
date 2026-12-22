@@ -807,6 +807,8 @@ impl Schedules {
                 .sessions
                 .create(SpawnInput {
                     project_id: s.project_id.clone(),
+                    // A coding chat in the schedule's project.
+                    kind: None,
                     prompt: Some(s.prompt.clone()),
                     display_name: Some(s.name.clone()),
                     harness: Some(s.harness.clone()).filter(|h| !h.is_empty()),
