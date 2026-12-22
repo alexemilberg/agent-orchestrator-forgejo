@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.27.0...orc-v0.27.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **rust:** schedules catch up, can be rescheduled and leave closed chats alone ([898f3ad](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/898f3ade8a599827271aa5453f65871d6dd6a1f3))
+
 ## [0.27.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.26.0...orc-v0.27.0) (2026-12-22)
 
 
