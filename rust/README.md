@@ -88,12 +88,14 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/done`, `DELETE .../done` | token | Rust-only: marks the chat done (the desktop calls it archived) or reopens it → `{session}`. Only a label: the agent keeps running, and a message reopens the chat. It calls off a scheduled end (`.../finish`): the two are exclusive. While set the view has `doneAt`, and `status` is `done` unless the agent is working or asking. An ended chat cannot be marked done (409 `SESSION_TERMINATED`) |
 | `POST /api/v1/sessions/{id}/finish`, `DELETE .../finish` | token | Rust-only: marks the chat done for good, or takes that back → `{session}`. It clears `doneAt`: the two are exclusive, so taking it back leaves an open chat. Nothing stops yet: the view gets `endsAt` (12 hours on; marking again keeps the first time) and `status` is `done` unless the agent is working or asking. Every minute the daemon ends chats whose `endsAt` has passed, as `DELETE /sessions/{id}` does (the agent stops, the worktree is cleaned up), also those that came due while it was down; a message or `DELETE` racing the sweeper wins. A message clears `endsAt`. An ended chat keeps `displayStatus` `Terminated` (the desktop shows Done). An ended chat cannot be finished (409 `SESSION_TERMINATED`) |
 | `GET /api/v1/sessions/{id}/conversation` | token | `ConversationSnapshotResponse`: turns, messages, activities (the whole conversation; no paging yet) |
+| `GET /api/v1/sessions/{id}/workspace/git` | token | Rust-only: what git says about the chat's folder → `{branch?, base?: {ref, sha}, files, filesTotal, commits, commitsTotal}`. `files` are the uncommitted ones (`{path, oldPath?, status, additions?, deletions?}`; `status` is `added`, `modified`, `deleted`, `renamed`, `untracked` or `conflicted`; 500 at most). `commits` are those the base does not have, newest first, as a pull request would list them (`{sha, subject, author, at, additions, deletions}`; 200 at most). The base is the branch the chat started from as last fetched; nothing is fetched here. 409 `WORKTREE_MISSING` without a worktree |
+| `GET /api/v1/sessions/{id}/workspace/git/file?path=` | token | Rust-only: one uncommitted file at `HEAD` and now → `{path, status?, oldText?, newText?, omitted?}`. Without `status` it has no uncommitted change. `omitted`: binary, or over 1 MiB |
 | `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]` |
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204; Rust-only `answers` for a question request (see Questions below) |
 | `GET /api/v1/schedules[?project=]` | token | Rust-only: `{schedules: Schedule[]}`, oldest first. See [Schedules](#schedules) |
-| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}` → 201 `{schedule}` |
+| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}`, or `{kind: "chat", prompt, …}` without `projectId` for plain chats → 201 `{schedule}` |
 | `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
 | `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
 | `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
@@ -431,6 +433,14 @@ mode; with `sessionId` the prompt is sent to that chat, queueing behind
 anything it is doing. A schedule without a `name` is named after the
 prompt's first line.
 
+With `kind: "chat"` (and no `projectId`) a schedule is for plain chats: each
+run starts a plain chat on the daemon's computer (as `POST /sessions` with
+`kind: "chat"` does), or with `sessionId` sends to a plain chat. It has no
+approval or plan mode and runs Claude Code only (`INVALID_PERMISSION_MODE`,
+`HARNESS_NOT_SUPPORTED`); its `sessionId` must be a plain chat, and a project's
+schedule cannot target one (`SESSION_PROJECT_MISMATCH`). Every schedule's view
+has `kind`: `chat` or `code`; a plain-chat schedule's `projectId` is `""`.
+
 The daemon runs them, so they fire with no desktop connected. It sleeps until
 the earliest `nextRunAt` (a minute at most) and wakes early when a schedule
 changes. Rules:
@@ -459,7 +469,8 @@ Changes are on the event stream as `schedule_created`, `schedule_updated`
 `SCHEDULE_TRIGGER_REQUIRED` (neither or both of `cron` and `runAt`),
 `INVALID_CRON`, `INVALID_TIMEZONE`, `RUN_AT_IN_PAST`, `UNKNOWN_HARNESS`,
 `INVALID_PERMISSION_MODE`, `PROJECT_NOT_FOUND`, `SESSION_NOT_FOUND`,
-`SESSION_PROJECT_MISMATCH`, `SESSION_TERMINATED`, `SCHEDULE_NOT_FOUND`.
+`SESSION_PROJECT_MISMATCH`, `SESSION_TERMINATED`, `SCHEDULE_NOT_FOUND`,
+`KIND_NOT_SUPPORTED`, `HARNESS_NOT_SUPPORTED`.
 
 ## Worktrees
 

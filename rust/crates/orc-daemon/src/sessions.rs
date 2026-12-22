@@ -5,6 +5,8 @@
 //! - `GET /api/v1/sessions/{id}/conversation`
 //! - `GET /api/v1/sessions/{id}/conversation/file-diff?path=&turnId=` (see
 //!   [`crate::file_diff`])
+//! - `GET /api/v1/sessions/{id}/workspace/git` and `.../git/file?path=` (see
+//!   [`crate::workspace_git`])
 //! - `POST /api/v1/sessions/{id}/conversation/messages` (text and images)
 //! - `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}`
 //! - `POST /api/v1/sessions/{id}/conversation/interrupt`
@@ -21,9 +23,11 @@
 //! agent ([`crate::chat`]).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -36,7 +40,8 @@ use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
 use orc_store::{NewEvent, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 
 use crate::agent::{self, AgentSettings, Harness};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
@@ -44,6 +49,7 @@ use crate::commands;
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
 use crate::settings::{self, SettingsInput};
+use crate::workspace_git;
 use crate::worktree::{Removal, Worktrees};
 
 /// What a chat's `workspace` object reports.
@@ -72,6 +78,12 @@ pub struct Sessions {
     /// that exits late cannot unregister the one that replaced it.
     live: Mutex<HashMap<String, (u64, mpsc::UnboundedSender<Command>)>>,
     generation: AtomicU64,
+    /// Work that outlives a request and writes to the store: chat tasks and
+    /// preparing and removing worktrees. [`Self::shutdown`] waits for it.
+    tasks: Mutex<JoinSet<()>>,
+    /// Raised by [`Self::shutdown`]: no new agent or worktree removal
+    /// starts, and background loops ([`Self::stopped`]) end.
+    stop: watch::Sender<bool>,
     /// Held while a scheduled end is checked and carried out, and while one
     /// is called off (a message, Undo), so a chat whose end was just called
     /// off is never ended.
@@ -257,9 +269,65 @@ impl Sessions {
             worktrees: Worktrees::new(worktrees_root),
             live: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            tasks: Mutex::new(JoinSet::new()),
+            stop: watch::channel(false).0,
             end_lock: tokio::sync::Mutex::new(()),
             me: me.clone(),
         })
+    }
+
+    /// Runs `task` in the background, tracked for [`Self::shutdown`]. A task
+    /// that loops should end once [`Self::stopped`] resolves.
+    pub(crate) fn spawn_task(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks.lock().expect("tasks lock");
+        // Forget finished tasks, so the set holds only running ones.
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(task);
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        *self.stop.borrow()
+    }
+
+    /// Resolves once [`Self::shutdown`] has begun.
+    pub(crate) async fn stopped(&self) {
+        let _ = self.stop.subscribe().wait_for(|stopping| *stopping).await;
+    }
+
+    /// Stops every chat's agent and waits, up to `grace`, for the background
+    /// work to finish; what is still running then is aborted. Call once the
+    /// HTTP server has stopped and before the store is closed.
+    ///
+    /// The daemon's instance lock is released after this. Without it, chat
+    /// tasks outlived the daemon (in a process that keeps running, such as
+    /// the tests) and went on writing to the database a newly started daemon
+    /// had opened.
+    ///
+    /// A stopped chat records nothing, as when the process exits: the next
+    /// daemon finds its chats live and treats them as after a restart.
+    pub async fn shutdown(&self, grace: Duration) {
+        self.stop.send_replace(true);
+        // A chat task with no command senders left kills its agent and ends.
+        drop(std::mem::take(&mut *self.live.lock().expect("live lock")));
+        let deadline = tokio::time::Instant::now() + grace;
+        // Taken in rounds: preparing a worktree can still start its chat task.
+        loop {
+            let mut tasks = std::mem::take(&mut *self.tasks.lock().expect("tasks lock"));
+            if tasks.is_empty() {
+                break;
+            }
+            let drained = tokio::time::timeout_at(deadline, async {
+                while tasks.join_next().await.is_some() {}
+            })
+            .await;
+            if drained.is_err() {
+                tracing::warn!(
+                    tasks = tasks.len(),
+                    "background work did not stop in time; aborting it"
+                );
+                tasks.shutdown().await;
+            }
+        }
     }
 
     /// At start-up no agent runs: sessions that were live are marked exited
@@ -368,9 +436,14 @@ impl Sessions {
         first_turn: Option<(String, Prompt)>,
         rx: mpsc::UnboundedReceiver<Command>,
     ) {
+        // Stopping: dropping `rx` leaves the chat as a restart finds it.
+        if self.stopping() {
+            self.unregister(&session.id, generation);
+            return;
+        }
         let me = self.me.clone();
         let id = session.id.clone();
-        chat::spawn(
+        self.spawn_task(chat::task(
             session.id.clone(),
             self.store.clone(),
             self.agent_launch(session, &session.permission_mode),
@@ -382,7 +455,7 @@ impl Sessions {
                     me.unregister(&id, generation);
                 }
             }),
-        );
+        ));
     }
 
     async fn load(&self, id: &str) -> Result<SessionRecord, ApiError> {
@@ -564,7 +637,7 @@ impl Sessions {
         };
         if let Some(me) = self.me.upgrade() {
             let session = session.clone();
-            tokio::spawn(async move {
+            self.spawn_task(async move {
                 me.provision(session, repo, generation, first_turn, commands)
                     .await;
             });
@@ -1015,10 +1088,13 @@ impl Sessions {
         let Some(me) = self.me.upgrade() else {
             return;
         };
-        tokio::spawn(async move {
+        self.spawn_task(async move {
             let mut tick = tokio::time::interval(END_SWEEP_INTERVAL);
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    () = me.stopped() => return,
+                }
                 let ended = me.end_due(Utc::now()).await;
                 if !ended.is_empty() {
                     tracing::info!(count = ended.len(), "ended chats marked done");
@@ -1086,6 +1162,52 @@ impl Sessions {
             out["turnId"] = json!(t);
         }
         Ok(out)
+    }
+
+    /// A chat and its folder, when git can be asked about it.
+    async fn git_workspace(&self, id: &str) -> Result<(SessionRecord, PathBuf), ApiError> {
+        let id = id.to_string();
+        let session = self
+            .store
+            .read(move |c| sessions::get(c, &id))
+            .await
+            .map_err(internal)?
+            .ok_or_else(not_found)?;
+        let path = PathBuf::from(&session.workspace_path);
+        // Without its own `.git`, git would answer for a repository around the folder.
+        if is_chat(&session) || path.as_os_str().is_empty() || !path.join(".git").exists() {
+            return Err(ApiError::conflict(
+                "WORKTREE_MISSING",
+                "This chat has no worktree.",
+            ));
+        }
+        Ok((session, path))
+    }
+
+    /// `GET .../workspace/git` (see [`crate::workspace_git`]).
+    pub async fn workspace_git(&self, id: &str) -> Result<workspace_git::Overview, ApiError> {
+        let (session, path) = self.git_workspace(id).await?;
+        workspace_git::overview(&path, &session.base_ref, &session.base_sha)
+            .await
+            .map_err(git_failed)
+    }
+
+    /// `GET .../workspace/git/file` (see [`crate::workspace_git`]).
+    pub async fn workspace_git_file(
+        &self,
+        id: &str,
+        path: &str,
+    ) -> Result<workspace_git::FileChange, ApiError> {
+        if path.is_empty() {
+            return Err(ApiError::bad_request(
+                "WORKSPACE_PATH_REQUIRED",
+                "path is required",
+            ));
+        }
+        let (_, dir) = self.git_workspace(id).await?;
+        workspace_git::file_change(&dir, path)
+            .await
+            .map_err(git_failed)
     }
 
     /// `GET .../conversation/messages/{messageId}/images/{index}` (Rust-only):
@@ -1537,10 +1659,14 @@ impl Sessions {
     /// build output can take a long while to delete, and nothing waits on it:
     /// the session event that records the outcome updates the views.
     fn retire_worktree_later(&self, session: SessionRecord) {
+        // Stopping: the next daemon's start-up removes it instead.
+        if self.stopping() {
+            return;
+        }
         let Some(me) = self.me.upgrade() else {
             return;
         };
-        tokio::spawn(async move { me.retire_worktree(&session).await });
+        self.spawn_task(async move { me.retire_worktree(&session).await });
     }
 
     async fn retire_worktree(&self, session: &SessionRecord) {
@@ -2079,6 +2205,34 @@ pub async fn file_diff_handler(
     Ok(Json(s.file_diff(&id, q).await?))
 }
 
+fn git_failed(err: String) -> ApiError {
+    ApiError::internal(
+        "GIT_FAILED",
+        format!("Git could not read the folder: {err}"),
+    )
+}
+
+pub async fn workspace_git_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<workspace_git::Overview>, ApiError> {
+    Ok(Json(s.workspace_git(&id).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkspaceFileQuery {
+    #[serde(default)]
+    pub path: String,
+}
+
+pub async fn workspace_git_file_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<WorkspaceFileQuery>,
+) -> Result<Json<workspace_git::FileChange>, ApiError> {
+    Ok(Json(s.workspace_git_file(&id, &q.path).await?))
+}
+
 pub async fn send_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
@@ -2283,5 +2437,80 @@ mod tests {
         assert_eq!(view["workspace"]["kind"], "project");
         assert_eq!(view["workspace"]["state"], "ready");
         assert!(view["workspace"].get("note").is_none());
+    }
+
+    fn sessions() -> Arc<Sessions> {
+        Sessions::new(
+            Store::open_in_memory().unwrap(),
+            AgentSettings::default(),
+            std::env::temp_dir().join("orc-sessions-test-worktrees"),
+        )
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_chat_tasks_and_waits_for_them() {
+        let s = sessions();
+        // A chat task: it runs until its command channel closes, then still
+        // has work to do (a chat kills its agent) before it ends.
+        let (_, mut commands) = {
+            let mut live = s.live.lock().unwrap();
+            s.register(&mut live, "app-1")
+        };
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = finished.clone();
+        s.spawn_task(async move {
+            while commands.recv().await.is_some() {}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+
+        s.shutdown(Duration::from_secs(5)).await;
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "shutdown returned before the chat task ended"
+        );
+        assert!(s.live.lock().unwrap().is_empty());
+        assert!(s.tasks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn shutdown_aborts_work_that_outlasts_the_grace() {
+        let s = sessions();
+        s.spawn_task(std::future::pending());
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            s.shutdown(Duration::from_millis(50)),
+        )
+        .await
+        .expect("shutdown gives up after the grace");
+        assert!(s.tasks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_the_end_sweeper() {
+        let s = sessions();
+        s.spawn_end_sweeper();
+        // Ended by the stop signal, not by running out the grace.
+        tokio::time::timeout(Duration::from_secs(2), s.shutdown(Duration::from_secs(30)))
+            .await
+            .expect("the sweeper stops when told");
+        assert!(s.tasks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_chat_starts_once_stopping() {
+        let s = sessions();
+        s.shutdown(Duration::from_secs(1)).await;
+        let session = record();
+        let (generation, rx) = {
+            let mut live = s.live.lock().unwrap();
+            s.register(&mut live, &session.id)
+        };
+        s.spawn_actor(&session, generation, None, None, rx);
+        assert!(s.tasks.lock().unwrap().is_empty(), "a chat task started");
+        assert!(
+            s.live.lock().unwrap().is_empty(),
+            "the chat is still registered"
+        );
     }
 }

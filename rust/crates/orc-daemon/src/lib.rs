@@ -26,6 +26,7 @@ pub mod schedules;
 pub mod server;
 pub mod sessions;
 pub mod settings;
+pub mod workspace_git;
 pub mod worktree;
 
 /// This build's version.

@@ -276,6 +276,50 @@ export interface FileDiffResponse {
 	edits: FileEdit[];
 }
 
+/** A file git lists as uncommitted. */
+export interface GitFile {
+	/** Relative to the worktree. */
+	path: string;
+	oldPath?: string;
+	/** `added`, `modified`, `deleted`, `renamed`, `untracked` or `conflicted`. */
+	status: string;
+	/** Absent for a binary or very large file. */
+	additions?: number;
+	deletions?: number;
+}
+
+export interface GitCommit {
+	sha: string;
+	subject: string;
+	author: string;
+	at: string;
+	additions: number;
+	deletions: number;
+}
+
+/** `GET /api/v1/sessions/{id}/workspace/git`. */
+export interface WorkspaceGit {
+	branch?: string;
+	/** What the commits are compared with; absent when nothing is known. */
+	base?: { ref: string; sha: string };
+	files: GitFile[];
+	filesTotal: number;
+	/** Those the base does not have, newest first. */
+	commits: GitCommit[];
+	commitsTotal: number;
+}
+
+/** `GET /api/v1/sessions/{id}/workspace/git/file`: a file at `HEAD` and now. */
+export interface WorkspaceFileChange {
+	path: string;
+	/** Absent when the file has no uncommitted change. */
+	status?: string;
+	oldText?: string;
+	newText?: string;
+	/** Binary or too large. */
+	omitted?: boolean;
+}
+
 export interface ConversationMessage {
 	kind: "message";
 	id: string;

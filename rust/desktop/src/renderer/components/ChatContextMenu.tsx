@@ -34,8 +34,7 @@ export function ChatContextMenu({ session, children }: { session: SessionView; c
 							Open in new window
 						</ContextMenuItem>
 					)}
-					{/* Schedules start chats in projects; plain chats cannot be scheduled yet. */}
-					{session.isTerminated || isPlainChat(session) ? null : (
+					{session.isTerminated ? null : (
 						<ContextMenuItem onSelect={() => openScheduleDialog({ session })}>
 							<CalendarPlus aria-hidden />
 							Schedule a follow-up…

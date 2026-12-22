@@ -10,7 +10,8 @@ import { Page } from "./PageLayout";
 
 const DAEMON_KEY = "orc.chat.daemon";
 
-function storedDaemon(): string | null {
+/** The computer plain chats were last started on (also a new plain-chat schedule's default). */
+export function storedDaemon(): string | null {
 	try {
 		return localStorage.getItem(DAEMON_KEY);
 	} catch {
@@ -18,7 +19,7 @@ function storedDaemon(): string | null {
 	}
 }
 
-function storeDaemon(id: string): void {
+export function storeDaemon(id: string): void {
 	try {
 		localStorage.setItem(DAEMON_KEY, id);
 	} catch {

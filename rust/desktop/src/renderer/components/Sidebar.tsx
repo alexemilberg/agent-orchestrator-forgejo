@@ -227,6 +227,27 @@ export function Sidebar({
 		);
 	};
 
+	// Both modes have Schedules: each lists its own (the count is this mode's).
+	const schedulesLink = (
+		<Pressable
+			aria-current={schedulesSelected ? "page" : undefined}
+			onClick={onSchedules}
+			className={cn(
+				"flex h-8 w-full items-center gap-[7px] rounded-md pr-2.5 pl-[7px] text-control text-muted-foreground",
+				"hover:bg-interactive-hover hover:text-foreground",
+				schedulesSelected && "bg-interactive-active text-foreground hover:bg-interactive-active",
+			)}
+		>
+			<CalendarClock aria-hidden size={14} className="shrink-0" />
+			<span className="min-w-0 flex-1 truncate">Schedules</span>
+			{scheduleCount > 0 ? (
+				<span className="text-caption text-passive tabular-nums" aria-label={`${scheduleCount} ${scheduleCount === 1 ? "schedule" : "schedules"} on`}>
+					{scheduleCount}
+				</span>
+			) : null}
+		</Pressable>
+	);
+
 	return (
 		<aside
 			ref={peek?.ref}
@@ -258,6 +279,7 @@ export function Sidebar({
 
 			{chatMode ? (
 				<>
+					<div className="shrink-0 px-1.5 pb-1">{schedulesLink}</div>
 					<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
 						<span className="text-caption text-muted-foreground">Chats</span>
 						<Button variant="quiet" size="icon-xs" aria-label="New chat" title="New chat" onClick={onNewPlainChat} disabled={!ready}>
@@ -296,23 +318,7 @@ export function Sidebar({
 						</span>
 					) : null}
 				</Pressable>
-				<Pressable
-					aria-current={schedulesSelected ? "page" : undefined}
-					onClick={onSchedules}
-					className={cn(
-						"flex h-8 w-full items-center gap-[7px] rounded-md pr-2.5 pl-[7px] text-control text-muted-foreground",
-						"hover:bg-interactive-hover hover:text-foreground",
-						schedulesSelected && "bg-interactive-active text-foreground hover:bg-interactive-active",
-					)}
-				>
-					<CalendarClock aria-hidden size={14} className="shrink-0" />
-					<span className="min-w-0 flex-1 truncate">Schedules</span>
-					{scheduleCount > 0 ? (
-						<span className="text-caption text-passive tabular-nums" aria-label={`${scheduleCount} ${scheduleCount === 1 ? "schedule" : "schedules"} on`}>
-							{scheduleCount}
-						</span>
-					) : null}
-				</Pressable>
+				{schedulesLink}
 			</div>
 
 			<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
