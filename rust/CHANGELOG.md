@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.26.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.25.0...orc-v0.26.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** schedule prompts to run on a cron or once ([274613d](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/274613dbcb4af7a64c915731d216c0d56ea8128c))
+* **rust:** schedule prompts to run on a cron or once ([35b74f3](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/35b74f371c28e81c0e55836a80ee18643aee8d73))
+* **rust:** schedules page and dialog in the desktop app ([beda20f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/beda20f06cb503272f8e1cb7073e02149212fbd8))
+* **rust:** schedules page and dialog in the desktop app ([9657ff8](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/9657ff8ac4f847d0276e08c43e836a464a4bdc7a))
+
 ## [0.25.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.24.0...orc-v0.25.0) (2026-12-19)
 
 
