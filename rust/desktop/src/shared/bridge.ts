@@ -3,6 +3,7 @@ import type { ChatToOpen, NotificationSettings } from "./notifications";
 import type { OpenInResult, OpenTargets } from "./open-in";
 import type { CursorPoint, DesktopWindowState, WindowBounds, WindowControl } from "./window-chrome";
 import type { WindowTheme } from "./window-theme";
+import type { CloseAction, CloseSettings } from "./window-close";
 
 // The contract between the main process and the renderer.
 //
@@ -276,6 +277,50 @@ export interface FileDiffResponse {
 	edits: FileEdit[];
 }
 
+/** A file git lists as uncommitted. */
+export interface GitFile {
+	/** Relative to the worktree. */
+	path: string;
+	oldPath?: string;
+	/** `added`, `modified`, `deleted`, `renamed`, `untracked` or `conflicted`. */
+	status: string;
+	/** Absent for a binary or very large file. */
+	additions?: number;
+	deletions?: number;
+}
+
+export interface GitCommit {
+	sha: string;
+	subject: string;
+	author: string;
+	at: string;
+	additions: number;
+	deletions: number;
+}
+
+/** `GET /api/v1/sessions/{id}/workspace/git`. */
+export interface WorkspaceGit {
+	branch?: string;
+	/** What the commits are compared with; absent when nothing is known. */
+	base?: { ref: string; sha: string };
+	files: GitFile[];
+	filesTotal: number;
+	/** Those the base does not have, newest first. */
+	commits: GitCommit[];
+	commitsTotal: number;
+}
+
+/** `GET /api/v1/sessions/{id}/workspace/git/file`: a file at `HEAD` and now. */
+export interface WorkspaceFileChange {
+	path: string;
+	/** Absent when the file has no uncommitted change. */
+	status?: string;
+	oldText?: string;
+	newText?: string;
+	/** Binary or too large. */
+	omitted?: boolean;
+}
+
 export interface ConversationMessage {
 	kind: "message";
 	id: string;
@@ -530,6 +575,14 @@ export interface OrcBridge {
 	installUpdate(): Promise<boolean>;
 	/** Matches the native window (background, system color scheme) to the app's theme. */
 	setWindowTheme(theme: WindowTheme): Promise<void>;
+	/** What closing the main window does. */
+	getCloseSettings(): Promise<CloseSettings>;
+	/** Saves the choice; false when it could not be saved. */
+	setCloseAction(action: CloseAction): Promise<boolean>;
+	/** Called when the tray's "New chat" is waiting for {@link takeNewChat}. Returns an unsubscribe function. */
+	onNewChat(listener: () => void): () => void;
+	/** Whether the tray asked for a new chat; true once per ask. A window just opened for it asks when ready. */
+	takeNewChat(): Promise<boolean>;
 }
 
 export const IPC = {
@@ -569,4 +622,8 @@ export const IPC = {
 	updateCheck: "orc:update:check",
 	updateInstall: "orc:update:install",
 	themeSet: "orc:theme:set",
+	closeGet: "orc:close:get",
+	closeSet: "orc:close:set",
+	newChat: "orc:tray:new-chat",
+	newChatTake: "orc:tray:take-new-chat",
 } as const;

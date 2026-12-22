@@ -25,6 +25,7 @@
 //! Streamed text is written as it arrives but announced at most every 100 ms.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -120,11 +121,13 @@ pub struct AgentLaunch {
     pub session_meta: Option<Value>,
 }
 
-/// Starts the task. With `resume`, the agent reopens that earlier
-/// conversation (its provider session id) instead of starting a new one.
-/// `on_exit` runs once the agent is gone; afterwards the task answers any
-/// remaining commands as a session without an agent.
-pub fn spawn(
+/// The chat's task, for the caller to spawn. With `resume`, the agent reopens
+/// that earlier conversation (its provider session id) instead of starting a
+/// new one. `on_exit` runs once the agent is gone; afterwards the task answers
+/// any remaining commands as a session without an agent. Once every sender of
+/// `commands` is dropped, the task kills the agent and ends without recording
+/// anything, as if the daemon had exited.
+pub fn task(
     session_id: String,
     store: Store,
     agent: AgentLaunch,
@@ -132,7 +135,7 @@ pub fn spawn(
     first_turn: Option<(String, Prompt)>,
     commands: mpsc::UnboundedReceiver<Command>,
     on_exit: Box<dyn FnOnce() + Send>,
-) {
+) -> impl Future<Output = ()> + Send + 'static {
     let AgentLaunch {
         harness,
         spec: launch,
@@ -153,7 +156,7 @@ pub fn spawn(
         catalog: Vec::new(),
         dirty: false,
     };
-    tokio::spawn(actor.run(launch, commands, on_exit));
+    actor.run(launch, commands, on_exit)
 }
 
 struct Running {
@@ -404,14 +407,18 @@ impl Actor {
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             self.start_next_turn().await;
-            // Biased: the agent's updates come first. A turn's last updates are
-            // queued before its prompt answer resolves; finishing the turn
-            // first would drop them as updates for no turn.
+            // Biased. Commands come first: each stored update is a write, so
+            // a fast agent on a slow disk can run ahead of this loop, and a
+            // stop behind that backlog would wait until the turn had ended
+            // and then find nothing to stop. The agent's updates come before
+            // the turn's end: a turn's last updates are queued before its
+            // prompt answer resolves, and finishing the turn first would drop
+            // them as updates for no turn.
             let next = tokio::select! {
                 biased;
+                command = commands.recv() => Next::Command(command),
                 incoming = process.events.recv() => Next::Agent(incoming),
                 result = turn_done(&mut self.running) => Next::TurnDone(result),
-                command = commands.recv() => Next::Command(command),
                 _ = flush.tick() => Next::Flush,
             };
             match next {

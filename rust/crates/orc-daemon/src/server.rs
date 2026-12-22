@@ -21,6 +21,10 @@ use crate::runfile::{self, RunInfo};
 /// Default port: away from the Go daemon's 3001 so both can run side by side.
 pub const DEFAULT_PORT: u16 = 3301;
 
+/// How long a stopping daemon waits for its chats' agents to stop and its
+/// worktree work to finish before aborting it.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Debug, Clone, Default)]
 pub struct ServeOptions {
     /// Port to bind. `0` picks a free port; the run file and the ready
@@ -121,7 +125,7 @@ pub async fn serve(
         },
         Arc::from(token),
         store,
-        sessions,
+        sessions.clone(),
         schedules,
         crate::accounts::Accounts::new(opts.agents.clone()),
         router::Stopping(stopping_rx),
@@ -130,13 +134,16 @@ pub async fn serve(
     tracing::info!(%host, port, pid, home = %paths.home.display(), "orcd listening");
     on_ready(&info);
 
-    axum::serve(listener, app)
+    let served = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.await;
             let _ = stopping_tx.send(true);
         })
-        .await
-        .context("serve HTTP")?;
+        .await;
+    // Before the instance lock is released (on return): nothing may write to
+    // the database once another daemon can open it.
+    sessions.shutdown(STOP_GRACE).await;
+    served.context("serve HTTP")?;
     tracing::info!("orcd stopped");
     Ok(())
 }

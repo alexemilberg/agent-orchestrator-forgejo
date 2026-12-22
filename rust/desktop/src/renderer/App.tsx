@@ -4,7 +4,7 @@ import { daemonOf } from "../shared/daemon-ids";
 import { getBridge } from "./bridge";
 import { useAllSessions, useDaemons, useProjects, useSchedules, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
-import { useUnseenChats } from "./lib/unseen-chats";
+import { usePageVisible, useUnseenChats } from "./lib/unseen-chats";
 import { usePruneIdeas } from "./lib/board";
 import { onChatClosed } from "./lib/closed-chats";
 import { BoardPage } from "./components/BoardPage";
@@ -20,6 +20,7 @@ import { Page, type Notice } from "./components/PageLayout";
 import { ProjectPage } from "./components/ProjectPage";
 import { ScheduleDialogHost } from "./components/ScheduleDialog";
 import { SchedulesPage } from "./components/SchedulesPage";
+import { schedulesFor } from "./lib/schedules";
 import { Sidebar } from "./components/Sidebar";
 import { SidebarProvider, useSidebarState } from "./components/SidebarToggle";
 import { WindowFrame } from "./components/WindowFrame";
@@ -47,7 +48,7 @@ export function App() {
 	const daemons = useDaemons();
 	const sidebar = useSidebarState();
 	const peek = useEdgePeek("left", !sidebar.open);
-	const { projects, loading, byDaemon, version, refresh } = useProjects(daemons);
+	const { projects, loading, settled, byDaemon, version, refresh } = useProjects(daemons);
 	const [view, setView] = useState<View>({ kind: "home" });
 	const [adding, setAdding] = useState(false);
 	const [addOpen, setAddOpen] = useState(false);
@@ -76,8 +77,9 @@ export function App() {
 		[labelKey],
 	);
 	// Here, not in the sidebar: a hidden sidebar unmounts, and chats still finish meanwhile.
-	// A plain chat on screen counts as seen too.
-	const unseenChats = useUnseenChats(allSessions, view.kind === "session" || view.kind === "plain" ? view.id : null);
+	// A plain chat on screen counts as seen too; nothing does while the window is hidden (in the tray) or minimised.
+	const pageVisible = usePageVisible();
+	const unseenChats = useUnseenChats(allSessions, pageVisible && (view.kind === "session" || view.kind === "plain") ? view.id : null);
 	// Here too: the board's stored ideas are tidied whether or not it is open.
 	usePruneIdeas(allSessions);
 	const session = view.kind === "session" ? sessions.find((s) => s.id === view.id) : undefined;
@@ -114,9 +116,8 @@ export function App() {
 		enterMode("code");
 		setView({ kind: "board" });
 	};
-	// Schedules start chats in projects: a code page, for now.
+	// Both modes have a Schedules page, each listing its own schedules: it opens in the current mode.
 	const openSchedules = () => {
-		enterMode("code");
 		setView({ kind: "schedules" });
 	};
 	// A chat without a project is a plain chat.
@@ -227,6 +228,18 @@ export function App() {
 				</div>
 			</Page>
 		);
+	} else if (view.kind === "schedules") {
+		page = (
+			<SchedulesPage
+				state={schedules}
+				mode={mode}
+				canCreate={mode === "chat" ? (daemons ?? []).some((d) => d.state.phase === "ready") : projects.length > 0}
+				projects={projects}
+				sessions={allSessions}
+				daemonLabels={daemonLabels}
+				onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
+			/>
+		);
 	} else if (mode === "chat") {
 		page = <PlainChatHome daemons={daemons} onStarted={(id) => go(() => setView({ kind: "plain", id }))} />;
 	} else if (view.kind === "session" && project) {
@@ -242,16 +255,6 @@ export function App() {
 		);
 	} else if (view.kind === "board") {
 		page = <BoardPage projects={projects} sessions={codeSessions} daemonLabels={daemonLabels} onOpenSession={(projectId, id) => go(() => openSession(projectId, id))} />;
-	} else if (view.kind === "schedules") {
-		page = (
-			<SchedulesPage
-				state={schedules}
-				projects={projects}
-				sessions={allSessions}
-				daemonLabels={daemonLabels}
-				onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
-			/>
-		);
 	} else if (project) {
 		page = (
 			<ProjectPage
@@ -308,7 +311,7 @@ export function App() {
 							boardSelected={view.kind === "board"}
 							onBoard={() => go(openBoard)}
 							schedulesSelected={view.kind === "schedules"}
-							scheduleCount={schedules.schedules.filter((s) => s.enabled).length}
+							scheduleCount={schedulesFor(mode, schedules.schedules).filter((s) => s.enabled).length}
 							onSchedules={() => go(openSchedules)}
 							onSelect={(id) => go(() => openProject(id))}
 							onSelectSession={(projectId, id) => go(() => openSession(projectId, id))}
@@ -328,7 +331,7 @@ export function App() {
 					onOpenBoard={() => go(openBoard)}
 					onOpenSchedules={() => go(openSchedules)}
 				/>
-				<ScheduleDialogHost projects={projects} daemonLabels={daemonLabels} />
+				<ScheduleDialogHost projects={projects} daemons={daemons} daemonLabels={daemonLabels} />
 				<AddProjectDialog
 					open={addOpen}
 					onOpenChange={setAddOpen}
@@ -340,6 +343,7 @@ export function App() {
 				<ArchiveChatHost />
 				<NewChatHost
 					projects={projects}
+					settled={settled}
 					currentProjectId={project?.id ?? null}
 					daemonLabels={daemonLabels}
 					onStarted={(projectId, id) => {

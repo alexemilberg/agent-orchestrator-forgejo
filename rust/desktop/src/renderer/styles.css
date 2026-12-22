@@ -1048,8 +1048,9 @@ body {
 }
 
 /* A drag region wins over whatever is drawn above it, so while a peeking
-   sidebar, a dialog or a menu may cover the bar, the bar gives it up. */
-:root:has(.peek-shown, [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]:not(:has([role="tooltip"]))) .page-drag {
+   sidebar, a dialog or a menu may cover the bar, the bar gives it up. No
+   :has() inside this :has(): that is invalid and drops the whole rule. */
+:root:has(.peek-shown, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]) .page-drag {
 	-webkit-app-region: no-drag;
 }
 

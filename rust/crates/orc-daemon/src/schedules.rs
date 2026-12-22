@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
-use crate::agent::Harness;
+use crate::agent::{self, Harness};
 use crate::envelope::ApiError;
 use crate::projects::MAX_DISPLAY_NAME_LEN;
 use crate::sessions::{SendInput, Sessions, SpawnInput};
@@ -119,6 +119,10 @@ impl Drop for Sending {
 pub struct CreateInput {
     #[serde(default)]
     pub project_id: String,
+    /// `chat` for a schedule of plain chats: no project, and it starts (or
+    /// sends to) a plain chat. A coding schedule in a project otherwise.
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -174,6 +178,8 @@ pub struct PatchInput {
 #[serde(rename_all = "camelCase")]
 struct ScheduleView<'a> {
     id: &'a str,
+    /// `chat` (plain chats, no project) or `code`.
+    kind: &'static str,
     project_id: &'a str,
     name: &'a str,
     prompt: &'a str,
@@ -203,6 +209,7 @@ struct ScheduleView<'a> {
 pub fn schedule_view(s: &Schedule) -> Value {
     serde_json::to_value(ScheduleView {
         id: &s.id,
+        kind: if is_plain(s) { KIND_CHAT } else { "code" },
         project_id: &s.project_id,
         name: &s.name,
         prompt: &s.prompt,
@@ -424,6 +431,33 @@ fn check_agent(harness: &str, permission_mode: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// `kind` for a schedule of plain chats.
+const KIND_CHAT: &str = "chat";
+
+/// A schedule of plain chats: stored without a project.
+fn is_plain(s: &Schedule) -> bool {
+    s.project_id.is_empty()
+}
+
+/// A plain chat's agent: only one that can drop its coding tools, and no
+/// permission or plan mode (its tools only read the web).
+fn check_plain_agent(s: &Schedule) -> Result<(), ApiError> {
+    let harness = Harness::parse(&s.harness).unwrap_or(Harness::ClaudeCode);
+    if !s.harness.is_empty() && !agent::supports_chat(harness) {
+        return Err(ApiError::bad_request(
+            "HARNESS_NOT_SUPPORTED",
+            format!("Plain chats run on Claude Code for now, not {}.", s.harness),
+        ));
+    }
+    if !s.permission_mode.is_empty() || s.plan_mode {
+        return Err(ApiError::bad_request(
+            "INVALID_PERMISSION_MODE",
+            "A plain chat has no approval or plan mode.",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks the trigger and works out when it fires first, from `now`.
 fn arm(s: &Schedule, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, ApiError> {
     let tz = parse_timezone(&s.timezone)?;
@@ -488,12 +522,16 @@ impl Schedules {
         project_id: &str,
         session_id: Option<&str>,
     ) -> Result<(), ApiError> {
-        self.store
-            .get_project(project_id)
-            .await
-            .map_err(internal)?
-            .filter(|p| p.archived_at.is_none())
-            .ok_or_else(|| ApiError::not_found("PROJECT_NOT_FOUND", "Unknown project"))?;
+        // No project: a schedule of plain chats, whose chat (if any) is a
+        // plain chat too (it has no project either).
+        if !project_id.is_empty() {
+            self.store
+                .get_project(project_id)
+                .await
+                .map_err(internal)?
+                .filter(|p| p.archived_at.is_none())
+                .ok_or_else(|| ApiError::not_found("PROJECT_NOT_FOUND", "Unknown project"))?;
+        }
         if let Some(sid) = session_id {
             let sid = sid.to_string();
             let session = self
@@ -503,10 +541,12 @@ impl Schedules {
                 .map_err(internal)?
                 .ok_or_else(|| ApiError::not_found("SESSION_NOT_FOUND", "Unknown session"))?;
             if session.project_id != project_id {
-                return Err(ApiError::bad_request(
-                    "SESSION_PROJECT_MISMATCH",
-                    "The chat belongs to another project.",
-                ));
+                let message = if project_id.is_empty() {
+                    "A schedule of plain chats sends to a plain chat, not to a project's chat."
+                } else {
+                    "The chat belongs to another project."
+                };
+                return Err(ApiError::bad_request("SESSION_PROJECT_MISMATCH", message));
             }
             if session.is_terminated {
                 return Err(ApiError::conflict(
@@ -519,8 +559,23 @@ impl Schedules {
     }
 
     pub async fn create(&self, input: CreateInput) -> Result<Value, ApiError> {
-        let project_id = input.project_id.trim().to_string();
-        if project_id.is_empty() {
+        let plain = match input.kind.as_deref().map(str::trim) {
+            None | Some("" | "code") => false,
+            Some(KIND_CHAT) => true,
+            Some(other) => {
+                return Err(ApiError::bad_request(
+                    "KIND_NOT_SUPPORTED",
+                    format!("Unknown schedule kind {other:?}: use \"code\" or \"chat\"."),
+                ));
+            }
+        };
+        // Plain chats have no project: it is stored empty.
+        let project_id = if plain {
+            String::new()
+        } else {
+            input.project_id.trim().to_string()
+        };
+        if !plain && project_id.is_empty() {
             return Err(ApiError::bad_request(
                 "PROJECT_ID_REQUIRED",
                 "projectId is required",
@@ -556,6 +611,9 @@ impl Schedules {
             updated_at: now,
         };
         check_agent(&schedule.harness, &schedule.permission_mode)?;
+        if plain {
+            check_plain_agent(&schedule)?;
+        }
         schedule.next_run_at = arm(&schedule, now)?;
         self.check_target(&schedule.project_id, schedule.session_id.as_deref())
             .await?;
@@ -616,6 +674,9 @@ impl Schedules {
             s.plan_mode = plan;
         }
         check_agent(&s.harness, &s.permission_mode)?;
+        if is_plain(&s) {
+            check_plain_agent(&s)?;
+        }
         match (input.cron, input.run_at) {
             (Some(_), Some(_)) => {
                 return Err(ApiError::bad_request(
@@ -932,8 +993,9 @@ impl Schedules {
                 .sessions
                 .create(SpawnInput {
                     project_id: s.project_id.clone(),
-                    // A coding chat in the schedule's project.
-                    kind: None,
+                    // A plain chat for a schedule without a project; a coding
+                    // chat in the schedule's project otherwise.
+                    kind: is_plain(&s).then(|| KIND_CHAT.to_string()),
                     prompt: Some(s.prompt.clone()),
                     display_name: Some(s.name.clone()),
                     harness: Some(s.harness.clone()).filter(|h| !h.is_empty()),
@@ -1001,8 +1063,14 @@ impl Schedules {
         let Some(me) = self.me.upgrade() else {
             return;
         };
-        tokio::spawn(async move {
+        // Tracked by the chats, so a stopping daemon waits for a run being
+        // sent and this loop ends before the database is let go.
+        let sessions = self.sessions.clone();
+        sessions.spawn_task(async move {
             loop {
+                if me.sessions.stopping() {
+                    return;
+                }
                 me.fire_due(Utc::now()).await;
                 let next = me
                     .store
@@ -1020,6 +1088,7 @@ impl Schedules {
                 tokio::select! {
                     _ = tokio::time::sleep(sleep) => {}
                     _ = me.wake.notified() => {}
+                    () = me.sessions.stopped() => return,
                 }
             }
         });

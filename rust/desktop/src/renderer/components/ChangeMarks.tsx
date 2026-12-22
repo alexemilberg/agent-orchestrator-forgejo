@@ -4,10 +4,12 @@ const STATUS_MARK: Record<string, { letter: string; label: string; className: st
 	added: { letter: "A", label: "Added", className: "text-success" },
 	modified: { letter: "M", label: "Modified", className: "text-status-in-review" },
 	deleted: { letter: "D", label: "Deleted", className: "text-error" },
+	untracked: { letter: "U", label: "Untracked", className: "text-success" },
+	conflicted: { letter: "!", label: "Conflicted", className: "text-error" },
 	renamed: { letter: "R", label: "Renamed", className: "text-status-merged" },
 };
 
-/** How a file changed, as one colored letter (A, M, D, R); a dot when the agent did not say. */
+/** How a file changed, as one colored letter (A, M, D, R, U, !); a dot when the agent did not say. */
 export function StatusMark({ status }: { status?: string }) {
 	const mark = status ? STATUS_MARK[status] : undefined;
 	return (

@@ -10,7 +10,8 @@ import type { ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
 import type { SchedulesState } from "../hooks";
 import { api } from "../lib/api";
-import { describeTrigger, isOver, localTimezone, nextRunLabel, type Schedule, type ScheduleRun } from "../lib/schedules";
+import { describeTrigger, isOver, isPlainSchedule, localTimezone, nextRunLabel, schedulesFor, type Schedule, type ScheduleRun } from "../lib/schedules";
+import type { AppMode } from "../lib/app-mode";
 import { Page } from "./PageLayout";
 import { openScheduleDialog } from "./ScheduleDialog";
 import { sessionTitle } from "./SessionStatus";
@@ -34,12 +35,18 @@ function useMinute(): Date {
  */
 export function SchedulesPage({
 	state,
+	mode,
+	canCreate,
 	projects,
 	sessions,
 	daemonLabels,
 	onOpenSession,
 }: {
 	state: SchedulesState;
+	/** Chat mode lists and makes schedules of plain chats; code mode, schedules in projects. */
+	mode: AppMode;
+	/** A project to schedule in (code mode), or a computer to run plain chats on (chat mode). */
+	canCreate: boolean;
 	projects: ProjectSummary[];
 	sessions: SessionView[];
 	daemonLabels?: ReadonlyMap<string, string>;
@@ -48,7 +55,11 @@ export function SchedulesPage({
 	const now = useMinute();
 	const [deleting, setDeleting] = useState<Schedule | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const { schedules, lastRuns, loaded } = state;
+	const { lastRuns, loaded } = state;
+	// The two modes never mix: each lists its own schedules.
+	const schedules = schedulesFor(mode, state.schedules);
+	const plainMode = mode === "chat";
+	const openNew = () => openScheduleDialog({ plain: plainMode });
 	const sessionOf = (id: string | undefined) => (id ? sessions.find((s) => s.id === id) : undefined);
 
 	const act = async (what: string, run: () => Promise<{ ok: true } | { ok: false; error: { message: string } }>) => {
@@ -58,7 +69,7 @@ export function SchedulesPage({
 	};
 
 	const newSchedule = (
-		<Button variant="quiet" size="sm" disabled={projects.length === 0} onClick={() => openScheduleDialog()}>
+		<Button variant="quiet" size="sm" disabled={!canCreate} onClick={openNew}>
 			<Plus />
 			New schedule
 		</Button>
@@ -75,9 +86,13 @@ export function SchedulesPage({
 				<div className="flex flex-col items-start gap-3 pt-10">
 					<h2 className="m-0 text-heading-sm font-medium">No schedules yet</h2>
 					<p className="m-0 text-body text-muted-foreground">
-						{projects.length === 0 ? "Add a project first: a schedule starts its chats in a project." : "Send a prompt on a timetable, like a morning triage or a weekly report. They run on the daemon, so the app can be closed."}
+						{plainMode
+							? "Send a prompt on a timetable, like a morning news briefing. Each run starts a plain chat. They run on the computer, so the app can be closed."
+							: projects.length === 0
+								? "Add a project first: a schedule starts its chats in a project."
+								: "Send a prompt on a timetable, like a morning triage or a weekly report. They run on the daemon, so the app can be closed."}
 					</p>
-					<Button variant="secondary" disabled={projects.length === 0} onClick={() => openScheduleDialog()}>
+					<Button variant="secondary" disabled={!canCreate} onClick={openNew}>
 						<CalendarClock />
 						New schedule
 					</Button>
@@ -95,7 +110,7 @@ export function SchedulesPage({
 								schedule={s}
 								divider={i > 0}
 								trigger={trigger}
-								detail={[s.cron && s.timezone !== localTimezone() ? s.timezone : null, project?.name ?? "Removed project", where, s.sessionId ? `to ${target ? sessionTitle(target) : "a chat"}` : null].filter(Boolean).join(" · ")}
+								detail={[s.cron && s.timezone !== localTimezone() ? s.timezone : null, isPlainSchedule(s) ? (s.sessionId ? null : "New plain chat") : (project?.name ?? "Removed project"), where, s.sessionId ? `to ${target ? sessionTitle(target) : "a chat"}` : null].filter(Boolean).join(" · ")}
 								next={nextRunLabel(s, lastRuns.get(s.id), now)}
 								over={isOver(s, now)}
 								lastRun={lastRuns.get(s.id)}

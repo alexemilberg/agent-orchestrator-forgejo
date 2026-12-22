@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { cn } from "@/lib/utils";
 import type { ProjectSummary } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
+import { getBridge } from "../bridge";
 import { anotherDialogOpen } from "../lib/dialogs";
 import { matchScore, pickerOrder } from "../lib/palette";
 import { isNewChatShortcut } from "../lib/shortcuts";
@@ -46,12 +47,15 @@ interface ProjectItem extends CommandItem {
  */
 export function NewChatHost({
 	projects,
+	settled,
 	currentProjectId,
 	daemonLabels,
 	onStarted,
 	onPlainShortcut,
 }: {
 	projects: ProjectSummary[];
+	/** Every daemon has started (or failed to) and its projects are in. */
+	settled: boolean;
 	currentProjectId: string | null;
 	/** Each daemon's name, when there are several: the chat runs on its project's daemon. */
 	daemonLabels?: ReadonlyMap<string, string>;
@@ -84,6 +88,40 @@ export function NewChatHost({
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
+
+	// The tray's "New chat" does what the shortcut does. Asked for once the
+	// projects are in, as the dialog lists the ones there are when it opens.
+	// With another dialog open (Settings, left open when the window went to the
+	// tray) it waits for that one to close, so nothing typed there is lost.
+	useEffect(() => {
+		if (!settled) return;
+		const bridge = getBridge();
+		const closed = new MutationObserver(() => {
+			if (!anotherDialogOpen()) take();
+		});
+		const take = () => {
+			if (!request.open && anotherDialogOpen()) {
+				// Dialogs are portals, straight under the body.
+				closed.observe(document.body, { childList: true });
+				return;
+			}
+			closed.disconnect();
+			void bridge.takeNewChat().then(
+				(asked) => {
+					if (!asked || request.open) return;
+					if (plainShortcut.current) plainShortcut.current();
+					else openNewChat();
+				},
+				() => {},
+			);
+		};
+		take();
+		const unsubscribe = bridge.onNewChat(take);
+		return () => {
+			unsubscribe();
+			closed.disconnect();
+		};
+	}, [settled]);
 
 	useEffect(() => {
 		if (!req.open) return;

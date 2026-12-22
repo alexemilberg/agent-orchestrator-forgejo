@@ -1,5 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { defaultTiming, describeTrigger, formatWhen, nextRunLabel, scheduleChanges, timingOf, triggerOf, withRepeat, isOver, type Schedule, type Timing } from "./schedules";
+import {
+	defaultTiming,
+	describeTrigger,
+	formatWhen,
+	isPlainSchedule,
+	nextRunLabel,
+	scheduleChanges,
+	schedulesFor,
+	timingOf,
+	triggerOf,
+	withRepeat,
+	isOver,
+	type Schedule,
+	type Timing,
+} from "./schedules";
+
+describe("schedulesFor", () => {
+	const list = [
+		{ id: "local:a", kind: "code" as const, projectId: "local:app" },
+		{ id: "local:b", kind: "chat" as const, projectId: "" },
+		// From a daemon too old to say: no project means plain chats.
+		{ id: "srv:c", projectId: "" },
+	];
+	it("keeps each mode's schedules apart", () => {
+		expect(list.map(isPlainSchedule)).toEqual([false, true, true]);
+		expect(schedulesFor("code", list).map((s) => s.id)).toEqual(["local:a"]);
+		expect(schedulesFor("chat", list).map((s) => s.id)).toEqual(["local:b", "srv:c"]);
+	});
+});
 
 // Local wall-clock dates, so the tests hold in any timezone.
 const NOW = new Date(2026, 11, 20, 12, 0); // Sunday 20 Dec 2026, 12:00

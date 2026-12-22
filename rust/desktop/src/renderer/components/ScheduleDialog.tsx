@@ -22,8 +22,11 @@ import {
 	type ScheduleFields,
 	type Timing,
 	DEFAULT_HARNESS,
+	isPlainSchedule,
 	withRepeat,
 } from "../lib/schedules";
+import type { Daemons } from "../hooks";
+import { storedDaemon } from "./PlainChatHome";
 import { sessionTitle } from "./SessionStatus";
 
 // Open from anywhere: the Schedules page, Cmd+K, a chat's menu.
@@ -33,8 +36,10 @@ interface Request {
 	schedule?: Schedule;
 	/** A new schedule in this project (qualified id). */
 	projectId?: string;
-	/** A new schedule that sends to this chat, in its project. */
+	/** A new schedule that sends to this chat, in its project (a plain chat: on its computer). */
 	session?: Pick<SessionView, "id" | "projectId" | "displayName">;
+	/** A new schedule of plain chats (chat mode): no project, on a computer. */
+	plain?: boolean;
 	seq: number;
 }
 let request: Request = { open: false, seq: 0 };
@@ -44,7 +49,7 @@ function setRequest(next: Request) {
 	listeners.forEach((l) => l());
 }
 
-export function openScheduleDialog(options: Pick<Request, "schedule" | "projectId" | "session"> = {}): void {
+export function openScheduleDialog(options: Pick<Request, "schedule" | "projectId" | "session" | "plain"> = {}): void {
 	setRequest({ open: true, ...options, seq: request.seq + 1 });
 }
 
@@ -76,7 +81,7 @@ function Field({ label, htmlFor, children, className }: { label: string; htmlFor
  * timezone, so it runs at the same wall-clock time on a server elsewhere.
  * Mount once, in the main window.
  */
-export function ScheduleDialogHost({ projects, daemonLabels }: { projects: ProjectSummary[]; daemonLabels?: ReadonlyMap<string, string> }) {
+export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projects: ProjectSummary[]; daemons: Daemons; daemonLabels?: ReadonlyMap<string, string> }) {
 	const req = useSyncExternalStore(
 		(l) => {
 			listeners.add(l);
@@ -86,6 +91,10 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 	);
 	const editing = req.schedule;
 	const [projectId, setProjectId] = useState<string | null>(null);
+	// A schedule of plain chats: no project; it runs on (and keeps its chats on) `plainDaemon`.
+	const [plain, setPlain] = useState(false);
+	const [plainDaemon, setPlainDaemon] = useState<string | null>(null);
+	const readyDaemons = (daemons ?? []).filter((d) => d.state.phase === "ready");
 	const [name, setName] = useState("");
 	const [prompt, setPrompt] = useState("");
 	const [timing, setTiming] = useState<Timing>(() => defaultTiming());
@@ -101,6 +110,8 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 		setError(null);
 		setSaving(false);
 		if (s) {
+			setPlain(isPlainSchedule(s));
+			setPlainDaemon(daemonOf(s.id));
 			setProjectId(s.projectId);
 			setName(s.name);
 			setPrompt(s.prompt);
@@ -109,8 +120,14 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 			setApproval(s.permissionMode ?? "");
 			return;
 		}
+		// A follow-up on a plain chat, or a new schedule from chat mode, is a plain-chat schedule.
+		const plainChat = req.session ? req.session.projectId === "" : req.plain === true;
+		setPlain(plainChat);
+		const ready = (daemons ?? []).filter((d) => d.state.phase === "ready");
+		const last = storedDaemon();
+		setPlainDaemon(req.session ? daemonOf(req.session.id) : (ready.find((d) => d.id === last)?.id ?? ready[0]?.id ?? null));
 		const usable = projects.filter((p) => !p.folderMissing);
-		const asked = req.session?.projectId ?? req.projectId;
+		const asked = req.session?.projectId || req.projectId;
 		setProjectId(asked && usable.some((p) => p.id === asked) ? asked : (usable[0]?.id ?? null));
 		setName("");
 		setPrompt("");
@@ -139,22 +156,27 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 			setError("Write the prompt to send.");
 			return;
 		}
-		if (!projectId) {
-			setError("Pick a project.");
+		if (plain ? !plainDaemon : !projectId) {
+			setError(plain ? "No computer is connected." : "Pick a project.");
 			return;
 		}
 		const fields: ScheduleFields = {
 			name: name.trim() || undefined,
 			prompt,
-			harness: toChat ? undefined : harness,
-			permissionMode: toChat ? undefined : approval,
+			// A plain chat runs Claude with web tools only: no agent or approvals to pick.
+			harness: toChat || plain ? undefined : harness,
+			permissionMode: toChat || plain ? undefined : approval,
 			// An edited schedule keeps its timezone: its times are shown, and read, in it.
 			timezone: editing ? editing.timezone : localTimezone(),
 			...trigger,
 		};
 		setSaving(true);
 		setError(null);
-		const res = editing ? await api.updateSchedule(editing.id, scheduleChanges(editing, fields)) : await api.createSchedule(projectId, fields, sessionId);
+		const res = editing
+			? await api.updateSchedule(editing.id, scheduleChanges(editing, fields))
+			: plain
+				? await api.createPlainSchedule(plainDaemon!, fields, sessionId)
+				: await api.createSchedule(projectId!, fields, sessionId);
 		setSaving(false);
 		if (res.ok) setRequest({ ...request, open: false });
 		else setError(res.error.message);
@@ -167,6 +189,7 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 			return { value: p.id, label: where ? `${p.name} · ${where}` : p.name };
 		});
 	const project = projects.find((p) => p.id === projectId);
+	const computerName = plainDaemon ? (daemons?.find((d) => d.id === plainDaemon)?.label ?? null) : null;
 
 	return (
 		<Dialog open={req.open} onOpenChange={close}>
@@ -185,8 +208,25 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 					{toChat ? (
 						<p className="m-0 text-body text-muted-foreground">
 							Sends to <span className="text-foreground">{chatName ?? "its chat"}</span>
-							{project ? ` in ${project.name}` : null}.
+							{project ? ` in ${project.name}` : plain && computerName ? ` on ${computerName}` : null}.
 						</p>
+					) : plain ? (
+						editing || readyDaemons.length <= 1 ? (
+							<p className="m-0 text-body text-muted-foreground">
+								Starts a new plain chat each time{computerName && (editing || (daemons?.length ?? 0) > 1) ? ` on ${computerName}` : ""}: Claude with web search, no project.
+							</p>
+						) : (
+							<Field label="Computer">
+								<Select
+									value={plainDaemon}
+									options={readyDaemons.map((d) => ({ value: d.id, label: d.label }))}
+									onValueChange={setPlainDaemon}
+									label="Computer"
+									disabled={saving}
+									className="self-start"
+								/>
+							</Field>
+						)
 					) : editing ? (
 						<p className="m-0 text-body text-muted-foreground">
 							Starts a new chat in <span className="text-foreground">{project?.name ?? "its project"}</span> each time.
@@ -211,7 +251,7 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 							value={prompt}
 							disabled={saving}
 							onChange={(e) => setPrompt(e.target.value)}
-							placeholder={toChat ? "Any news on this?" : "Triage the open pull requests and summarise what needs me"}
+							placeholder={toChat ? "Any news on this?" : plain ? "Give me a short briefing on today's tech news" : "Triage the open pull requests and summarise what needs me"}
 							className={TEXTAREA}
 							autoFocus
 						/>
@@ -281,7 +321,7 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 						<p className="-mt-2 m-0 text-label text-muted-foreground">Times are in {editing.timezone}.</p>
 					) : null}
 
-					{toChat ? null : (
+					{toChat || plain ? null : (
 						<div className="flex flex-wrap items-start gap-3">
 							<Field label="Agent">
 								<Select
@@ -307,7 +347,7 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 							</Field>
 						</div>
 					)}
-					{!toChat && approval === "default" ? (
+					{!toChat && !plain && approval === "default" ? (
 						<p className="-mt-2 m-0 text-label text-muted-foreground">Runs stop at the first approval prompt until you answer it.</p>
 					) : null}
 
@@ -332,7 +372,7 @@ export function ScheduleDialogHost({ projects, daemonLabels }: { projects: Proje
 						<Button type="button" variant="secondary" disabled={saving} onClick={() => close(false)}>
 							Cancel
 						</Button>
-						<Button type="submit" disabled={saving || (!editing && !projectId)}>
+						<Button type="submit" disabled={saving || (!editing && (plain ? !plainDaemon : !projectId))}>
 							{saving ? "Saving…" : editing ? "Save" : "Schedule"}
 						</Button>
 					</DialogFooter>
