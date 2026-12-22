@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.30.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.29.0...orc-v0.30.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** keep orc running in the tray when its window closes ([c96ced2](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/c96ced2f880ee70c2ec2ba10e9a12d28836f2041))
+
+
+### Bug Fixes
+
+* **rust:** close, quit and tray edge cases ([7fe59ff](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/7fe59ff8104e87c6c9ff64559dbc372007f6033d))
+
 ## [0.29.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.28.0...orc-v0.29.0) (2026-12-22)
 
 
