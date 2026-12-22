@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.26.0...orc-v0.27.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** plain chats beside coding, with a Code/Chat mode switch ([1bcde73](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/1bcde7381665b3a82ed8887f8d18895fd2d2c76d))
+
 ## [0.26.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.25.0...orc-v0.26.0) (2026-12-22)
 
 
