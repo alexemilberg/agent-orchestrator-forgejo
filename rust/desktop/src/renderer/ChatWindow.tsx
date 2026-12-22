@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { LoaderCircle } from "lucide-react";
 import type { ChatWindowTarget } from "../shared/chat-window";
 import { daemonOf } from "../shared/daemon-ids";
+import { getBridge } from "./bridge";
 import { useDaemonState, useSessions } from "./hooks";
 import { ChatPage } from "./components/ChatPage";
 import { statusLabel, StatusGlyph } from "./components/DaemonPanel";
@@ -26,6 +27,9 @@ export function ChatWindow({ projectId, sessionId }: ChatWindowTarget) {
 	useEffect(() => {
 		document.title = title ? `${title} · orc` : "orc";
 	}, [title]);
+
+	// Its notification goes once this window is focused.
+	useEffect(() => void getBridge().setShownChat(sessionId), [sessionId]);
 
 	let page;
 	if (session) {

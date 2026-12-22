@@ -513,7 +513,10 @@ export interface OrcBridge {
 	onChatWindows(listener: (sessionIds: string[]) => void): () => void;
 	/** What the app notifies about while it is not focused (Settings → Notifications). */
 	getNotificationSettings(): Promise<NotificationSettings>;
-	setNotificationSettings(settings: NotificationSettings): Promise<void>;
+	/** Changes the given choices and leaves the others; resolves to all of them. */
+	updateNotificationSettings(change: Partial<NotificationSettings>): Promise<NotificationSettings>;
+	/** Tells which chat (qualified id) this window shows, so its notification goes once the user sees it. */
+	setShownChat(sessionId: string | null): Promise<void>;
 	/** The chat a clicked notification asks the main window to show, once; null when there is none. */
 	takeChatToOpen(): Promise<ChatToOpen | null>;
 	/** Called when there is a chat to take. Returns an unsubscribe function. */
@@ -557,7 +560,8 @@ export const IPC = {
 	windowGetChatWindows: "orc:window:get-chat-windows",
 	windowChatWindows: "orc:window:chat-windows",
 	notificationsGet: "orc:notifications:get",
-	notificationsSet: "orc:notifications:set",
+	notificationsUpdate: "orc:notifications:update",
+	shownChat: "orc:notifications:shown-chat",
 	chatToOpen: "orc:notifications:chat-to-open",
 	takeChatToOpen: "orc:notifications:take-chat-to-open",
 	updateGetState: "orc:update:get-state",

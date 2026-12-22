@@ -65,7 +65,8 @@ const bridge: OrcBridge = {
 		};
 	},
 	getNotificationSettings: () => ipcRenderer.invoke(IPC.notificationsGet) as Promise<NotificationSettings>,
-	setNotificationSettings: (settings: NotificationSettings) => ipcRenderer.invoke(IPC.notificationsSet, settings) as Promise<void>,
+	updateNotificationSettings: (change: Partial<NotificationSettings>) => ipcRenderer.invoke(IPC.notificationsUpdate, change) as Promise<NotificationSettings>,
+	setShownChat: (sessionId: string | null) => ipcRenderer.invoke(IPC.shownChat, sessionId) as Promise<void>,
 	takeChatToOpen: () => ipcRenderer.invoke(IPC.takeChatToOpen) as Promise<ChatToOpen | null>,
 	onChatToOpen: (listener) => {
 		const handler = () => listener();

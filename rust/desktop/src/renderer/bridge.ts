@@ -218,9 +218,8 @@ function previewBridge(): OrcBridge {
 
 	return {
 		getNotificationSettings: async () => notifications,
-		setNotificationSettings: async (settings) => {
-			notifications = settings;
-		},
+		updateNotificationSettings: async (change) => (notifications = { ...notifications, ...change }),
+		setShownChat: async () => {},
 		takeChatToOpen: async () => null,
 		onChatToOpen: () => () => {},
 		getUpdateState: async () => update,

@@ -117,6 +117,8 @@ function broadcast(channel: string, payload: unknown): void {
 // Live changes from each daemon, forwarded to every window with the
 // daemon's id, so the renderer knows whose project or chat changed.
 const eventStreams = new Map<string, EventStream>();
+/** Each server's address, by daemon id: editing a saved server keeps its id. */
+const serverUrls = new Map<string, string>();
 
 function stopEventStreams(): void {
 	for (const stream of eventStreams.values()) stream.stop();
@@ -124,7 +126,13 @@ function stopEventStreams(): void {
 
 // The daemons in use: this app's own and the servers' (Settings → Servers).
 const daemons = new DaemonHub({
-	onState: (id, _state, ready) => {
+	onState: (id, state, ready) => {
+		if (state.remote) {
+			const before = serverUrls.get(id);
+			serverUrls.set(id, state.remote.url);
+			// Another server's chats: what was shown and watched is not theirs.
+			if (before !== undefined && before !== state.remote.url) notifier.removeDaemon(id);
+		}
 		let stream = eventStreams.get(id);
 		if (!ready) {
 			stream?.stop();
@@ -141,11 +149,14 @@ const daemons = new DaemonHub({
 			eventStreams.set(id, stream);
 		}
 		// The address goes into the source: another server under the same id starts again from its head.
-		stream.start(ready.baseUrl, ready.token, `${id} ${ready.baseUrl}`);
+		// This computer's daemon has a new port each start but the same history, so what it
+		// recorded while restarting (turns it cut off) is replayed.
+		stream.start(ready.baseUrl, ready.token, id === LOCAL_DAEMON ? id : `${id} ${ready.baseUrl}`);
 	},
 	onRemoved: (id) => {
 		eventStreams.get(id)?.stop();
 		eventStreams.delete(id);
+		serverUrls.delete(id);
 		notifier.removeDaemon(id);
 	},
 	onList: (list) => broadcast(IPC.daemonsChanged, list),
@@ -175,13 +186,13 @@ function dismissNotification(sessionId: string): void {
 	shown?.close();
 }
 
-function showNotification({ chat, title, body }: ChatNotice): void {
+function showNotification({ chat, title, body, silent }: ChatNotice): void {
 	dismissNotification(chat.sessionId);
 	if (!Notification.isSupported()) return;
-	const notification = new Notification({ title, body, icon: process.platform === "linux" ? windowIconPath() : undefined });
+	const notification = new Notification({ title, body, silent, icon: process.platform === "linux" ? windowIconPath() : undefined });
 	notifications.set(chat.sessionId, notification);
 	notification.on("click", () => {
-		dismissNotification(chat.sessionId);
+		notifier.seen(chat.sessionId);
 		showChat(chat);
 	});
 	notification.on("failed", (_event, error) => console.error("[notifications] could not show", error));
@@ -201,6 +212,17 @@ const notifier = new ChatNotifier({
 
 /** The chat a clicked notification asks for, until the main window takes it. */
 let chatToOpen: ChatToOpen | null = null;
+
+/** The chat each window shows, as its page reported. */
+const shownChats = new WeakMap<BrowserWindow, string | null>();
+
+/** Takes back the notification of the chat `win` shows, once the user has it in front of them. */
+function noteSeenChat(win: BrowserWindow): void {
+	// About to show another chat: the one on screen was not what the user came for.
+	if (win === mainWindow && chatToOpen) return;
+	const sessionId = shownChats.get(win);
+	if (sessionId && !win.isDestroyed() && win.isFocused()) notifier.seen(sessionId);
+}
 
 /** Brings a chat forward: its own window if it has one, else the main window (opened again if closed). */
 function showChat(chat: ChatToOpen): void {
@@ -397,11 +419,24 @@ ipcMain.handle(IPC.notificationsGet, (event) => {
 	return notificationSettings;
 });
 
-ipcMain.handle(IPC.notificationsSet, async (event, raw: unknown) => {
+// One change after another, each on top of the last: two windows can have Settings open.
+let savingNotifications: Promise<unknown> = Promise.resolve();
+
+ipcMain.handle(IPC.notificationsUpdate, (event, raw: unknown): Promise<NotificationSettings> => {
 	senderWindow(event);
-	const next = parseNotificationSettings(raw);
-	await writeFile(notificationsFile(), `${JSON.stringify(next, null, 2)}\n`);
-	notificationSettings = next;
+	const saved = savingNotifications.then(async () => {
+		const next = parseNotificationSettings(raw, notificationSettings);
+		await writeFile(notificationsFile(), `${JSON.stringify(next, null, 2)}\n`);
+		return (notificationSettings = next);
+	});
+	savingNotifications = saved.catch(() => {});
+	return saved;
+});
+
+ipcMain.handle(IPC.shownChat, (event, raw: unknown) => {
+	const win = senderWindow(event);
+	shownChats.set(win, typeof raw === "string" ? raw : null);
+	noteSeenChat(win);
 });
 
 ipcMain.handle(IPC.takeChatToOpen, (event) => {
@@ -769,6 +804,7 @@ function createAppWindow(options: { bounds: { x?: number; y?: number; width: num
 	win.on("leave-full-screen", publishState);
 	if (process.platform !== "darwin") win.setMenuBarVisibility(false);
 	win.on("closed", () => appWindows.delete(win));
+	win.on("focus", () => noteSeenChat(win));
 	// A move by the user (a drag by a drag region, Windows and macOS) runs
 	// from `will-move` to `moved`; the title bar's peek holds off meanwhile.
 	win.on("will-move", () => movingWindows.add(win));

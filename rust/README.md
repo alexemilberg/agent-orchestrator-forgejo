@@ -567,7 +567,8 @@ had chosen.
 **Notifications.** While no orc window is focused, the desktop app shows a
 system notification when a chat asks for approval or has a question, and when
 its work finishes or fails (not when you interrupt it). Clicking one opens the
-chat; one that no longer holds (answered, working again) is taken back. It
+chat; one that no longer holds (answered, working again) or whose chat you have
+opened since is taken back. It
 covers every connected daemon, for as long as the app runs. Settings →
 Notifications switches each kind off. `desktop/src/main/chat-notifier.ts`
 decides, from the change stream.

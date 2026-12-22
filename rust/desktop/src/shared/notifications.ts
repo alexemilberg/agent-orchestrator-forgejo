@@ -10,12 +10,12 @@ export interface NotificationSettings {
 
 export const DEFAULT_NOTIFICATIONS: NotificationSettings = { needsInput: true, finished: true };
 
-/** The settings from a file or the renderer; anything missing or malformed keeps its default. */
-export function parseNotificationSettings(raw: unknown): NotificationSettings {
+/** The settings from a file or the renderer; anything missing or malformed stays as in `base`. */
+export function parseNotificationSettings(raw: unknown, base = DEFAULT_NOTIFICATIONS): NotificationSettings {
 	const value = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
 	const read = (key: keyof NotificationSettings): boolean => {
 		const chosen = value[key];
-		return typeof chosen === "boolean" ? chosen : DEFAULT_NOTIFICATIONS[key];
+		return typeof chosen === "boolean" ? chosen : base[key];
 	};
 	return { needsInput: read("needsInput"), finished: read("finished") };
 }

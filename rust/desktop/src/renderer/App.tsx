@@ -190,6 +190,10 @@ export function App() {
 		return getBridge().onChatToOpen(take);
 	}, []);
 
+	// The chat on screen: its notification goes once this window is focused.
+	const shownChat = view.kind === "session" || view.kind === "plain" ? view.id : null;
+	useEffect(() => void getBridge().setShownChat(shownChat), [shownChat]);
+
 	/** Registers a folder (picked, browsed or just cloned) and opens its project. */
 	const registerProject: RegisterProject = async (daemonId, path, extra) => {
 		setAdding(true);

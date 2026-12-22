@@ -20,14 +20,14 @@ export function NotificationsSection() {
 		};
 	}, []);
 
-	const change = async (next: NotificationSettings) => {
-		const previous = settings;
-		setSettings(next);
+	const change = async (key: keyof NotificationSettings, on: boolean) => {
+		const put = (value: boolean) => setSettings((current) => current && { ...current, [key]: value });
+		put(on);
 		setError(null);
 		try {
-			await getBridge().setNotificationSettings(next);
+			await getBridge().updateNotificationSettings({ [key]: on });
 		} catch {
-			setSettings(previous);
+			put(!on);
 			setError("Could not save this choice.");
 		}
 	};
@@ -40,7 +40,7 @@ export function NotificationsSection() {
 						aria-label="Notify when a chat needs you"
 						disabled={!settings}
 						checked={settings?.needsInput ?? false}
-						onCheckedChange={(needsInput) => settings && void change({ ...settings, needsInput })}
+						onCheckedChange={(on) => void change("needsInput", on)}
 					/>
 				</SettingsRow>
 				<SettingsRow label="Finished" description="A chat finishes its work, or fails.">
@@ -48,7 +48,7 @@ export function NotificationsSection() {
 						aria-label="Notify when a chat finishes"
 						disabled={!settings}
 						checked={settings?.finished ?? false}
-						onCheckedChange={(finished) => settings && void change({ ...settings, finished })}
+						onCheckedChange={(on) => void change("finished", on)}
 					/>
 				</SettingsRow>
 			</SettingsGroup>

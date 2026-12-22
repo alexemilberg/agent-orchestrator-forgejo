@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChangeEvent } from "../shared/bridge";
-import { ChatNotifier, plainText, type ChatNotice } from "./chat-notifier";
+import { ChatNotifier, oneLine, plainText, type ChatNotice } from "./chat-notifier";
 
 const START = Date.parse("2026-01-01T10:00:00Z");
 const at = (ms: number) => new Date(START + ms).toISOString();
@@ -187,6 +187,98 @@ describe("ChatNotifier", () => {
 		expect(t.shown).toEqual([]);
 	});
 
+	it("tells about an approval while other output keeps coming", async () => {
+		const t = setup();
+		t.state.activities = [approval("a1", "npm install")];
+		for (let ms = 0; ms < 3_000; ms += 100) {
+			t.send("waiting_input", ms);
+			await vi.advanceTimersByTimeAsync(100);
+		}
+		expect(t.shown).toHaveLength(1);
+		// Paced: not a read per event (two requests a look).
+		expect(t.get.mock.calls.length).toBeLessThanOrEqual(8);
+	});
+
+	it("sees an approval that joined while it was reading", async () => {
+		const t = setup();
+		t.state.activities = [approval("a1", "npm install")];
+		t.send("waiting_input", 0);
+		t.get.mockImplementationOnce(async () => {
+			t.state.activities = [approval("a1", "npm install"), approval("a2", "git push")];
+			t.send("waiting_input", 300);
+			return { session: t.state.session };
+		});
+		await settle();
+		expect(t.shown.at(-1)?.body).toBe("Needs your approval: git push");
+	});
+
+	it("tells about a new chat whose setup failed", async () => {
+		const t = setup();
+		t.send("", 0, { type: "session_created", payload: {} });
+		t.state.turns = [turn("failed", 100, { errorMessage: "Could not create the worktree." })];
+		t.send("exited", 100);
+		await settle();
+		expect(t.shown.map((n) => n.body)).toEqual(["Failed: Could not create the worktree."]);
+	});
+
+	it("tells about work cut off by a daemon restart", async () => {
+		const t = setup();
+		t.send("active", 0);
+		t.state.turns = [turn("interrupted", 100, { failureCode: "DAEMON_RESTARTED", errorMessage: "The daemon stopped during this turn." })];
+		t.send("idle", 100);
+		await settle();
+		expect(t.shown.map((n) => n.body)).toEqual(["Failed: The daemon stopped during this turn."]);
+	});
+
+	it("reads again when the daemon did not answer, and gives up in the end", async () => {
+		const t = setup();
+		t.state.activities = [approval("a1", "npm install")];
+		t.get.mockResolvedValueOnce(null);
+		t.send("waiting_input", 0);
+		await settle();
+		expect(t.shown).toHaveLength(1);
+
+		t.send("active", 3_000);
+		t.get.mockResolvedValue(null);
+		t.send("idle", 4_000);
+		await vi.advanceTimersByTimeAsync(600_000);
+		const calls = t.get.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(t.get.mock.calls.length).toBe(calls);
+		expect(t.shown).toHaveLength(1);
+	});
+
+	it("moves on to the approval still open once the one shown is answered", async () => {
+		const t = setup();
+		t.state.activities = [approval("a1", "npm install"), approval("a2", "git push")];
+		t.send("waiting_input", 0);
+		await settle();
+		t.state.activities = [approval("a1", "npm install"), approval("a2", "git push", { status: "resolved" })];
+		t.send("waiting_input", 3_000);
+		await settle();
+		expect(t.shown.map((n) => [n.body, n.silent ?? false])).toEqual([
+			["Needs your approval: git push", false],
+			["Needs your approval: npm install", true],
+		]);
+		// Seen by the user: later changes do not bring it back.
+		t.notifier.seen("local:orc-1");
+		t.send("waiting_input", 6_000);
+		await settle();
+		expect(t.shown).toHaveLength(2);
+	});
+
+	it("shows commands as they are, and a reply without its markdown", async () => {
+		const t = setup();
+		t.state.activities = [approval("a1", "rm -rf src/__pycache__ src/**/*.pyc")];
+		t.send("waiting_input", 0);
+		await settle();
+		t.state.turns = [turn("completed", 100)];
+		t.state.messages = [{ role: "assistant", turnId: "t1", text: "## Summary\n\nAll tests pass." }];
+		t.send("idle", 100);
+		await settle();
+		expect(t.shown.map((n) => n.body)).toEqual(["Needs your approval: rm -rf src/__pycache__ src/**/*.pyc", "Finished: Summary All tests pass."]);
+	});
+
 	it("names a plain chat without a project, and one without a title", async () => {
 		const t = setup();
 		t.state.session = { displayName: " ", isTerminated: false };
@@ -195,6 +287,13 @@ describe("ChatNotifier", () => {
 		t.send("idle", 100, { projectId: "" });
 		await settle();
 		expect(t.shown).toEqual([{ chat: { projectId: "", sessionId: "local:orc-1" }, title: "Chat", body: "Finished" }]);
+	});
+});
+
+describe("oneLine", () => {
+	it("folds whitespace and cuts, nothing else", () => {
+		expect(oneLine(" a\n\tb __c__ ")).toBe("a b __c__");
+		expect([...oneLine("é".repeat(500))]).toHaveLength(180);
 	});
 });
 
