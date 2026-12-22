@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.30.0...orc-v0.31.0) (2026-12-22)
+
+
+### Features
+
+* **rust:** notify when a chat needs you or finishes ([ab7f8eb](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/ab7f8eb888a40a9d5dbaeb2e41487de491b41d20))
+
 ## [0.30.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.29.0...orc-v0.30.0) (2026-12-22)
 
 
