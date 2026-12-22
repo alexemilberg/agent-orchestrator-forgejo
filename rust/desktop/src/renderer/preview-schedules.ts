@@ -3,7 +3,7 @@
 // chat; they are recorded only.
 
 import type { DaemonRequest, DaemonResponse } from "../shared/bridge";
-import type { Schedule, ScheduleRun } from "./lib/schedules";
+import { isOver, type Schedule, type ScheduleRun } from "./lib/schedules";
 
 type Emit = (type: string, projectId: string) => void;
 
@@ -35,6 +35,8 @@ export function createPreviewSchedules(emit: Emit, projectIds: string[]) {
 		const deps = add({ projectId: first, name: "Dependency check", prompt: "Look for outdated dependencies and open a PR for safe bumps.", cron: "30 6 * * 1", permissionMode: "auto", nextRunAt: hoursAhead(40), lastRunAt: hoursAhead(-128) });
 		runs.set(deps, [{ id: ++runIds, scheduleId: deps, status: "failed", dueAt: hoursAhead(-128), firedAt: hoursAhead(-128), note: "The project folder is missing." }]);
 		add({ projectId: first, name: "Nightly flaky-test hunt", prompt: "Run the test suite three times and report flaky tests.", cron: "*/30 1-4 * * *", enabled: false });
+		const missed = add({ projectId: first, name: "Release notes", prompt: "Draft the release notes.", runAt: hoursAhead(-9), enabled: false });
+		runs.set(missed, [{ id: ++runIds, scheduleId: missed, status: "skipped", dueAt: hoursAhead(-9), firedAt: hoursAhead(-1), note: "Missed: the daemon was not running when this run was due." }]);
 	}
 	if (second) add({ projectId: second, name: "Check the deploy", prompt: "Is the deploy from this afternoon healthy?", runAt: hoursAhead(3), nextRunAt: hoursAhead(3), permissionMode: "default" });
 
@@ -72,9 +74,11 @@ export function createPreviewSchedules(emit: Emit, projectIds: string[]) {
 			}
 			if (req.method === "PATCH") {
 				const patch = (req.body ?? {}) as Partial<Schedule>;
+				const wasOver = isOver(s, new Date());
 				Object.assign(s, patch, { updatedAt: now() });
 				if (patch.cron) s.runAt = undefined;
 				if (patch.runAt) s.cron = undefined;
+				if (patch.enabled === undefined && (patch.cron || patch.runAt) && wasOver) s.enabled = true;
 				s.nextRunAt = s.enabled ? (s.runAt ?? s.nextRunAt ?? hoursAhead(24)) : undefined;
 				changed(s);
 				return reply(200, { schedule: s });

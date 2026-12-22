@@ -90,11 +90,25 @@ function localTime(d: Date): string {
 	return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** A new schedule's timetable: every weekday at 09:00, or once in an hour's time (on the hour). */
+function nextHour(now: Date): Date {
+	const at = new Date(now);
+	at.setHours(at.getHours() + 1, 0, 0, 0);
+	return at;
+}
+
+/** A new schedule's timetable: every weekday at 09:00. */
 export function defaultTiming(now: Date = new Date()): Timing {
-	const soon = new Date(now);
-	soon.setHours(soon.getHours() + 1, 0, 0, 0);
-	return { repeat: "weekdays", time: "09:00", date: localDate(soon), weekday: 1, minute: 0, cron: "0 9 * * 1-5" };
+	return { repeat: "weekdays", time: "09:00", date: localDate(nextHour(now)), weekday: 1, minute: 0, cron: "0 9 * * 1-5" };
+}
+
+/** `t` with another repeat. Once keeps the date and time if they are still ahead, else starts at the next whole hour. */
+export function withRepeat(t: Timing, repeat: Repeat, now: Date = new Date()): Timing {
+	const next = { ...t, repeat };
+	if (repeat !== "once" || t.repeat === "once") return next;
+	const trigger = triggerOf(next);
+	if ("runAt" in trigger && new Date(trigger.runAt) > now) return next;
+	const at = nextHour(now);
+	return { ...next, date: localDate(at), time: localTime(at) };
 }
 
 function parseTime(time: string): { h: number; m: number } | null {
@@ -205,20 +219,29 @@ export function formatWhen(iso: string, now: Date, locale?: string): string {
 	return `${date}, ${time}`;
 }
 
-/** What the list says about a schedule's next run. */
-export function nextRunLabel(s: Pick<Schedule, "enabled" | "nextRunAt" | "runAt" | "lastRunAt">, now: Date, locale?: string): string {
-	if (s.enabled && s.nextRunAt) return formatWhen(s.nextRunAt, now, locale);
-	if (s.runAt && s.lastRunAt) return "Done";
-	return "Off";
+/** Whether a one-off's time has passed: only a new time can turn it back on. */
+export function isOver(s: Pick<Schedule, "enabled" | "runAt">, now: Date): boolean {
+	return !s.enabled && s.runAt !== undefined && new Date(s.runAt) <= now;
 }
+
+/** What the list says about a schedule's next run. `lastRun` is its latest run, skipped ones included. */
+export function nextRunLabel(s: Pick<Schedule, "enabled" | "nextRunAt" | "runAt">, lastRun: Pick<ScheduleRun, "status"> | undefined, now: Date, locale?: string): string {
+	if (s.enabled && s.nextRunAt) return formatWhen(s.nextRunAt, now, locale);
+	if (!isOver(s, now) || !lastRun) return "Off";
+	return lastRun.status === "skipped" ? "Skipped" : lastRun.status === "failed" ? "Failed" : "Done";
+}
+
+/** The agent the daemon runs when a schedule names none. */
+export const DEFAULT_HARNESS = "claude-code";
 
 /** The fields that changed between a schedule and the dialog's values, for `PATCH`. */
 export function scheduleChanges(before: Schedule, after: ScheduleFields): Partial<ScheduleFields> {
 	const changes: Partial<ScheduleFields> = {};
 	if ((after.name ?? "") !== before.name && after.name) changes.name = after.name;
 	if (after.prompt !== before.prompt) changes.prompt = after.prompt;
-	if ((after.harness ?? "") !== (before.harness ?? "")) changes.harness = after.harness ?? "";
-	if ((after.permissionMode ?? "") !== (before.permissionMode ?? "")) changes.permissionMode = after.permissionMode ?? "";
+	// A schedule with no agent of its own runs the default one, which is what the dialog shows.
+	if (after.harness !== undefined && after.harness !== (before.harness || DEFAULT_HARNESS)) changes.harness = after.harness;
+	if (after.permissionMode !== undefined && after.permissionMode !== (before.permissionMode ?? "")) changes.permissionMode = after.permissionMode;
 	if (after.cron !== undefined && after.cron !== before.cron) changes.cron = after.cron;
 	if (after.runAt !== undefined && (!before.runAt || new Date(after.runAt).getTime() !== new Date(before.runAt).getTime())) changes.runAt = after.runAt;
 	if (after.timezone !== before.timezone) changes.timezone = after.timezone;

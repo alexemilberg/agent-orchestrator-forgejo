@@ -9,14 +9,19 @@
 //! Firing rules:
 //! - The next run is recorded before the prompt is sent, so a crash cannot
 //!   fire the same run twice.
-//! - A run more than [`MISSED_RUN_GRACE`] late (the daemon was down) is
-//!   skipped, not replayed; a schedule that missed many runs fires once.
+//! - Missed runs (the daemon was down) are not replayed: a schedule fires once,
+//!   for the latest time it missed, unless that is more than
+//!   [`MISSED_RUN_GRACE`] ago.
 //! - A schedule that starts new chats skips a run while the chat of its
 //!   previous run is still working or waiting for an approval.
+//! - A schedule that sends to a chat skips its runs while that chat is
+//!   archived or marked done, and resumes when the chat is reopened. Running
+//!   it by hand still sends, which reopens the chat like any message.
 //! - A schedule whose project was removed, or whose chat ended, turns off.
 
+use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use axum::Json;
@@ -45,6 +50,10 @@ pub const MISSED_RUN_GRACE: TimeDelta = TimeDelta::hours(6);
 /// The longest the scheduler sleeps before looking again.
 const MAX_SLEEP: Duration = Duration::from_secs(60);
 
+/// How long the scheduler waits before looking again when a schedule is still
+/// due after a pass (it could not be read or saved).
+const RETRY_DELAY: Duration = Duration::from_secs(5);
+
 /// How far in the past a one-off time may be when it is set (clock skew
 /// between a desktop and a remote daemon).
 const RUN_AT_SLACK: TimeDelta = TimeDelta::minutes(1);
@@ -61,9 +70,47 @@ pub struct Schedules {
     sessions: Arc<Sessions>,
     /// Wakes the scheduler when a schedule changes.
     wake: Notify,
-    /// Held while a schedule is changed or fired, so neither overwrites the other.
+    /// Held while a schedule is changed or a run recorded, so neither
+    /// overwrites the other. Not held while the prompt is sent: starting a
+    /// chat can take a while.
     lock: Mutex<()>,
+    /// Runs recorded but not finished sending: run id to schedule id.
+    sending: Arc<StdMutex<HashMap<i64, String>>>,
     me: Weak<Schedules>,
+}
+
+/// A run that was recorded and is to be sent.
+struct Started {
+    schedule: Schedule,
+    run: ScheduleRun,
+    sending: Sending,
+}
+
+/// Keeps a run in [`Schedules::sending`] until dropped.
+struct Sending {
+    runs: Arc<StdMutex<HashMap<i64, String>>>,
+    id: i64,
+}
+
+impl Sending {
+    fn new(runs: &Arc<StdMutex<HashMap<i64, String>>>, run: &ScheduleRun) -> Self {
+        runs.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run.id, run.schedule_id.clone());
+        Self {
+            runs: runs.clone(),
+            id: run.id,
+        }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 /// `POST /schedules`.
@@ -269,6 +316,33 @@ fn next_recurring(s: &Schedule, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
     next_cron_run(&cron, tz, after)
 }
 
+/// The latest time a schedule due since `due_at` should have fired by `now`:
+/// for a recurring one that missed several runs, the last of them.
+fn latest_due(s: &Schedule, due_at: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
+    let latest = || {
+        let cron = parse_cron(s.cron.as_deref()?).ok()?;
+        let tz = parse_timezone(&s.timezone).ok()?;
+        cron.find_previous_occurrence(&now.with_timezone(&tz), true)
+            .ok()
+            .map(|t| t.with_timezone(&Utc))
+    };
+    latest().map_or(due_at, |at| at.max(due_at))
+}
+
+/// How long to sleep when the earliest next run is `next`.
+fn sleep_for(next: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
+    match next.map(|at| (at - now).to_std()) {
+        Some(Ok(wait)) => wait.min(MAX_SLEEP),
+        // Still due after a pass: do not spin on it.
+        Some(Err(_)) => RETRY_DELAY,
+        None => MAX_SLEEP,
+    }
+}
+
+const SKIP_BUSY: &str = "The chat from the previous run is still working.";
+const SKIP_ARCHIVED: &str = "The chat is archived. Reopen it to resume.";
+const SKIP_DONE: &str = "The chat is marked done. Reopen it to resume.";
+
 /// What to do with a schedule that is due at `now`.
 #[derive(Debug, PartialEq, Eq)]
 enum Due {
@@ -276,11 +350,12 @@ enum Due {
     Skip(&'static str),
 }
 
-fn triage(due_at: DateTime<Utc>, now: DateTime<Utc>, previous_busy: bool) -> Due {
+/// `blocked`: why the schedule cannot run right now, if anything.
+fn triage(due_at: DateTime<Utc>, now: DateTime<Utc>, blocked: Option<&'static str>) -> Due {
     if now - due_at > MISSED_RUN_GRACE {
         Due::Skip("Missed: the daemon was not running when this run was due.")
-    } else if previous_busy {
-        Due::Skip("The chat from the previous run is still working.")
+    } else if let Some(why) = blocked {
+        Due::Skip(why)
     } else {
         Due::Fire
     }
@@ -394,6 +469,7 @@ impl Schedules {
             sessions,
             wake: Notify::new(),
             lock: Mutex::new(()),
+            sending: Arc::default(),
             me: me.clone(),
         })
     }
@@ -560,14 +636,16 @@ impl Schedules {
         if let Some(tz) = input.timezone {
             s.timezone = tz.trim().to_string();
         }
+        let now = Utc::now();
+        let new_trigger = s.cron != before.cron || s.run_at != before.run_at;
         if let Some(enabled) = input.enabled {
             s.enabled = enabled;
+        } else if new_trigger && before.run_at.is_some_and(|at| at <= now) {
+            // A one-off whose time has passed is off because it is over, not
+            // because it was turned off: a new time puts it back on.
+            s.enabled = true;
         }
-        let rearm = s.cron != before.cron
-            || s.run_at != before.run_at
-            || s.timezone != before.timezone
-            || s.enabled != before.enabled;
-        let now = Utc::now();
+        let rearm = new_trigger || s.timezone != before.timezone || s.enabled != before.enabled;
         if rearm {
             s.next_run_at = arm(&s, now)?;
         }
@@ -648,10 +726,13 @@ impl Schedules {
     /// `POST /schedules/{id}/run`: fires the schedule now, off its timetable
     /// (when it fires next does not change).
     pub async fn run_now(&self, id: &str) -> Result<Value, ApiError> {
-        let _guard = self.lock.lock().await;
-        let s = self.load(id).await?;
-        let now = Utc::now();
-        Ok(run_view(&self.fire(s, now, now, false).await?))
+        let started = {
+            let _guard = self.lock.lock().await;
+            let s = self.load(id).await?;
+            let now = Utc::now();
+            self.begin(s, now, now, false).await?
+        };
+        Ok(run_view(&self.send(started).await?))
     }
 
     /// Fires (or skips) every schedule due at `now`. Returns the runs.
@@ -665,16 +746,22 @@ impl Schedules {
         };
         let mut runs = Vec::new();
         for s in due {
-            let _guard = self.lock.lock().await;
+            let guard = self.lock.lock().await;
             // Read again under the lock: it may have been changed or deleted.
             let s = match self.load(&s.id).await {
                 Ok(s) if s.enabled && s.next_run_at.is_some_and(|at| at <= now) => s,
                 _ => continue,
             };
-            let due_at = s.next_run_at.unwrap_or(now);
-            let busy = self.previous_run_busy(&s).await;
-            let result = match triage(due_at, now, busy) {
-                Due::Fire => self.fire(s, due_at, now, true).await,
+            let due_at = latest_due(&s, s.next_run_at.unwrap_or(now), now);
+            let blocked = self.blocked(&s).await;
+            let result = match triage(due_at, now, blocked) {
+                Due::Fire => match self.begin(s, due_at, now, true).await {
+                    Ok(started) => {
+                        drop(guard);
+                        self.send(started).await
+                    }
+                    Err(err) => Err(err),
+                },
                 Due::Skip(why) => self.skip(s, due_at, now, why).await,
             };
             match result {
@@ -685,11 +772,34 @@ impl Schedules {
         runs
     }
 
-    /// Whether the chat a new-chat schedule last started is still at work.
-    async fn previous_run_busy(&self, s: &Schedule) -> bool {
-        if s.session_id.is_some() {
-            // Messages to one chat queue up behind each other.
-            return false;
+    /// Why a due schedule should not run now: the chat it sends to is put
+    /// away, or the chat it last started is still at work.
+    async fn blocked(&self, s: &Schedule) -> Option<&'static str> {
+        if let Some(sid) = s.session_id.clone() {
+            // Messages to one chat queue up behind each other, so a busy one
+            // is fine. An ended one is not skipped: the run fails and turns
+            // the schedule off.
+            let session = self
+                .store
+                .read(move |c| session_store::get(c, &sid))
+                .await
+                .ok()
+                .flatten()
+                .filter(|chat| !chat.is_terminated)?;
+            return if session.ends_at.is_some() {
+                Some(SKIP_DONE)
+            } else {
+                session.done_at.is_some().then_some(SKIP_ARCHIVED)
+            };
+        }
+        let starting = self
+            .sending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|id| *id == s.id);
+        if starting {
+            return Some(SKIP_BUSY);
         }
         let id = s.id.clone();
         let session = self
@@ -706,13 +816,14 @@ impl Schedules {
             .await
             .ok()
             .flatten();
-        session.is_some_and(|s| {
+        let busy = session.is_some_and(|s| {
             !s.is_terminated
                 && matches!(
                     s.activity_state.as_str(),
                     activity::STARTING | activity::ACTIVE | activity::WAITING_INPUT
                 )
-        })
+        });
+        busy.then_some(SKIP_BUSY)
     }
 
     /// Moves a due schedule past this run: to its next time, or off for a one-off.
@@ -755,16 +866,16 @@ impl Schedules {
         Ok(run)
     }
 
-    /// Sends the schedule's prompt. With `advance`, first moves the schedule
-    /// to its next time and records the run, so a crash mid-way cannot send
-    /// it twice.
-    async fn fire(
+    /// Records a run before it is sent, so a crash mid-way cannot send it
+    /// twice; with `advance`, also moves the schedule to its next time. Call
+    /// with the lock held, and release it before [`Self::send`].
+    async fn begin(
         &self,
         mut s: Schedule,
         due_at: DateTime<Utc>,
         now: DateTime<Utc>,
         advance: bool,
-    ) -> Result<ScheduleRun, ApiError> {
+    ) -> Result<Started, ApiError> {
         if advance {
             Self::advance(&mut s, now);
         }
@@ -780,7 +891,7 @@ impl Schedules {
             note: String::new(),
         };
         let saved = s.clone();
-        let (mut run, _) = self
+        let (run, _) = self
             .store
             .write(move |c| {
                 store::save(c, &saved)?;
@@ -789,7 +900,21 @@ impl Schedules {
             })
             .await
             .map_err(internal)?;
+        let sending = Sending::new(&self.sending, &run);
+        Ok(Started {
+            schedule: s,
+            run,
+            sending,
+        })
+    }
 
+    /// Sends a recorded run's prompt and stores how it went.
+    async fn send(&self, started: Started) -> Result<ScheduleRun, ApiError> {
+        let Started {
+            schedule: s,
+            mut run,
+            sending: _sending,
+        } = started;
         let outcome = match &s.session_id {
             Some(sid) => self
                 .sessions
@@ -839,6 +964,9 @@ impl Schedules {
         }
         let finished = run.clone();
         let id = s.id.clone();
+        // An edit reads and writes the schedule under the lock: without it
+        // here, the edit could put back what this turns off.
+        let _guard = self.lock.lock().await;
         self.store
             .write(move |c| {
                 store::finish_run(
@@ -888,10 +1016,7 @@ impl Schedules {
                     .await
                     .ok()
                     .flatten();
-                let sleep = next
-                    .map(|at| (at - Utc::now()).to_std().unwrap_or(Duration::ZERO))
-                    .unwrap_or(MAX_SLEEP)
-                    .min(MAX_SLEEP);
+                let sleep = sleep_for(next, Utc::now());
                 tokio::select! {
                     _ = tokio::time::sleep(sleep) => {}
                     _ = me.wake.notified() => {}
@@ -1037,16 +1162,57 @@ mod tests {
     #[test]
     fn late_or_overlapping_runs_are_skipped() {
         let now = utc(2026, 12, 20, 12, 0);
-        assert_eq!(triage(now - TimeDelta::minutes(5), now, false), Due::Fire);
-        assert_eq!(triage(now - TimeDelta::hours(5), now, false), Due::Fire);
+        assert_eq!(triage(now - TimeDelta::minutes(5), now, None), Due::Fire);
+        assert_eq!(triage(now - TimeDelta::hours(5), now, None), Due::Fire);
         assert!(matches!(
-            triage(now - TimeDelta::hours(7), now, false),
+            triage(now - TimeDelta::hours(7), now, None),
             Due::Skip(why) if why.starts_with("Missed")
         ));
-        assert!(matches!(
-            triage(now, now, true),
-            Due::Skip(why) if why.contains("still working")
-        ));
+        assert_eq!(triage(now, now, Some(SKIP_BUSY)), Due::Skip(SKIP_BUSY));
+    }
+
+    #[test]
+    fn a_long_outage_is_measured_from_the_latest_missed_run() {
+        // Hourly, down since 03:00: the 12:00 run is only 20 minutes late.
+        let now = utc(2026, 12, 20, 12, 20);
+        let hourly = schedule(Some("0 * * * *"), None);
+        let due = latest_due(&hourly, utc(2026, 12, 20, 3, 0), now);
+        assert_eq!(due, utc(2026, 12, 20, 12, 0));
+        assert_eq!(triage(due, now, None), Due::Fire);
+
+        // Daily at 03:00, down for days: today's run is too late as well.
+        let daily = schedule(Some("0 3 * * *"), None);
+        let due = latest_due(&daily, utc(2026, 12, 17, 3, 0), now);
+        assert_eq!(due, utc(2026, 12, 20, 3, 0));
+        assert!(matches!(triage(due, now, None), Due::Skip(_)));
+
+        // Due this very minute, and in the schedule's own timezone.
+        let mut stockholm = schedule(Some("0 9 * * *"), None);
+        stockholm.timezone = "Europe/Stockholm".into();
+        let nine = utc(2026, 12, 20, 8, 0);
+        assert_eq!(latest_due(&stockholm, nine, nine), nine);
+        let due = latest_due(&stockholm, utc(2026, 12, 18, 8, 0), now);
+        assert_eq!(due, nine);
+
+        // A one-off has only its own time.
+        let at = utc(2026, 12, 20, 1, 0);
+        assert_eq!(latest_due(&schedule(None, Some(at)), at, now), at);
+    }
+
+    #[test]
+    fn the_scheduler_never_spins() {
+        let now = utc(2026, 12, 20, 12, 0);
+        assert_eq!(sleep_for(None, now), MAX_SLEEP);
+        assert_eq!(
+            sleep_for(Some(now + TimeDelta::seconds(9)), now),
+            Duration::from_secs(9)
+        );
+        assert_eq!(sleep_for(Some(now + TimeDelta::days(1)), now), MAX_SLEEP);
+        // Still due after a pass, so it could not be moved on.
+        assert_eq!(
+            sleep_for(Some(now - TimeDelta::minutes(1)), now),
+            RETRY_DELAY
+        );
     }
 
     fn schedule(cron: Option<&str>, run_at: Option<DateTime<Utc>>) -> Schedule {

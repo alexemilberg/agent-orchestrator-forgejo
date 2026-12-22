@@ -10,7 +10,7 @@ import type { ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
 import type { SchedulesState } from "../hooks";
 import { api } from "../lib/api";
-import { describeTrigger, localTimezone, nextRunLabel, type Schedule, type ScheduleRun } from "../lib/schedules";
+import { describeTrigger, isOver, localTimezone, nextRunLabel, type Schedule, type ScheduleRun } from "../lib/schedules";
 import { Page } from "./PageLayout";
 import { openScheduleDialog } from "./ScheduleDialog";
 import { sessionTitle } from "./SessionStatus";
@@ -96,7 +96,8 @@ export function SchedulesPage({
 								divider={i > 0}
 								trigger={trigger}
 								detail={[s.cron && s.timezone !== localTimezone() ? s.timezone : null, project?.name ?? "Removed project", where, s.sessionId ? `to ${target ? sessionTitle(target) : "a chat"}` : null].filter(Boolean).join(" · ")}
-								next={nextRunLabel(s, now)}
+								next={nextRunLabel(s, lastRuns.get(s.id), now)}
+								over={isOver(s, now)}
 								lastRun={lastRuns.get(s.id)}
 								onEdit={() => openScheduleDialog({ schedule: s, session: target })}
 								onToggle={(on) => void act(on ? "turn the schedule on" : "turn the schedule off", () => api.updateSchedule(s.id, { enabled: on }))}
@@ -126,6 +127,7 @@ function ScheduleRow({
 	trigger,
 	detail,
 	next,
+	over,
 	lastRun,
 	onEdit,
 	onToggle,
@@ -138,6 +140,8 @@ function ScheduleRow({
 	trigger: { text: string; cron?: string };
 	detail: string;
 	next: string;
+	/** A one-off whose time has passed: it needs a new time, not the switch. */
+	over: boolean;
 	lastRun?: ScheduleRun;
 	onEdit: () => void;
 	onToggle: (on: boolean) => void;
@@ -146,7 +150,6 @@ function ScheduleRow({
 	onOpenRun: (run: ScheduleRun) => void;
 }) {
 	const failed = lastRun?.status === "failed" || lastRun?.status === "skipped";
-	const finishedOnce = !s.enabled && s.runAt && s.lastRunAt;
 	return (
 		<li className={cn("flex items-center gap-3 py-2 pr-2 pl-1", divider && "border-t border-border")}>
 			<Pressable onClick={onEdit} className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-2 py-1 text-left outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring">
@@ -166,7 +169,7 @@ function ScheduleRow({
 				<span className={cn("min-w-24 text-right text-label tabular-nums", s.enabled ? "text-foreground" : "text-muted-foreground")} title={s.nextRunAt ? `Next run ${new Date(s.nextRunAt).toLocaleString()}` : undefined}>
 					{next}
 				</span>
-				<Switch aria-label={`${s.enabled ? "Turn off" : "Turn on"} ${s.name}`} checked={s.enabled} disabled={Boolean(finishedOnce)} onCheckedChange={onToggle} />
+				<Switch aria-label={`${s.enabled ? "Turn off" : "Turn on"} ${s.name}`} checked={s.enabled} disabled={over} title={over ? "Edit it to pick a new time" : undefined} onCheckedChange={onToggle} />
 				<OptionMenu>
 					<DropdownMenuPrimitive.Trigger asChild>
 						<Button variant="quiet" size="icon-xs" aria-label={`${s.name} actions`} title="Actions">
