@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.31.0...orc-v0.32.0) (2026-12-23)
+
+
+### Features
+
+* **rust:** highlight diffs and open a commit's diff in a tab ([d2c7441](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d2c7441a980bdcaa4ed87a6fc181bc7825294c2e))
+* **rust:** highlight diffs and open a commit's diff in a tab ([b1f5e79](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/b1f5e7902d1ad2e6cf3408ab3dac9f6b01a584b0))
+
 ## [0.31.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.30.0...orc-v0.31.0) (2026-12-22)
 
 
