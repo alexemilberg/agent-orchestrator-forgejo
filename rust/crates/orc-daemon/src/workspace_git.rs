@@ -5,6 +5,10 @@
 //!   list).
 //! - `GET /api/v1/sessions/{id}/workspace/git/file?path=`: one uncommitted
 //!   file's text at `HEAD` and now.
+//! - `GET /api/v1/sessions/{id}/workspace/git/commit?sha=`: one commit's
+//!   message and the files it changed.
+//! - `GET /api/v1/sessions/{id}/workspace/git/commit/file?sha=&path=`: one of
+//!   those files' text before and after the commit.
 //!
 //! Only reads: no fetch, and no optional locks, so it never gets in the way of
 //! the agent's own git commands. The base is as fresh as the last fetch.
@@ -77,18 +81,32 @@ pub struct Overview {
     pub commits_total: usize,
 }
 
-/// One uncommitted file's text before and after.
+/// One commit and what it changed, compared with its first parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDetail {
+    #[serde(flatten)]
+    pub commit: Commit,
+    /// The message after the subject; may be empty.
+    pub body: String,
+    /// It has more than one parent.
+    pub merge: bool,
+    pub files: Vec<ChangedFile>,
+    pub files_total: usize,
+}
+
+/// One file's text before and after, uncommitted or in a commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
     pub path: String,
-    /// As in [`ChangedFile`]; absent when the file has no uncommitted change.
+    /// As in [`ChangedFile`]; absent when the file did not change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<&'static str>,
-    /// The text at `HEAD`; absent for a new file, or when omitted.
+    /// The text at `HEAD`, or before the commit; absent for a new file, or when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_text: Option<String>,
-    /// The text now; absent for a deleted file, or when omitted.
+    /// The text now, or after the commit; absent for a deleted file, or when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_text: Option<String>,
     /// Binary, too large, or not a regular file.
@@ -138,18 +156,8 @@ pub async fn file_change(dir: &Path, path: &str) -> Result<FileChange, String> {
     out.status = Some(file.status);
 
     let before = file.old_path.as_deref().unwrap_or(path);
-    let object = format!("HEAD:{before}");
     // Not at HEAD: a new file.
-    let old = match git::output(dir, &["cat-file", "-s", &object]).await {
-        None => Ok(None),
-        Some(size) if size.parse().is_ok_and(|n: usize| n <= MAX_FILE_TEXT) => {
-            match git::run_raw(dir, &["cat-file", "blob", &object], TIMEOUT).await {
-                Ok(bytes) => text(bytes).map(Some),
-                Err(_) => Err(()),
-            }
-        }
-        Some(_) => Err(()),
-    };
+    let old = blob(dir, &format!("HEAD:{before}")).await;
     let full = dir.join(path);
     let new = tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&full) {
         Err(_) => Ok(None),
@@ -165,6 +173,190 @@ pub async fn file_change(dir: &Path, path: &str) -> Result<FileChange, String> {
         _ => out.omitted = true,
     }
     Ok(out)
+}
+
+/// A commit's message and files; `None` when the repository has no such commit.
+pub async fn commit(dir: &Path, sha: &str) -> Result<Option<CommitDetail>, String> {
+    let Some(sha) = resolve_commit(dir, sha).await? else {
+        return Ok(None);
+    };
+    let show = [
+        "show",
+        "--no-patch",
+        "--no-show-signature",
+        "--no-color",
+        "--format=%an%x1f%cI%x1f%P%x1f%s%x1f%b",
+        &sha,
+        "--",
+    ];
+    let (message, names, counts) = tokio::join!(
+        git::run(dir, &show, TIMEOUT),
+        commit_changes(dir, &sha, "--name-status"),
+        commit_changes(dir, &sha, "--numstat"),
+    );
+    let message = message?;
+    let mut fields = message.splitn(5, '\x1f');
+    let mut field = || fields.next().unwrap_or("").to_string();
+    let (author, at, parents, subject, body) = (field(), field(), field(), field(), field());
+    let counts = parse_numstat(&counts?);
+    let mut files = parse_name_status(&names?);
+    for file in &mut files {
+        if let Some((additions, deletions)) = counts.get(&file.path) {
+            (file.additions, file.deletions) = (Some(*additions), Some(*deletions));
+        }
+    }
+    let files_total = files.len();
+    files.truncate(MAX_FILES);
+    Ok(Some(CommitDetail {
+        commit: Commit {
+            sha,
+            subject,
+            author,
+            at,
+            additions: counts.values().map(|c| c.0).sum(),
+            deletions: counts.values().map(|c| c.1).sum(),
+        },
+        body: body.trim_end().to_string(),
+        merge: parents.contains(' '),
+        files,
+        files_total,
+    }))
+}
+
+/// One file's change in a commit; `None` when the repository has no such commit.
+pub async fn commit_file_change(
+    dir: &Path,
+    sha: &str,
+    path: &str,
+) -> Result<Option<FileChange>, String> {
+    let Some(sha) = resolve_commit(dir, sha).await? else {
+        return Ok(None);
+    };
+    let names = commit_changes(dir, &sha, "--name-status").await?;
+    let mut out = FileChange {
+        path: path.to_string(),
+        status: None,
+        old_text: None,
+        new_text: None,
+        omitted: false,
+    };
+    let Some(file) = parse_name_status(&names)
+        .into_iter()
+        .find(|f| f.path == path)
+    else {
+        return Ok(Some(out));
+    };
+    out.status = Some(file.status);
+    let before = format!("{sha}^1:{}", file.old_path.as_deref().unwrap_or(path));
+    let after = format!("{sha}:{path}");
+    let (had, has) = (file.status != "added", file.status != "deleted");
+    let (old, new) = tokio::join!(
+        async {
+            if had {
+                blob(dir, &before).await
+            } else {
+                Ok(None)
+            }
+        },
+        async {
+            if has {
+                blob(dir, &after).await
+            } else {
+                Ok(None)
+            }
+        },
+    );
+    match (old, new) {
+        // A side that should be there but is not a file: a submodule.
+        (Ok(old), Ok(new)) if old.is_some() == had && new.is_some() == has => {
+            out.old_text = old;
+            out.new_text = new;
+        }
+        _ => out.omitted = true,
+    }
+    Ok(Some(out))
+}
+
+/// The full id of the one commit whose id starts with `sha`. Only ids are
+/// looked at, so a branch with a hex name is never taken for a commit.
+async fn resolve_commit(dir: &Path, sha: &str) -> Result<Option<String>, String> {
+    if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let prefix = format!("--disambiguate={sha}");
+    let objects = git::run(dir, &["rev-parse", &prefix], TIMEOUT).await?;
+    let mut found = None;
+    for object in objects.lines() {
+        if git::run(dir, &["cat-file", "-t", object], TIMEOUT).await? != "commit" {
+            continue;
+        }
+        if found.is_some() {
+            return Ok(None);
+        }
+        found = Some(object.to_string());
+    }
+    Ok(found)
+}
+
+/// `git diff-tree -z` of a commit against its first parent (or nothing, for
+/// a first commit), in `format`.
+async fn commit_changes(dir: &Path, sha: &str, format: &str) -> Result<String, String> {
+    let parents = git::run(dir, &["rev-parse", &format!("{sha}^@")], TIMEOUT).await?;
+    let mut args = vec![
+        "diff-tree",
+        "-r",
+        "-z",
+        "--find-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        format,
+    ];
+    match parents.lines().next() {
+        Some(parent) => args.extend([parent, sha]),
+        None => args.extend(["--root", "--no-commit-id", sha]),
+    }
+    args.push("--");
+    git::run(dir, &args, TIMEOUT).await
+}
+
+/// `--name-status -z`, in git's order (by path).
+fn parse_name_status(out: &str) -> Vec<ChangedFile> {
+    let mut files = Vec::new();
+    let mut entries = out.split('\0');
+    while let (Some(kind), Some(path)) = (entries.next(), entries.next()) {
+        let (status, path, old_path) = match kind.as_bytes().first() {
+            Some(b'R') => match entries.next() {
+                Some(new) => ("renamed", new, Some(path.to_string())),
+                None => break,
+            },
+            Some(b'A') => ("added", path, None),
+            Some(b'D') => ("deleted", path, None),
+            _ => ("modified", path, None),
+        };
+        files.push(ChangedFile {
+            path: path.to_string(),
+            old_path,
+            status,
+            additions: None,
+            deletions: None,
+        });
+    }
+    files
+}
+
+/// The text of a file git has stored (`<commit>:<path>`): `None` when there is
+/// none, an error when it is binary or over [`MAX_FILE_TEXT`].
+async fn blob(dir: &Path, object: &str) -> Result<Option<String>, ()> {
+    let Some(size) = git::output(dir, &["cat-file", "-s", object]).await else {
+        return Ok(None);
+    };
+    if !size.parse().is_ok_and(|n: usize| n <= MAX_FILE_TEXT) {
+        return Err(());
+    }
+    let bytes = git::run_raw(dir, &["cat-file", "blob", object], TIMEOUT)
+        .await
+        .map_err(|_| ())?;
+    text(bytes).map(Some)
 }
 
 /// A regular text file of at most [`MAX_FILE_TEXT`]. A link is never followed:
@@ -542,6 +734,118 @@ mod tests {
             let none = file_change(&dir, path).await.unwrap();
             assert_eq!((none.status, none.new_text), (None, None), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn reads_a_commit_and_its_files() {
+        let (_tmp, dir) = repo();
+        let root = git(&dir, &["rev-parse", "HEAD"]);
+        write(&dir, "a.txt", "one\n2\n");
+        write(&dir, "sub/new.txt", "x\n");
+        write(&dir, "blob.bin", "a\0b");
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        git(&dir, &["mv", "old name.txt", "new name.txt"]);
+        git(&dir, &["add", "-A"]);
+        git(
+            &dir,
+            &["commit", "-q", "-m", "feat: many", "-m", "Why.\n\nMore."],
+        );
+        let sha = git(&dir, &["rev-parse", "HEAD"]);
+        // Later work is not part of it.
+        write(&dir, "a.txt", "later\n");
+
+        let c = commit(&dir, &sha[..10]).await.unwrap().unwrap();
+        assert_eq!((c.commit.sha.as_str(), c.merge), (sha.as_str(), false));
+        assert_eq!(c.commit.subject, "feat: many");
+        assert_eq!(c.body, "Why.\n\nMore.");
+        assert_eq!((c.commit.additions, c.commit.deletions), (2, 2));
+        let files: Vec<_> = c
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.status, f.additions, f.deletions))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("a.txt", "modified", Some(1), Some(1)),
+                ("blob.bin", "added", None, None),
+                ("gone.txt", "deleted", Some(0), Some(1)),
+                ("new name.txt", "renamed", Some(0), Some(0)),
+                ("sub/new.txt", "added", Some(1), Some(0)),
+            ]
+        );
+        assert_eq!(c.files[3].old_path.as_deref(), Some("old name.txt"));
+
+        let file = async |path: &str| {
+            let f = commit_file_change(&dir, &sha, path).await.unwrap().unwrap();
+            (f.status, f.old_text, f.new_text, f.omitted)
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            file("a.txt").await,
+            (
+                Some("modified"),
+                some("one\ntwo\n"),
+                some("one\n2\n"),
+                false
+            )
+        );
+        assert_eq!(
+            file("gone.txt").await,
+            (Some("deleted"), some("bye\n"), None, false)
+        );
+        assert_eq!(
+            file("sub/new.txt").await,
+            (Some("added"), None, some("x\n"), false)
+        );
+        let renamed = file("new name.txt").await;
+        assert!(renamed.1.is_some() && renamed.1 == renamed.2);
+        assert_eq!(file("blob.bin").await, (Some("added"), None, None, true));
+        assert_eq!(file("nope.txt").await, (None, None, None, false));
+
+        // The first commit adds everything.
+        let c = commit(&dir, &root).await.unwrap().unwrap();
+        assert_eq!(c.files_total, 3);
+        assert!(c.files.iter().all(|f| f.status == "added"));
+        let a = commit_file_change(&dir, &root, "a.txt").await.unwrap();
+        assert_eq!(a.unwrap().new_text.as_deref(), Some("one\ntwo\n"));
+
+        // A branch named like the start of the id does not hide the commit,
+        // nor is one taken for a commit that does not exist.
+        git(&dir, &["branch", &sha[..8], &root]);
+        git(&dir, &["branch", "0123456789", &root]);
+        let c = commit(&dir, &sha[..8]).await.unwrap().unwrap();
+        assert_eq!(c.commit.sha, sha);
+        // A tree has an id too, but is no commit.
+        let tree = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        assert_eq!(commit(&dir, &tree).await.unwrap(), None);
+        // Git failing is not "no such commit".
+        let elsewhere = dir.join("missing");
+        assert!(commit(&elsewhere, &sha).await.is_err());
+
+        // Only a commit's id is accepted.
+        for bad in ["", "HEAD", "work", "--all", "0123456789"] {
+            assert_eq!(commit(&dir, bad).await.unwrap(), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn compares_a_merge_with_its_first_parent() {
+        let (_tmp, dir) = repo();
+        write(&dir, "b.txt", "b\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "mine"]);
+        git(&dir, &["checkout", "-q", "trunk"]);
+        write(&dir, "c.txt", "c\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "theirs"]);
+        git(&dir, &["checkout", "-q", "work"]);
+        git(&dir, &["merge", "-q", "--no-edit", "trunk"]);
+        let sha = git(&dir, &["rev-parse", "HEAD"]);
+        let c = commit(&dir, &sha).await.unwrap().unwrap();
+        assert!(c.merge);
+        let paths: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["c.txt"]);
     }
 
     #[tokio::test]

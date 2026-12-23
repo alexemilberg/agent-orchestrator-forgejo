@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CircleAlert, LoaderCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { FileEdit } from "../../shared/bridge";
 import { api } from "../lib/api";
 import { scopeLabel, type DiffTab } from "../lib/chat-tabs";
+import { diffEdits, type DiffedEdit } from "../lib/diffed-edit";
 import { feedTime } from "../lib/inspector";
-import { gitErrorText, uncommittedEdits } from "../lib/workspace-git";
-import { countChanges, diffLines, withContext, type DiffLine } from "../lib/line-diff";
+import { fileChangeEdits, gitErrorText, unchangedNote } from "../lib/workspace-git";
+import { countChanges } from "../lib/line-diff";
 import { ChangeCounts } from "./ChangeMarks";
+import { DiffLines, DiffNote } from "./DiffLines";
 
 const STATUS_WORD: Record<string, string> = { added: "Created", deleted: "Deleted", modified: "Edited" };
 
@@ -21,7 +22,7 @@ const STATUS_WORD: Record<string, string> = { added: "Created", deleted: "Delete
  * `refreshKey` changes when the chat's edits do, to load them again.
  */
 export function FileDiffView({ sessionId, tab, refreshKey }: { sessionId: string; tab: DiffTab; refreshKey: string }) {
-	const [data, setData] = useState<FileEdit[] | null>(null);
+	const [data, setData] = useState<DiffedEdit[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -29,14 +30,15 @@ export function FileDiffView({ sessionId, tab, refreshKey }: { sessionId: string
 		const load = async () => {
 			if (tab.uncommitted) {
 				const res = await api.getWorkspaceFile(sessionId, tab.path);
-				return res.ok ? { edits: uncommittedEdits(res.data) } : { error: gitErrorText(res.error) };
+				return res.ok ? { edits: fileChangeEdits(res.data) } : { error: gitErrorText(res.error) };
 			}
 			const res = await api.getFileDiff(sessionId, tab.path, tab.turnId);
 			return res.ok ? { edits: res.data.edits } : { error: res.error.message };
 		};
 		void load().then((res) => {
 			if (!current) return;
-			if (res.edits) setData(res.edits);
+			const edits = res.edits;
+			if (edits) setData((previous) => diffEdits(edits, tab.path, previous ?? []));
 			setError(res.error ?? null);
 		});
 		return () => {
@@ -44,7 +46,7 @@ export function FileDiffView({ sessionId, tab, refreshKey }: { sessionId: string
 		};
 	}, [sessionId, tab.path, tab.turnId, tab.uncommitted, refreshKey]);
 
-	const edits = useMemo(() => (data ?? []).map((edit) => ({ edit, lines: edit.omitted ? null : diffLines(edit.oldText ?? "", edit.newText ?? "") })), [data]);
+	const edits = useMemo(() => data ?? [], [data]);
 	const total = useMemo(() => {
 		const all = edits.flatMap(({ lines }) => lines ?? []);
 		return countChanges(all);
@@ -66,25 +68,25 @@ export function FileDiffView({ sessionId, tab, refreshKey }: { sessionId: string
 			</div>
 			<div className="min-h-0 flex-1 overflow-auto">
 				{error ? (
-					<Note>
+					<DiffNote>
 						<span role="alert" className="flex items-center gap-2 text-destructive">
 							<CircleAlert aria-hidden size={14} className="shrink-0" />
 							{error}
 						</span>
-					</Note>
+					</DiffNote>
 				) : !data ? (
-					<Note>
+					<DiffNote>
 						<span role="status" className="flex items-center gap-2">
 							<LoaderCircle aria-hidden size={14} className="animate-spin motion-reduce:animate-none" />
 							Loading the diff
 						</span>
-					</Note>
+					</DiffNote>
 				) : edits.length === 0 ? (
-					<Note>{tab.uncommitted ? "This file has no uncommitted changes." : "No edits to this file were recorded."}</Note>
+					<DiffNote>{tab.uncommitted ? "This file has no uncommitted changes." : "No edits to this file were recorded."}</DiffNote>
 				) : (
 					<div className="w-max min-w-full pb-6 font-mono text-caption leading-5">
-						{edits.map(({ edit, lines }, i) => (
-							<EditHunk key={`${edit.activityId}:${i}`} edit={edit} lines={lines} index={i} count={edits.length} uncommitted={tab.uncommitted} />
+						{edits.map((diff, i) => (
+							<EditHunk key={`${diff.edit.activityId}:${i}`} diff={diff} index={i} count={edits.length} uncommitted={tab.uncommitted} />
 						))}
 					</div>
 				)}
@@ -93,12 +95,8 @@ export function FileDiffView({ sessionId, tab, refreshKey }: { sessionId: string
 	);
 }
 
-function Note({ children }: { children: ReactNode }) {
-	return <div className="px-4 py-3 text-label text-muted-foreground">{children}</div>;
-}
-
-function EditHunk({ edit, lines, index, count, uncommitted = false }: { edit: FileEdit; lines: DiffLine[] | null; index: number; count: number; uncommitted?: boolean }) {
-	const rows = lines ? withContext(lines) : null;
+function EditHunk({ diff, index, count, uncommitted = false }: { diff: DiffedEdit; index: number; count: number; uncommitted?: boolean }) {
+	const { edit, lines } = diff;
 	const counts = lines ? countChanges(lines) : null;
 	// Of the agent's edits, only a created or deleted file's text is the whole file, so only its numbers are the file's.
 	const numbers = uncommitted || edit.status === "added" || edit.status === "deleted";
@@ -113,38 +111,12 @@ function EditHunk({ edit, lines, index, count, uncommitted = false }: { edit: Fi
 					{counts ? <ChangeCounts additions={counts.additions} deletions={counts.deletions} /> : null}
 				</div>
 			</div>
-			{rows === null ? (
-				<Note>{uncommitted ? "This file is binary or too large to show." : "The text of this edit was not kept (it was too large, or the agent did not report it)."}</Note>
-			) : rows.length === 0 ? (
-				<Note>{uncommitted ? "The text is the same: only the file's name or mode changed." : "This edit left the text as it was."}</Note>
-			) : (
-				<div className="py-1">
-					{rows.map((row, i) =>
-						row.kind === "gap" ? (
-							<div key={i} className="flex bg-card/50 text-passive select-none">
-								<span className="w-12 shrink-0" />
-								<span className="px-2">{`⋯ ${row.count} unchanged ${row.count === 1 ? "line" : "lines"}`}</span>
-							</div>
-						) : (
-							<div key={i} className={cn("flex pr-6", row.kind === "add" && "bg-success/10", row.kind === "del" && "bg-error/10")}>
-								<span className="w-12 shrink-0 pr-2 text-right tabular-nums text-passive select-none">
-									{numbers ? (row.kind === "del" ? row.oldNo : row.newNo) : ""}
-								</span>
-								<span
-									aria-label={row.kind === "add" ? "Added" : row.kind === "del" ? "Removed" : undefined}
-									className={cn(
-										"w-5 shrink-0 text-center select-none",
-										row.kind === "add" ? "text-success" : row.kind === "del" ? "text-error" : "text-passive",
-									)}
-								>
-									{row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}
-								</span>
-								<span className="whitespace-pre">{row.text || " "}</span>
-							</div>
-						),
-					)}
-				</div>
-			)}
+			<DiffLines
+				diff={diff}
+				numbers={numbers}
+				omittedNote={uncommitted ? "This file is binary or too large to show." : "The text of this edit was not kept (it was too large, or the agent did not report it)."}
+				unchangedNote={uncommitted || edit.oldText !== edit.newText ? unchangedNote(edit) : "This edit left the text as it was."}
+			/>
 		</section>
 	);
 }
