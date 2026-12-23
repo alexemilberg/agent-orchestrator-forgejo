@@ -5,7 +5,8 @@
 //! - `GET /api/v1/sessions/{id}/conversation`
 //! - `GET /api/v1/sessions/{id}/conversation/file-diff?path=&turnId=` (see
 //!   [`crate::file_diff`])
-//! - `GET /api/v1/sessions/{id}/workspace/git` and `.../git/file?path=` (see
+//! - `GET /api/v1/sessions/{id}/workspace/git`, `.../git/file?path=`,
+//!   `.../git/commit?sha=` and `.../git/commit/file?sha=&path=` (see
 //!   [`crate::workspace_git`])
 //! - `POST /api/v1/sessions/{id}/conversation/messages` (text and images)
 //! - `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}`
@@ -1210,6 +1211,39 @@ impl Sessions {
             .map_err(git_failed)
     }
 
+    /// `GET .../workspace/git/commit` (see [`crate::workspace_git`]).
+    pub async fn workspace_git_commit(
+        &self,
+        id: &str,
+        sha: &str,
+    ) -> Result<workspace_git::CommitDetail, ApiError> {
+        let (_, dir) = self.git_workspace(id).await?;
+        workspace_git::commit(&dir, sha)
+            .await
+            .map_err(git_failed)?
+            .ok_or_else(commit_not_found)
+    }
+
+    /// `GET .../workspace/git/commit/file` (see [`crate::workspace_git`]).
+    pub async fn workspace_git_commit_file(
+        &self,
+        id: &str,
+        sha: &str,
+        path: &str,
+    ) -> Result<workspace_git::FileChange, ApiError> {
+        if path.is_empty() {
+            return Err(ApiError::bad_request(
+                "WORKSPACE_PATH_REQUIRED",
+                "path is required",
+            ));
+        }
+        let (_, dir) = self.git_workspace(id).await?;
+        workspace_git::commit_file_change(&dir, sha, path)
+            .await
+            .map_err(git_failed)?
+            .ok_or_else(commit_not_found)
+    }
+
     /// `GET .../conversation/messages/{messageId}/images/{index}` (Rust-only):
     /// one image a message carries, as `{mimeType, data}` (base64).
     pub async fn message_image(
@@ -2205,6 +2239,13 @@ pub async fn file_diff_handler(
     Ok(Json(s.file_diff(&id, q).await?))
 }
 
+fn commit_not_found() -> ApiError {
+    ApiError::not_found(
+        "COMMIT_NOT_FOUND",
+        "This chat's repository has no such commit.",
+    )
+}
+
 fn git_failed(err: String) -> ApiError {
     ApiError::internal(
         "GIT_FAILED",
@@ -2231,6 +2272,33 @@ pub async fn workspace_git_file_handler(
     Query(q): Query<WorkspaceFileQuery>,
 ) -> Result<Json<workspace_git::FileChange>, ApiError> {
     Ok(Json(s.workspace_git_file(&id, &q.path).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkspaceCommitQuery {
+    #[serde(default)]
+    pub sha: String,
+    /// Only for `.../commit/file`.
+    #[serde(default)]
+    pub path: String,
+}
+
+pub async fn workspace_git_commit_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<WorkspaceCommitQuery>,
+) -> Result<Json<workspace_git::CommitDetail>, ApiError> {
+    Ok(Json(s.workspace_git_commit(&id, &q.sha).await?))
+}
+
+pub async fn workspace_git_commit_file_handler(
+    State(s): State<Arc<Sessions>>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<WorkspaceCommitQuery>,
+) -> Result<Json<workspace_git::FileChange>, ApiError> {
+    Ok(Json(
+        s.workspace_git_commit_file(&id, &q.sha, &q.path).await?,
+    ))
 }
 
 pub async fn send_handler(

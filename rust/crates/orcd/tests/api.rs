@@ -4246,6 +4246,25 @@ async fn a_chat_reports_its_uncommitted_files_and_commits() {
         json!([{ "path": "done.txt", "status": "modified", "additions": 1, "deletions": 0 }])
     );
 
+    let commit = format!("/sessions/{sid}/workspace/git/commit");
+    let sha = body["commits"][0]["sha"].as_str().unwrap().to_string();
+    let (status, body) = get(format!("{commit}?sha={sha}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sha"], sha.as_str());
+    assert_eq!(body["subject"], "feat: done");
+    assert_eq!(body["filesTotal"], 1);
+    let (status, body) = get(format!("{commit}/file?sha={sha}&path=done.txt")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "path": "done.txt", "status": "added", "newText": "a\n" })
+    );
+    let (status, _) = get(format!("{commit}/file?sha={sha}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = get(format!("{commit}?sha=HEAD")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "COMMIT_NOT_FOUND");
+
     let (status, body) = get(format!("/sessions/{sid}/workspace/git/file?path=done.txt")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["newText"], "a\nb\n");

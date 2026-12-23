@@ -12,6 +12,7 @@ import type {
 	QuestionAnswers,
 	SessionView,
 	TurnSettings,
+	GitCommitDetail,
 	WorkspaceFileChange,
 	WorkspaceGit,
 } from "../../shared/bridge";
@@ -164,6 +165,11 @@ export const api = {
 	getWorkspaceGit: (id: string) => onSession<WorkspaceGit>(id, "GET", "/workspace/git"),
 	/** One uncommitted file, before and after. */
 	getWorkspaceFile: (id: string, path: string) => onSession<WorkspaceFileChange>(id, "GET", `/workspace/git/file?path=${encodeURIComponent(path)}`),
+	/** One commit's message and the files it changed. */
+	getWorkspaceCommit: (id: string, sha: string) => onSession<GitCommitDetail>(id, "GET", `/workspace/git/commit?sha=${encodeURIComponent(sha)}`),
+	/** One of a commit's files, before and after it. */
+	getWorkspaceCommitFile: (id: string, sha: string, path: string) =>
+		onSession<WorkspaceFileChange>(id, "GET", `/workspace/git/commit/file?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}`),
 	sendMessage: (id: string, text: string, clientMessageId: string, attachments: ImageContent[] = []) =>
 		onSession<{ duplicate: boolean; turnId: string; state: string }>(id, "POST", "/conversation/messages", { text, clientMessageId, attachments }),
 	/** One image a message carries (`index` from 0). */

@@ -3,7 +3,7 @@ import { CircleAlert, LoaderCircle } from "lucide-react";
 import type { GitCommit, SessionView, WorkspaceGit } from "../../shared/bridge";
 import { useCoalescedLoader } from "../hooks";
 import { api } from "../lib/api";
-import { baseLabel, gitErrorText } from "../lib/workspace-git";
+import { baseLabel, gitErrorText, shortSha } from "../lib/workspace-git";
 import { feedTime } from "../lib/inspector";
 import type { InspectorSection } from "../lib/inspector-prefs";
 import { ChangeCounts, StatusMark } from "./ChangeMarks";
@@ -24,6 +24,7 @@ export function ChangesPanel({
 	sections,
 	onToggleSection,
 	onOpenFile,
+	onOpenCommit,
 }: {
 	session: SessionView;
 	/** False while the rail is hidden: git is left alone until it shows. */
@@ -33,6 +34,8 @@ export function ChangesPanel({
 	onToggleSection: (section: InspectorSection) => void;
 	/** Opens the file's uncommitted diff across the chat. */
 	onOpenFile: (path: string) => void;
+	/** Opens everything the commit changed across the chat. */
+	onOpenCommit: (commit: GitCommit) => void;
 }) {
 	const [data, setData] = useState<WorkspaceGit | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -107,7 +110,7 @@ export function ChangesPanel({
 				) : (
 					<ul className="m-0 flex list-none flex-col p-0">
 						{data.commits.map((commit) => (
-							<CommitRow key={commit.sha} commit={commit} />
+							<CommitRow key={commit.sha} commit={commit} onOpen={() => onOpenCommit(commit)} />
 						))}
 					</ul>
 				)}
@@ -117,15 +120,21 @@ export function ChangesPanel({
 	);
 }
 
-function CommitRow({ commit }: { commit: GitCommit }) {
+function CommitRow({ commit, onOpen }: { commit: GitCommit; onOpen: () => void }) {
 	return (
-		<li title={`${commit.subject}\n${commit.author}, ${feedTime(commit.at)}\n${commit.sha}`} className="flex flex-col gap-0.5 px-1.5 py-1 text-label">
-			<span className="truncate">{commit.subject}</span>
-			<span className="flex items-center gap-2 font-mono text-caption tabular-nums text-passive">
-				<span>{commit.sha.slice(0, 7)}</span>
-				<span className="min-w-0 flex-1 truncate">{feedTime(commit.at)}</span>
-				<ChangeCounts additions={commit.additions} deletions={commit.deletions} />
-			</span>
+		<li title={`${commit.subject}\n${commit.author}, ${feedTime(commit.at)}\n${commit.sha}\nShow the diff`}>
+			<button
+				type="button"
+				onClick={onOpen}
+				className="flex w-full flex-col gap-0.5 rounded-md px-1.5 py-1 text-left text-label outline-none hover:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-ring"
+			>
+				<span className="w-full truncate">{commit.subject}</span>
+				<span className="flex w-full items-center gap-2 font-mono text-caption tabular-nums text-passive">
+					<span>{shortSha(commit.sha)}</span>
+					<span className="min-w-0 flex-1 truncate">{feedTime(commit.at)}</span>
+					<ChangeCounts additions={commit.additions} deletions={commit.deletions} />
+				</span>
+			</button>
 		</li>
 	);
 }

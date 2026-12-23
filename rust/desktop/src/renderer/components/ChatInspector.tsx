@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEv
 import { Circle, CircleCheck, CircleDot, FilePen, FolderOpen, GitCompare, LayoutList, LoaderCircle, PanelRight, PanelRightClose, ShieldQuestion, SquareTerminal, Wrench, Flag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { ConversationSnapshot, SessionView } from "../../shared/bridge";
+import type { ConversationSnapshot, GitCommit, SessionView } from "../../shared/bridge";
 import { getBridge } from "../bridge";
 import { contextReading, formatTokens } from "../lib/composer-settings";
 import { buildInspector, feedTime, formatDuration, type ChangedFile, type ChatStatusTone, type FeedEvent, type FeedTone, type TurnSummary } from "../lib/inspector";
@@ -67,6 +67,7 @@ export function ChatInspector({
 	onJump,
 	onOpenFile,
 	onOpenUncommitted,
+	onOpenCommit,
 	gitKey,
 	onClose,
 	tab,
@@ -91,6 +92,8 @@ export function ChatInspector({
 	onOpenFile: (path: string) => void;
 	/** A row of the Changes view: open that file's uncommitted diff. */
 	onOpenUncommitted: (path: string) => void;
+	/** A commit of the Changes view: open its diff. */
+	onOpenCommit: (commit: GitCommit) => void;
 	/** Changes when the agent may have changed the worktree: git is asked again. */
 	gitKey: string;
 	onClose: () => void;
@@ -132,7 +135,7 @@ export function ChatInspector({
 			{/* Keyed, so each view starts at its own top. */}
 			<div key={tab} className="min-h-0 flex-1 overflow-y-auto py-2">
 				{tab === "changes" ? (
-					<ChangesPanel key={session.id} session={session} active={!peek || peek.shown} refreshKey={gitKey} sections={sections} onToggleSection={onToggleSection} onOpenFile={onOpenUncommitted} />
+					<ChangesPanel key={session.id} session={session} active={!peek || peek.shown} refreshKey={gitKey} sections={sections} onToggleSection={onToggleSection} onOpenFile={onOpenUncommitted} onOpenCommit={onOpenCommit} />
 				) : (
 					<Overview session={session} conversation={conversation} sections={sections} onToggleSection={onToggleSection} onJump={onJump} onOpenFile={onOpenFile} />
 				)}

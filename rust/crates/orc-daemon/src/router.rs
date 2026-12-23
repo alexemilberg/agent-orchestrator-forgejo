@@ -185,6 +185,14 @@ pub fn build(
             get(sessions::workspace_git_file_handler),
         )
         .route(
+            "/sessions/{id}/workspace/git/commit",
+            get(sessions::workspace_git_commit_handler),
+        )
+        .route(
+            "/sessions/{id}/workspace/git/commit/file",
+            get(sessions::workspace_git_commit_file_handler),
+        )
+        .route(
             "/sessions/{id}/conversation/messages",
             // A message may carry screenshots, well past axum's 2 MB default.
             post(sessions::send_handler).layer(DefaultBodyLimit::max(sessions::MAX_SEND_BODY)),
