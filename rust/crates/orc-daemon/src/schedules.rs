@@ -984,7 +984,7 @@ impl Schedules {
                     SendInput {
                         text: s.prompt.clone(),
                         client_message_id: Some(format!("schedule-{}-{}", s.id, run.id)),
-                        attachments: Vec::new(),
+                        ..Default::default()
                     },
                 )
                 .await
@@ -1003,6 +1003,7 @@ impl Schedules {
                     model: Some(s.model.clone()).filter(|m| !m.is_empty()),
                     permission_mode: Some(s.permission_mode.clone()).filter(|m| !m.is_empty()),
                     plan_mode: s.plan_mode.then_some(true),
+                    ..Default::default()
                 })
                 .await
                 .and_then(|(session, _)| {

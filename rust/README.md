@@ -68,7 +68,7 @@ are listed in this file.
 | Endpoint | Auth | Notes |
 | --- | --- | --- |
 | `GET /healthz`, `GET /readyz` | none | `{status, service, pid, version}`, as the Go probes |
-| `GET /api/v1/daemon` | token | Rust-only: version, pid, start time, home and data folders |
+| `GET /api/v1/daemon` | token | Rust-only: version, pid, start time, home and data folders, and `features`: what an older daemon would ignore silently (`firstMessageAttachments`: `POST /sessions` takes images and files) |
 | `GET /api/v1/projects` | token | `{projects: ProjectSummary[]}`, active projects ordered by id |
 | `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`, `clonePreparationId`) → 201 `{project}` |
 | `POST /api/v1/projects/clone` | token | `CloneProjectInput` (`remoteUrl`, `destinationParent`, `name`, `projectId`) → 201 `{project}`: clones on the daemon's machine, then registers. See [Cloning a project](#cloning-a-project) |
@@ -81,7 +81,7 @@ are listed in this file.
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
 | `GET /api/v1/agents/accounts[?refresh=true]` | token | `AgentAccountsResponse` with one account, `device-claude`: Claude Code's plan and usage limits. See [Usage limits](#usage-limits) |
 | `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
-| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}`. Rust-only `kind`: `code` (the default) or `chat` for a plain chat: no `projectId` and no worktree, id `chat-<n>`, run in `<data>/chats/<id>` (removed when the chat ends), `workspace.kind` `chat`, `projectId` `""`. Its Claude Code has web search and fetch as its only tools and a chat system prompt; only `claude-code` runs plain chats (400 `HARNESS_NOT_SUPPORTED`); another `kind` is 400 `KIND_NOT_SUPPORTED` |
+| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}`. Rust-only `kind`: `code` (the default) or `chat` for a plain chat: no `projectId` and no worktree, id `chat-<n>`, run in `<data>/chats/<id>` (removed when the chat ends), `workspace.kind` `chat`, `projectId` `""`. Its Claude Code has web search, web fetch and Read (attached files only; the driver refuses any other) as its only tools, and a chat system prompt; only `claude-code` runs plain chats (400 `HARNESS_NOT_SUPPORTED`); another `kind` is 400 `KIND_NOT_SUPPORTED`. Rust-only `attachments` and `files` go with the first message, as in `.../conversation/messages`; `prompt` may then be left out |
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
@@ -92,7 +92,8 @@ are listed in this file.
 | `GET /api/v1/sessions/{id}/workspace/git/file?path=` | token | Rust-only: one uncommitted file at `HEAD` and now → `{path, status?, oldText?, newText?, omitted?}`. Without `status` it has no uncommitted change. `omitted`: binary, or over 1 MiB |
 | `GET /api/v1/sessions/{id}/workspace/git/commit?sha=` | token | Rust-only: one commit against its first parent → `{sha, subject, author, at, additions, deletions, body, merge, files, filesTotal}`, `files` as above. `sha` is a hex id of 7 characters or more, not a ref; 404 `COMMIT_NOT_FOUND` otherwise |
 | `GET /api/v1/sessions/{id}/workspace/git/commit/file?sha=&path=` | token | Rust-only: one file before and after a commit, shaped as `.../git/file` |
-| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]` |
+| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?, files?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]`. Rust-only `files` are ids of uploaded files (100 MB together, and at most 10 with the images); the snapshot lists them as `files: [{id, name, size}]` |
+| `POST /api/v1/attachments?name=` | token | Rust-only: uploads a file of any type, its bytes as the body (50 MB at most) → 201 `{file: {id, name, size}}`. A message then names it by id. See [Attached files](#attached-files) |
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204; Rust-only `answers` for a question request (see Questions below) |
@@ -101,6 +102,25 @@ are listed in this file.
 | `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
 | `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
 | `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
+
+### Attached files
+
+A message can carry files of any type. Each is uploaded first and waits in
+`<data>/attachments/staged/<file id>/`; the message that names it moves it to
+`<data>/attachments/<session id>/<file id>/<name>`, outside the worktree so it
+never shows up in git. The agent is told the paths after the message's text
+and reads what it needs, so a large file does not fill its context. Claude Code
+is started with `--add-dir` for the chat's folder (`_meta.orc.filesDir`), so
+reading there does not ask. In a plain chat a `PreToolUse` hook refuses every
+Read outside that folder, whatever the user's Claude Code settings allow. Other agents follow their own rules for files
+outside the worktree.
+
+Word, Excel, PowerPoint, OpenDocument and zip files, which agents cannot read as
+they are, also get their text in `<file id>/as-text/<name>.txt` (5 MB at most).
+Names are cleaned to what every system accepts. A chat's files are removed when
+it ends; an upload no message used is removed after a day. Refused: empty files
+(`INVALID_ATTACHMENT_DATA`), too large ones (`ATTACHMENT_TOO_LARGE`), and ids
+that are unknown or already sent (400 `ATTACHMENT_NOT_FOUND`).
 
 Projects follow the Go rules: the id comes from the folder name (accents
 folded, other characters collapsed to `-`, falling back to `project`); a
@@ -331,7 +351,7 @@ shown idle and hibernated (`hibernatedAt`, snapshot controller
 (`DAEMON_RESTARTED`). Several messages at once start one agent.
 
 **Not yet** (later phases): effort and fast-mode pickers; compacting;
-attachments, steering, editing and branching turns; conversation paging;
+steering, editing and branching turns; conversation paging;
 hibernating idle chats on purpose; other agents.
 
 ### Model, permissions and context
@@ -735,6 +755,7 @@ starts.
 | `~/.orc/orc.lock` | Single-instance lock, held by the OS while the daemon runs |
 | `~/.orc/data/orc.db` | The SQLite database (WAL mode): projects, chats and their conversations; schema version in `PRAGMA user_version`. A database from a newer `orcd` is refused, not downgraded |
 | `~/.orc/data/worktrees/` | Per-chat git worktrees, `<project id>/<session id>` |
+| `~/.orc/data/attachments/` | Files attached to messages, `<session id>/<file id>/<name>`, and uploads waiting for one in `staged/` |
 | `~/.orc/logs/daemon.log` | Daemon stderr, when started by the desktop app |
 | `~/.orc/electron/` | The packaged desktop app's Electron profile, with `connection.json`: whether this computer's daemon runs, and the saved servers (each switched on or off, with its token encrypted), and `notifications.json`: what it notifies about |
 | `~/.orc/updater/` | The packaged app's updater: downloaded updates and its `app-update.yml` |

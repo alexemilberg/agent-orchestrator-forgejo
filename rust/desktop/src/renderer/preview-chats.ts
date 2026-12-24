@@ -7,6 +7,7 @@ import type {
 	ConversationMessage,
 	ConversationSnapshot,
 	ConversationTurn,
+	MessageFile,
 	DaemonRequest,
 	DaemonResponse,
 	FileDiffResponse,
@@ -161,11 +162,14 @@ export function createPreviewChats(emit: Emit) {
 		emit("session_updated", chat.view.projectId, chat.view.id);
 	};
 
-	const runTurn = (chat: Chat, text: string) => {
+	/** Files uploaded and not yet sent, by id. */
+	const uploads = new Map<string, MessageFile>();
+	const runTurn = (chat: Chat, text: string, fileIds: string[] = []) => {
+		const files = fileIds.flatMap((id) => uploads.get(id) ?? []);
 		const c = chat.conv;
 		const turn: ConversationTurn = { id: `t${++n}-${c.latestSequence}`, state: "running", requestedAt: now(), anchorSequence: c.latestSequence + 1 };
 		c.turns.push(turn);
-		c.messages.push({ kind: "message", id: `u${turn.id}`, sequence: ++c.latestSequence, revision: 1, role: "user", origin: "human", text, streaming: false, createdAt: now(), turnId: turn.id });
+		c.messages.push({ kind: "message", id: `u${turn.id}`, sequence: ++c.latestSequence, revision: 1, role: "user", origin: "human", text, streaming: false, createdAt: now(), turnId: turn.id, ...(files.length > 0 ? { files } : {}) });
 		touch(chat, "working");
 		const reply: ConversationMessage = { kind: "message", id: `r${turn.id}`, sequence: 0, revision: 1, role: "assistant", origin: "provider", text: "", streaming: true, createdAt: now(), turnId: turn.id };
 		REPLY.forEach((chunk, i) => {
@@ -200,6 +204,11 @@ export function createPreviewChats(emit: Emit) {
 			const [path, query = ""] = req.path.split("?");
 			const parts = path.split("/").slice(3).map(decodeURIComponent); // ["sessions", id?, ...]
 			if (parts[0] === "agents" && parts[2] === "models" && req.method === "GET") return ok(200, { ...CATALOG, selected: {}, agentId: parts[1] });
+			if (parts[0] === "attachments" && req.method === "POST") {
+				const file: MessageFile = { id: `file-${++n}`, name: new URLSearchParams(query).get("name") ?? "file", size: (req.body as Uint8Array).byteLength };
+				uploads.set(file.id, file);
+				return ok(201, { file });
+			}
 			if (parts[0] !== "sessions") return null;
 			if (parts.length === 1 && req.method === "GET") {
 				const project = new URLSearchParams(query).get("project");
@@ -207,7 +216,7 @@ export function createPreviewChats(emit: Emit) {
 				return ok(200, { sessions: list });
 			}
 			if (parts.length === 1 && req.method === "POST") {
-				const body = req.body as { projectId?: string; kind?: string; prompt?: string; model?: string; permissionMode?: string; planMode?: boolean };
+				const body = req.body as { projectId?: string; kind?: string; prompt?: string; model?: string; permissionMode?: string; planMode?: boolean; files?: string[] };
 				// A plain chat: no project, a folder of its own, as the daemon makes it.
 				const plain = body.kind === "chat";
 				const projectId = plain ? "" : (body.projectId ?? "");
@@ -220,7 +229,7 @@ export function createPreviewChats(emit: Emit) {
 				const chat: Chat = { view: view(id, projectId, body.prompt?.split(" ").slice(0, 4).join(" ") ?? ""), conv, timers: [] };
 				chats.set(id, chat);
 				emit("session_created", projectId, id);
-				if (body.prompt) runTurn(chat, body.prompt);
+				if (body.prompt || body.files?.length) runTurn(chat, body.prompt ?? "", body.files);
 				return ok(201, { session: chat.view, promptBytes: body.prompt?.length ?? 0, systemPromptBytes: 0 });
 			}
 			const chat = chats.get(parts[1]);
@@ -306,9 +315,10 @@ export function createPreviewChats(emit: Emit) {
 				return ok(200, next);
 			}
 			if (parts[3] === "messages") {
-				const text = String((req.body as { text?: string })?.text ?? "").trim();
-				if (!text) return ok(400, { error: "bad_request", code: "CHAT_MESSAGE_EMPTY", message: "The message is empty." });
-				runTurn(chat, text);
+				const body = req.body as { text?: string; files?: string[] };
+				const text = String(body?.text ?? "").trim();
+				if (!text && !body?.files?.length) return ok(400, { error: "bad_request", code: "CHAT_MESSAGE_EMPTY", message: "The message is empty." });
+				runTurn(chat, text, body.files);
 				return ok(202, { duplicate: false, turnId: "preview", state: "queued" });
 			}
 			if (parts[3] === "interrupt") {

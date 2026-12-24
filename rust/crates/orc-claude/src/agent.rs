@@ -2,7 +2,7 @@
 //! process per session.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -215,6 +215,8 @@ struct Session {
     executable: PathBuf,
     /// A coding session or a plain chat (`_meta.orc.profile`).
     profile: cli::Profile,
+    /// The chat's attached files (`_meta.orc.filesDir`).
+    files_dir: Option<PathBuf>,
     conn: Arc<Conn>,
     state: Mutex<State>,
     /// One prompt at a time; later ones wait their turn.
@@ -229,6 +231,7 @@ impl Session {
         cwd: PathBuf,
         executable: PathBuf,
         profile: cli::Profile,
+        files_dir: Option<PathBuf>,
         conn: Arc<Conn>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -248,6 +251,7 @@ impl Session {
             cwd,
             executable,
             profile,
+            files_dir,
             conn,
             prompting: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
@@ -264,6 +268,30 @@ impl Session {
     /// modes offered both follow this, so they always agree.
     fn allow_bypass(&self) -> bool {
         self.profile == cli::Profile::Code && settings::allow_bypass()
+    }
+
+    /// The hooks Claude Code calls us for. A plain chat's every Read comes by:
+    /// the user's own settings can allow Read everywhere, and then no
+    /// permission is asked.
+    fn hooks(&self) -> Value {
+        match self.profile {
+            cli::Profile::Chat => json!({
+                "PreToolUse": [{ "matcher": "Read", "hookCallbackIds": [READ_HOOK] }],
+            }),
+            cli::Profile::Code => json!({}),
+        }
+    }
+
+    /// Whether a tool call is a plain chat's Read of something that is not
+    /// one of its attached files.
+    fn read_outside(&self, tool: &str, input: &Value) -> bool {
+        self.profile == cli::Profile::Chat
+            && tool == "Read"
+            && !self.files_dir.as_deref().is_some_and(|dir| {
+                input["file_path"]
+                    .as_str()
+                    .is_some_and(|p| is_inside(Path::new(p), dir))
+            })
     }
 
     fn running(&self) -> Option<Claude> {
@@ -284,6 +312,7 @@ impl Session {
             // A chat's tools only read the web: nothing to bypass.
             allow_bypass: self.allow_bypass(),
             profile: self.profile,
+            files_dir: self.files_dir.clone(),
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
             RpcError::internal(format!(
@@ -296,7 +325,7 @@ impl Session {
         tokio::spawn(self.clone().pump(generation, claude.clone(), events));
 
         let init = match claude
-            .request(json!({ "subtype": "initialize", "hooks": {} }))
+            .request(json!({ "subtype": "initialize", "hooks": self.hooks() }))
             .await
         {
             Ok(init) => init,
@@ -813,6 +842,21 @@ impl Session {
 
     fn on_control_request(self: &Arc<Self>, claude: &Claude, request_id: String, request: Value) {
         let claude = claude.clone();
+        if request["subtype"] == "hook_callback" && request["callback_id"] == READ_HOOK {
+            let input = &request["input"];
+            let tool = input["tool_name"].as_str().unwrap_or("");
+            let answer = if self.read_outside(tool, &input["tool_input"]) {
+                json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": READ_REFUSED,
+                } })
+            } else {
+                json!({})
+            };
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
         if request["subtype"] != "can_use_tool" {
             tokio::spawn(async move {
                 let subtype = request["subtype"].as_str().unwrap_or("?").to_string();
@@ -840,6 +884,14 @@ impl Session {
         let name = request["tool_name"].as_str().unwrap_or("");
         let input = request["input"].clone();
         let tool_use_id = request["tool_use_id"].as_str().unwrap_or("").to_string();
+        // Refused by the hook already; here too, so the user is never asked.
+        if self.read_outside(name, &input) {
+            return Ok(json!({
+                "behavior": "deny",
+                "message": READ_REFUSED,
+                "toolUseID": tool_use_id,
+            }));
+        }
         let (announce, tool_call) =
             self.state()
                 .converter
@@ -1294,6 +1346,22 @@ fn prompt_content(blocks: &Value) -> Vec<Value> {
     content
 }
 
+/// Our id for the hook that sees a plain chat's Reads.
+const READ_HOOK: &str = "orc-read";
+const READ_REFUSED: &str = "Only files the user attached to this chat can be read.";
+
+/// Whether `path` is a file in `dir`, also once links are followed. The names
+/// are compared first, so a path elsewhere (a network share, say) is not even
+/// looked up.
+fn is_inside(path: &Path, dir: &Path) -> bool {
+    path.starts_with(dir)
+        && !path.components().any(|c| c == Component::ParentDir)
+        && match (path.canonicalize(), dir.canonicalize()) {
+            (Ok(path), Ok(dir)) => path.starts_with(dir),
+            _ => false,
+        }
+}
+
 // ── The agent ───────────────────────────────────────────────────────────────
 
 struct Agent {
@@ -1346,6 +1414,10 @@ impl Agent {
             cwd,
             self.config.executable()?,
             cli::Profile::from_meta(&params["_meta"]),
+            params["_meta"]["orc"]["filesDir"]
+                .as_str()
+                .filter(|d| Path::new(d).is_absolute())
+                .map(PathBuf::from),
             self.conn.clone(),
         );
         session.start(start).await?;

@@ -63,6 +63,14 @@ describe("sendDaemonRequest", () => {
 		expect(seen[0].init?.body).toBe('{"a":1}');
 	});
 
+	it("sends bytes as they are", async () => {
+		const seen: { url: string; init?: RequestInit }[] = [];
+		const body = new Uint8Array([1, 2, 3]);
+		await sendDaemonRequest("http://h:1", "tok", { method: "POST", path: "/api/v1/attachments", body }, fakeFetch({ "/api/v1/attachments": [201, {}] }, seen));
+		expect((seen[0].init?.headers as Record<string, string>)["Content-Type"]).toBe("application/octet-stream");
+		expect(seen[0].init?.body).toBe(body);
+	});
+
 	it("reports an unreachable daemon as 502", async () => {
 		const res = await sendDaemonRequest("http://h:1", "t", { method: "GET", path: "/api/v1/daemon" }, fakeFetch({}));
 		expect(res.status).toBe(502);

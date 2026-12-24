@@ -6,6 +6,7 @@ import type {
 	ConversationSnapshot,
 	FileDiffResponse,
 	ImageContent,
+	MessageFile,
 	ModelsResponse,
 	Project,
 	ProjectSummary,
@@ -33,6 +34,12 @@ export interface StartSettings {
 	model?: string;
 	permissionMode?: string;
 	planMode?: boolean;
+}
+
+/** What a message carries besides its text: images, and ids of uploaded files. */
+export interface Attached {
+	attachments?: ImageContent[];
+	files?: string[];
 }
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
@@ -92,6 +99,19 @@ function onSession<T>(qualified: string, method: Method, rest: string, body?: un
 	return call<T>(daemonId, method, `${sessionPath(id)}${rest}`, body);
 }
 
+/**
+ * An older daemon ignores a first message's images without a word, so ask
+ * before starting the chat. Files need no asking: their upload fails there.
+ */
+async function refuseIgnoredImages(daemonId: string, attached: Attached): Promise<Extract<ApiResult<never>, { ok: false }> | null> {
+	if (!attached.attachments?.length) return null;
+	const res = await call<DaemonDetails>(daemonId, "GET", "/api/v1/daemon");
+	if (!res.ok) return res;
+	if (res.data.features?.includes("firstMessageAttachments")) return null;
+	const message = "This server's orc is too old to start a chat with images. Update it, or send them in the chat once it has started.";
+	return { ok: false, status: 501, error: { error: "not_supported", code: "NOT_SUPPORTED", message } };
+}
+
 export const api = {
 	listProjects: async (daemonId: string) =>
 		map(await call<{ projects: ProjectSummary[] }>(daemonId, "GET", "/api/v1/projects"), (d) => ({ projects: (d.projects ?? []).map((p) => qualifyProject(daemonId, p)) })),
@@ -128,17 +148,22 @@ export const api = {
 	},
 	getSession: async (qualified: string) => map(await onSession<{ session: SessionView }>(qualified, "GET", ""), (d) => ({ session: qualifySession(target(qualified).daemonId, d.session) })),
 	/** Starts a chat in the project, on the project's daemon. */
-	createSession: async (projectId: string, prompt: string, settings: StartSettings = {}, harness = "claude-code") => {
+	createSession: async (projectId: string, prompt: string, settings: StartSettings = {}, harness = "claude-code", attached: Attached = {}) => {
 		const { daemonId, id } = target(projectId);
-		return map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { projectId: id, prompt, harness, mode: "chat", ...settings }), (d) => ({
+		const refused = await refuseIgnoredImages(daemonId, attached);
+		if (refused) return refused;
+		return map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { projectId: id, prompt, harness, mode: "chat", ...settings, ...attached }), (d) => ({
 			session: qualifySession(daemonId, d.session),
 		}));
 	},
-	/** Starts a plain chat (no project, web search and fetch as its only tools) on `daemonId`'s computer, where it is kept. */
-	createPlainChat: async (daemonId: string, prompt: string, settings: Pick<StartSettings, "model"> = {}) =>
-		map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { kind: "chat", prompt, harness: "claude-code", ...settings }), (d) => ({
+	/** Starts a plain chat (no project; it can search and read the web, and read attached files) on `daemonId`'s computer, where it is kept. */
+	createPlainChat: async (daemonId: string, prompt: string, settings: Pick<StartSettings, "model"> = {}, attached: Attached = {}) => {
+		const refused = await refuseIgnoredImages(daemonId, attached);
+		if (refused) return refused;
+		return map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { kind: "chat", prompt, harness: "claude-code", ...settings, ...attached }), (d) => ({
 			session: qualifySession(daemonId, d.session),
-		})),
+		}));
+	},
 	/** `refresh` asks Claude Code again unless the daemon's reading is seconds old. */
 	listAgentAccounts: (daemonId: string, refresh = false) => call<{ accounts: AgentAccount[] }>(daemonId, "GET", `/api/v1/agents/accounts${refresh ? "?refresh=true" : ""}`),
 	getAgentModels: (daemonId: string, agent: string) => call<ModelsResponse>(daemonId, "GET", `/api/v1/agents/${encodeURIComponent(agent)}/models`),
@@ -170,8 +195,16 @@ export const api = {
 	/** One of a commit's files, before and after it. */
 	getWorkspaceCommitFile: (id: string, sha: string, path: string) =>
 		onSession<WorkspaceFileChange>(id, "GET", `/workspace/git/commit/file?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}`),
-	sendMessage: (id: string, text: string, clientMessageId: string, attachments: ImageContent[] = []) =>
-		onSession<{ duplicate: boolean; turnId: string; state: string }>(id, "POST", "/conversation/messages", { text, clientMessageId, attachments }),
+	/** Uploads a file to a daemon, for a message to name by the id it gets. */
+	uploadFile: async (daemonId: string, file: File) => {
+		const bytes = new Uint8Array(await file.arrayBuffer());
+		const res = await call<{ file: MessageFile }>(daemonId, "POST", `/api/v1/attachments?name=${encodeURIComponent(file.name)}`, bytes);
+		// A server's daemon can be older than this app.
+		if (!res.ok && res.status === 404) return { ...res, error: { ...res.error, message: "This server's orc is too old to take files. Update it first." } };
+		return res;
+	},
+	sendMessage: (id: string, text: string, clientMessageId: string, attached: Attached = {}) =>
+		onSession<{ duplicate: boolean; turnId: string; state: string }>(id, "POST", "/conversation/messages", { text, clientMessageId, ...attached }),
 	/** One image a message carries (`index` from 0). */
 	getMessageImage: (id: string, messageId: string, index: number) =>
 		onSession<ImageContent>(id, "GET", `/conversation/messages/${encodeURIComponent(messageId)}/images/${index}`),
@@ -225,6 +258,8 @@ export interface DaemonDetails {
 	startedAt: string;
 	home: string;
 	dataDir: string;
+	/** What it can do that an older daemon ignores without saying so; absent on those. */
+	features?: string[];
 }
 
 /** The error's message plus the daemon's suggested fix, when it gave one. */

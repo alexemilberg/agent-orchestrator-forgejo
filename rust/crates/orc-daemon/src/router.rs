@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::accounts::{self, Accounts};
+use crate::attachments;
 use crate::auth::{self, Auth};
 use crate::envelope::ApiError;
 use crate::events;
@@ -39,7 +40,12 @@ pub struct DaemonInfo {
     pub started_at: DateTime<Utc>,
     pub home: PathBuf,
     pub data_dir: PathBuf,
+    /// What this daemon can do that an older one ignores without saying so.
+    pub features: &'static [&'static str],
 }
+
+/// `DaemonInfo::features`: `POST /sessions` takes the first message's images and files.
+pub const FEATURES: &[&str] = &["firstMessageAttachments"];
 
 /// Becomes `true` when the daemon starts shutting down. Long-lived responses
 /// (the event stream) end on it, so they do not hold the shutdown open.
@@ -154,7 +160,15 @@ pub fn build(
         )
         .route(
             "/sessions",
-            get(sessions::list_handler).post(sessions::create_handler),
+            get(sessions::list_handler)
+                .post(sessions::create_handler)
+                // The first message may carry screenshots too.
+                .layer(DefaultBodyLimit::max(sessions::MAX_SEND_BODY)),
+        )
+        .route(
+            "/attachments",
+            post(attachments::upload_handler)
+                .layer(DefaultBodyLimit::max(attachments::MAX_FILE_BYTES)),
         )
         .route(
             "/sessions/{id}",
@@ -298,6 +312,7 @@ mod tests {
             started_at: Utc::now(),
             home: PathBuf::from("/tmp/orcd"),
             data_dir: PathBuf::from("/tmp/orcd/data"),
+            features: FEATURES,
         };
         let sessions = Sessions::new(
             store.clone(),

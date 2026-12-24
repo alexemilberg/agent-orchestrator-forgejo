@@ -4274,3 +4274,137 @@ async fn a_chat_reports_its_uncommitted_files_and_commits() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     d.stop().await;
 }
+
+async fn upload(d: &Daemon, name: &str, data: Vec<u8>) -> (StatusCode, Value) {
+    let res = d
+        .req(reqwest::Method::POST, "/attachments")
+        .query(&[("name", name)])
+        .body(data)
+        .send()
+        .await
+        .unwrap();
+    (res.status(), res.json().await.unwrap())
+}
+
+/// The path of the file called `name` in what the agent was told.
+fn told_path(reply: &str, name: &str) -> PathBuf {
+    let line = reply
+        .lines()
+        .find(|l| l.starts_with("- ") && l.contains(name))
+        .unwrap_or_else(|| panic!("{name} in {reply}"));
+    PathBuf::from(line[2..].split(" (").next().unwrap())
+}
+
+/// Any file can go with a message: it is uploaded, the agent is told where it
+/// is, and it is removed when the chat ends.
+#[tokio::test]
+async fn messages_carry_files() {
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let project_id = project(&d, work.path(), "filer").await;
+
+    // With a new chat's first message, which can be files alone.
+    let (status, body) = upload(&d, "../data 1.bin", vec![0, 159, 146]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["file"]["name"], "data 1.bin");
+    assert_eq!(body["file"]["size"], 3);
+    let first = body["file"]["id"].clone();
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "projectId": project_id, "files": [first] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    let path = told_path(&texts(&conv, "assistant")[0], "data 1.bin");
+    assert_eq!(std::fs::read(&path).unwrap(), [0, 159, 146]);
+    assert!(path.starts_with(home.path()), "{path:?}");
+    // The user's own message is only what they wrote, and names its files.
+    assert_eq!(texts(&conv, "user"), [""]);
+    let user = &conv["messages"][0];
+    assert_eq!(
+        user["files"],
+        json!([{ "id": first, "name": "data 1.bin", "size": 3 }])
+    );
+
+    // With a later message; sending it again does not need the upload again.
+    let (_, body) = upload(&d, "notes.txt", b"hi".to_vec()).await;
+    let second = body["file"]["id"].clone();
+    let post = |body: Value| {
+        d.json(
+            reqwest::Method::POST,
+            format!("/sessions/{sid}/conversation/messages"),
+            Some(body),
+        )
+    };
+    let message = json!({ "text": "see this", "clientMessageId": "m1", "files": [second] });
+    let (status, body) = post(message.clone()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, body) = post(message).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["duplicate"], true);
+    let conv = wait_for(&d, &sid, "the second turn", |c| all_done(c, 2)).await;
+    let reply = &texts(&conv, "assistant")[1];
+    assert!(reply.contains("see this\n\nAttached files:\n- "), "{reply}");
+    assert!(told_path(reply, "notes.txt").is_file());
+    assert_eq!(texts(&conv, "user")[1], "see this");
+
+    // Refused: a file already sent, unknown ones, too many, an empty one, one too large.
+    for files in [json!([second]), json!(["../x"]), json!(["file-1"])] {
+        let (status, body) = post(json!({ "text": "x", "files": files })).await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("ATTACHMENT_NOT_FOUND"))
+        );
+    }
+    let (status, body) = post(json!({ "text": "x", "files": vec!["file-1"; 11] })).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("TOO_MANY_ATTACHMENTS"))
+    );
+    let (status, body) = upload(&d, "empty", Vec::new()).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("INVALID_ATTACHMENT_DATA"))
+    );
+    let (status, body) = upload(&d, "big", vec![1; 50 * 1024 * 1024 + 1]).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("ATTACHMENT_TOO_LARGE"))
+    );
+    assert_eq!(turn_states(&conversation(&d, &sid).await).len(), 2);
+
+    // Ending the chat removes its files; the conversation still names them.
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/sessions/{sid}"), None)
+        .await;
+    assert!(status.is_success());
+    retired(&d, &sid).await;
+    assert!(!path.exists());
+    assert_eq!(
+        conversation(&d, &sid).await["messages"][0]["files"][0]["name"],
+        "data 1.bin"
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_plain_chat_carries_files() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), fake_agent()).await;
+    let (_, body) = upload(&d, "paper.pdf", b"%PDF-".to_vec()).await;
+    let (status, body) = spawn_plain_chat(
+        &d,
+        json!({ "prompt": "sum up", "files": [body["file"]["id"]] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the first turn", |c| all_done(c, 1)).await;
+    assert!(told_path(&texts(&conv, "assistant")[0], "paper.pdf").is_file());
+    d.stop().await;
+}

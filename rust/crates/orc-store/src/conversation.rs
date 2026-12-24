@@ -71,6 +71,16 @@ pub struct AttachmentRecord {
     pub mime_type: String,
 }
 
+/// A file a user's message carries. The file itself is in the daemon's
+/// attachments folder until the chat ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRecord {
+    pub message_id: String,
+    pub id: String,
+    pub name: String,
+    pub size: i64,
+}
+
 /// Everything in one session's conversation, each list in `sequence` order
 /// (attachments by message, then position).
 #[derive(Debug, Clone, Default)]
@@ -79,6 +89,7 @@ pub struct Conversation {
     pub messages: Vec<MessageRecord>,
     pub activities: Vec<ActivityRecord>,
     pub attachments: Vec<AttachmentRecord>,
+    pub files: Vec<FileRecord>,
 }
 
 // ── Turns ───────────────────────────────────────────────────────────────────
@@ -236,6 +247,37 @@ pub fn insert_attachments(
             params![message_id, position as i64, session_id, mime_type, data],
         )
         .context("insert attachment")?;
+    }
+    Ok(())
+}
+
+pub struct NewFile<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub size: i64,
+}
+
+/// Stores which files a message carries, in order.
+pub fn insert_files(
+    conn: &Connection,
+    session_id: &str,
+    message_id: &str,
+    files: &[NewFile],
+) -> Result<()> {
+    for (position, file) in files.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO conversation_files (id, message_id, position, session_id, name, size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                file.id,
+                message_id,
+                position as i64,
+                session_id,
+                file.name,
+                file.size
+            ],
+        )
+        .context("insert file")?;
     }
     Ok(())
 }
@@ -428,11 +470,26 @@ pub fn load(conn: &Connection, session_id: &str) -> Result<Conversation> {
             })
         },
     )?;
+    let files = query(
+        conn,
+        "SELECT message_id, id, name, size FROM conversation_files
+         WHERE session_id = ?1 ORDER BY message_id, position",
+        session_id,
+        |row| {
+            Ok(FileRecord {
+                message_id: row.get(0)?,
+                id: row.get(1)?,
+                name: row.get(2)?,
+                size: row.get(3)?,
+            })
+        },
+    )?;
     Ok(Conversation {
         turns,
         messages,
         activities,
         attachments,
+        files,
     })
 }
 
