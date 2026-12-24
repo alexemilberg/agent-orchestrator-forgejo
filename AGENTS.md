@@ -33,7 +33,8 @@ npm start                   # run orc against a locally built orcd
 ```
 
 CI is `.github/workflows/rust.yml` (daemon on Ubuntu and Windows, desktop on
-Ubuntu); `.github/workflows/rust-release.yml` builds and releases orc.
+Ubuntu; its `ci` check sums them up and reports on every pull request);
+`.github/workflows/rust-release.yml` builds and releases orc.
 
 ## Coding conventions and hard rules
 
