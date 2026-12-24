@@ -124,6 +124,7 @@ pub async fn serve(
             started_at,
             home: paths.home.clone(),
             data_dir: paths.data_dir.clone(),
+            features: crate::router::FEATURES,
         },
         Arc::from(token),
         store,

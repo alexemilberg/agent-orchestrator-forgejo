@@ -35,12 +35,12 @@ function textOnTint(fill: string): string {
 /**
  * The fills and text for sidebar chat rows that need noticing (see
  * session-tint.ts), from the theme's own status hues: blue while working,
- * amber while it asks, green for an unseen finished turn, red for an unseen
+ * yellow while it asks, green for an unseen finished turn, red for an unseen
  * error or exit. Under the pointer the fill moves away from the text, so the
  * row answers without losing contrast.
  */
 export function rowTintTokens(p: ThemePalette): Record<string, string> {
-	const fills = { working: p.blue, asking: mixColor(p.orange, p.yellow, 0.5), ready: p.green, failed: p.red };
+	const fills = { working: p.blue, asking: p.yellow, ready: p.green, failed: p.red };
 	return Object.fromEntries(
 		Object.entries(fills).flatMap(([name, fill]) => {
 			const text = textOnTint(fill);

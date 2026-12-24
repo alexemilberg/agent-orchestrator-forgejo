@@ -46,6 +46,7 @@ use tokio::task::JoinSet;
 
 use crate::agent::{self, AgentSettings, Harness};
 use crate::agent_tools::AgentTools;
+use crate::attachments::{Attachments, Outgoing, StagedFile};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
 use crate::commands;
 use crate::envelope::ApiError;
@@ -75,6 +76,7 @@ pub struct Sessions {
     worktrees: Worktrees,
     /// Where plain chats' folders are (`<data>/chats/<id>`).
     chats_root: PathBuf,
+    attachments: Attachments,
     /// Sessions whose agent task is alive.
     /// Each entry carries the generation it was registered with, so an agent
     /// that exits late cannot unregister the one that replaced it.
@@ -123,6 +125,12 @@ pub struct SpawnInput {
     /// Rust-only: start in plan mode.
     #[serde(default)]
     pub plan_mode: Option<bool>,
+    /// Rust-only: images and uploaded files (their ids) sent with `prompt`,
+    /// as in [`SendInput`].
+    #[serde(default)]
+    pub attachments: Vec<ImageInput>,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// `SendConversationMessageRequest`, the parts this port uses.
@@ -136,6 +144,10 @@ pub struct SendInput {
     /// Images sent with the text (`ConversationImageContentRequest`).
     #[serde(default)]
     pub attachments: Vec<ImageInput>,
+    /// Rust-only: ids of files uploaded for this message (see
+    /// [`crate::attachments`]).
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// One image: its MIME type and base64 data.
@@ -148,8 +160,8 @@ pub struct ImageInput {
     pub data: String,
 }
 
-/// The images a message may carry: how many, and how big each may be as
-/// base64 (the size Claude's API counts against its 5 MiB limit).
+/// What a message may carry: how many images and files together, and how big
+/// an image may be as base64 (the size Claude's API counts against its 5 MiB limit).
 pub const MAX_ATTACHMENTS: usize = 10;
 pub const MAX_ATTACHMENT_BASE64: usize = 5 * 1024 * 1024;
 /// The image types agents take.
@@ -163,6 +175,18 @@ pub const END_DELAY: chrono::TimeDelta = chrono::TimeDelta::hours(12);
 
 /// How often the daemon looks for chats whose end is due.
 const END_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Checked images, as the agent is sent them.
+fn prompt_images(images: Vec<ImageInput>) -> Result<Vec<PromptImage>, ApiError> {
+    check_attachments(&images)?;
+    Ok(images
+        .into_iter()
+        .map(|i| PromptImage {
+            mime_type: i.mime_type,
+            data: i.data,
+        })
+        .collect())
+}
 
 /// Refuses images an agent would not take (the Go daemon's error codes).
 fn check_attachments(images: &[ImageInput]) -> Result<(), ApiError> {
@@ -270,6 +294,12 @@ impl Sessions {
                 .parent()
                 .map(|data| data.join("chats"))
                 .unwrap_or_else(|| worktrees_root.join("chats")),
+            attachments: Attachments::new(
+                worktrees_root
+                    .parent()
+                    .unwrap_or(&worktrees_root)
+                    .join("attachments"),
+            ),
             worktrees: Worktrees::new(worktrees_root),
             live: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
@@ -279,6 +309,10 @@ impl Sessions {
             agent_tools: OnceLock::new(),
             me: me.clone(),
         })
+    }
+
+    pub fn attachments(&self) -> &Attachments {
+        &self.attachments
     }
 
     /// Runs `task` in the background, tracked for [`Self::shutdown`]. A task
@@ -364,18 +398,19 @@ impl Sessions {
                 "marked chats from before the restart as exited"
             );
         }
+        let all = self.store.read(|c| sessions::list(c, None)).await?;
+        // The same for ended chats' files, and uploads no message used.
+        self.attachments.sweep_staged();
+        for ended in all.iter().filter(|s| s.is_terminated) {
+            self.attachments.remove_session(&ended.id);
+        }
         // An ended chat whose worktree is still in place: the daemon stopped
         // before removing it, or the removal failed. Try again.
-        let leftovers = self
-            .store
-            .read(|c| sessions::list(c, None))
-            .await?
-            .into_iter()
-            .filter(|s| {
-                s.is_terminated
-                    && (s.workspace_kind == workspace::KIND_WORKTREE || is_chat(s))
-                    && s.workspace_state == workspace::READY
-            });
+        let leftovers = all.into_iter().filter(|s| {
+            s.is_terminated
+                && (s.workspace_kind == workspace::KIND_WORKTREE || is_chat(s))
+                && s.workspace_state == workspace::READY
+        });
         for session in leftovers {
             self.retire_worktree_later(session);
         }
@@ -393,15 +428,21 @@ impl Sessions {
     /// How to start `session`'s agent with the permission `mode`.
     fn agent_launch(&self, session: &SessionRecord, mode: &str) -> chat::AgentLaunch {
         let harness = Harness::of_record(&session.harness);
+        // There before the agent starts, which is when it is given access to
+        // it: files can come with any later message.
+        let files = self.attachments.session_dir(&session.id);
+        if let Err(err) = std::fs::create_dir_all(&files) {
+            tracing::warn!(session = %session.id, error = %err, "could not create the chat's attachments folder");
+        }
         chat::AgentLaunch {
             harness,
             spec: self
                 .agents
                 .launch(harness, Path::new(&session.workspace_path), mode),
             session_meta: if is_chat(session) {
-                agent::chat_session_meta(harness)
+                agent::chat_session_meta(harness, &files)
             } else {
-                agent::session_meta(harness, mode)
+                agent::session_meta(harness, mode, &files)
             },
             mcp_servers: self
                 .agent_tools()
@@ -539,6 +580,8 @@ impl Sessions {
                 format!("Display name must be {MAX_DISPLAY_NAME_LEN} characters or fewer"),
             ));
         }
+        let images = prompt_images(input.attachments)?;
+        let files = self.attachments.staged(&input.files, images.len())?;
         let prompt = match input.prompt.filter(|p| !p.trim().is_empty()) {
             Some(prompt) => Some(
                 self.canonical_text(prompt, harness.id(), &project_id, "")
@@ -582,9 +625,10 @@ impl Sessions {
         // with the first message. The chat is announced and answered at once;
         // its worktree is prepared and its agent started in the background
         // (see [`Self::provision`]). A failure is recorded on the chat.
-        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
-        let turn_for_write = first_turn.clone();
-        let (session, _) = self
+        let first = first_message(&prompt, images, files);
+        let delivery = self.attachments.delivery();
+        let delivering = delivery.clone();
+        let ((session, first_turn), _) = self
             .store
             .write(move |c| {
                 let now = Utc::now();
@@ -630,9 +674,13 @@ impl Sessions {
                     context_window: 0,
                 };
                 sessions::insert(c, &record)?;
-                if let Some((turn, prompt)) = &turn_for_write {
-                    add_user_turn(c, &id, turn, prompt, "", &[])?;
-                }
+                let first_turn = match first {
+                    Some((turn, message)) => {
+                        let prompt = delivering.deliver(c, &id, &turn, "", message)?;
+                        Some((turn, prompt))
+                    }
+                    None => None,
+                };
                 let created = NewEvent {
                     project_id: project_for_id.clone(),
                     session_id: Some(id.clone()),
@@ -644,9 +692,10 @@ impl Sessions {
                     }),
                 };
                 let session = sessions::get(c, &id)?.expect("just inserted");
-                Ok((session, vec![created]))
+                Ok(((session, first_turn), vec![created]))
             })
             .await
+            .inspect_err(|_| delivery.undo())
             .map_err(internal)?;
 
         // Registered now, so messages, settings changes and an end sent while
@@ -703,6 +752,8 @@ impl Sessions {
                 format!("Display name must be {MAX_DISPLAY_NAME_LEN} characters or fewer"),
             ));
         }
+        let images = prompt_images(input.attachments)?;
+        let files = self.attachments.staged(&input.files, images.len())?;
         let prompt = input.prompt.filter(|p| !p.trim().is_empty());
         // No permission or plan mode: a chat's tools only read the web, and
         // the driver allows them up front.
@@ -719,9 +770,10 @@ impl Sessions {
         let explicit = display_name.is_some();
         let name = display_name.unwrap_or_default();
         let chats_root = self.chats_root.clone();
-        let first_turn = prompt.as_ref().map(|p| (new_id("turn"), p.clone()));
-        let turn_for_write = first_turn.clone();
-        let (session, _) = self
+        let first = first_message(&prompt, images, files);
+        let delivery = self.attachments.delivery();
+        let delivering = delivery.clone();
+        let ((session, first_turn), _) = self
             .store
             .write(move |c| {
                 let now = Utc::now();
@@ -767,9 +819,13 @@ impl Sessions {
                     context_window: 0,
                 };
                 sessions::insert(c, &record)?;
-                if let Some((turn, prompt)) = &turn_for_write {
-                    add_user_turn(c, &id, turn, prompt, "", &[])?;
-                }
+                let first_turn = match first {
+                    Some((turn, message)) => {
+                        let prompt = delivering.deliver(c, &id, &turn, "", message)?;
+                        Some((turn, prompt))
+                    }
+                    None => None,
+                };
                 let created = NewEvent {
                     project_id: String::new(),
                     session_id: Some(id.clone()),
@@ -777,9 +833,10 @@ impl Sessions {
                     payload: json!({ "id": &id, "sessionId": &id, "projectId": "" }),
                 };
                 let session = sessions::get(c, &id)?.expect("just inserted");
-                Ok((session, vec![created]))
+                Ok(((session, first_turn), vec![created]))
             })
             .await
+            .inspect_err(|_| delivery.undo())
             .map_err(internal)?;
 
         // Without its folder the agent cannot start: say why on the chat, as a
@@ -822,12 +879,7 @@ impl Sessions {
         }
         {
             let mut live = self.live.lock().expect("live lock");
-            self.start_agent(
-                &mut live,
-                &session,
-                None,
-                first_turn.map(|(t, p)| (t, Prompt::text(p))),
-            );
+            self.start_agent(&mut live, &session, None, first_turn);
         }
         let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
         Ok((session_view(&session), prompt_bytes))
@@ -841,7 +893,7 @@ impl Sessions {
         session: SessionRecord,
         repo: PathBuf,
         generation: u64,
-        first_turn: Option<(String, String)>,
+        first_turn: Option<(String, Prompt)>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
         let session_id = session.id.clone();
@@ -943,13 +995,7 @@ impl Sessions {
                 return;
             }
         };
-        self.spawn_actor(
-            &session,
-            generation,
-            None,
-            first_turn.map(|(t, p)| (t, Prompt::text(p))),
-            commands,
-        );
+        self.spawn_actor(&session, generation, None, first_turn, commands);
     }
 
     pub async fn list(&self, project: Option<String>) -> Result<Vec<Value>, ApiError> {
@@ -1283,19 +1329,18 @@ impl Sessions {
         Ok(json!({ "mimeType": mime_type, "data": data }))
     }
 
-    pub async fn send(&self, id: &str, input: SendInput) -> Result<Value, ApiError> {
-        if input.text.trim().is_empty() && input.attachments.is_empty() {
+    pub async fn send(&self, id: &str, mut input: SendInput) -> Result<Value, ApiError> {
+        if input.text.trim().is_empty() && input.attachments.is_empty() && input.files.is_empty() {
             return Err(ApiError::bad_request(
                 "CHAT_MESSAGE_EMPTY",
                 "The message is empty.",
             ));
         }
-        check_attachments(&input.attachments)?;
+        let images = prompt_images(std::mem::take(&mut input.attachments))?;
         let session = self.load(id).await?;
         if session.is_terminated {
             return Err(terminated());
         }
-        let mut input = input;
         input.text = self
             .canonical_text(
                 input.text,
@@ -1332,6 +1377,9 @@ impl Sessions {
                 return Ok(json!({ "duplicate": true, "turnId": turn, "state": state }));
             }
         }
+        // After the duplicate check: a message sent again names files that
+        // have already moved to the chat.
+        let files = self.attachments.staged(&input.files, images.len())?;
         // A chat whose agent is not running (the daemon restarted, the agent
         // crashed or never started) is started again by the message, resuming
         // its conversation where the agent still has it. Recreate the worktree
@@ -1341,17 +1389,13 @@ impl Sessions {
             self.prepare_workspace(&session).await?;
         }
         let turn_id = new_id("turn");
-        let prompt = Prompt {
+        let message = Outgoing {
             text: input.text,
-            images: input
-                .attachments
-                .into_iter()
-                .map(|i| PromptImage {
-                    mime_type: i.mime_type,
-                    data: i.data,
-                })
-                .collect(),
+            images,
+            files,
         };
+        let delivery = self.attachments.delivery();
+        let delivering = delivery.clone();
         let (sid, turn, cid) = (id.to_string(), turn_id.clone(), client_id);
         // A message reopens a chat that was archived, and calls off a scheduled end.
         let reopen = session.done_at.is_some();
@@ -1365,7 +1409,7 @@ impl Sessions {
             .store
             .write(move |c| {
                 let unschedule = sessions::get(c, &sid)?.is_some_and(|s| s.ends_at.is_some());
-                add_user_turn(c, &sid, &turn, &prompt.text, &cid, &prompt.images)?;
+                let prompt = delivering.deliver(c, &sid, &turn, &cid, message)?;
                 if restart || reopen || unschedule {
                     sessions::update(
                         c,
@@ -1382,6 +1426,7 @@ impl Sessions {
                 Ok((prompt, updated_event(c, &sid)?))
             })
             .await
+            .inspect_err(|_| delivery.undo())
             .map_err(internal)?;
         drop(calling_off);
 
@@ -1723,6 +1768,8 @@ impl Sessions {
     }
 
     async fn retire_worktree(&self, session: &SessionRecord) {
+        let (attachments, id) = (self.attachments.clone(), session.id.clone());
+        let _ = tokio::task::spawn_blocking(move || attachments.remove_session(&id)).await;
         let path = PathBuf::from(&session.workspace_path);
         if is_chat(session) {
             return self.retire_chat_folder(session, path).await;
@@ -1893,15 +1940,33 @@ fn workspace_view(s: &SessionRecord) -> Option<Value> {
     Some(view)
 }
 
+/// A new chat's first turn and message; none without text, images or files.
+fn first_message(
+    prompt: &Option<String>,
+    images: Vec<PromptImage>,
+    files: Vec<StagedFile>,
+) -> Option<(String, Outgoing)> {
+    if prompt.is_none() && images.is_empty() && files.is_empty() {
+        return None;
+    }
+    let message = Outgoing {
+        text: prompt.clone().unwrap_or_default(),
+        images,
+        files,
+    };
+    Some((new_id("turn"), message))
+}
+
 /// A queued turn and the user's message that asked for it, with its images.
-fn add_user_turn(
+/// Returns the message's id.
+pub(crate) fn add_user_turn(
     c: &rusqlite::Connection,
     session: &str,
     turn: &str,
     text: &str,
     client_message_id: &str,
     images: &[PromptImage],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let now = Utc::now();
     let message = new_id("msg");
     conversation::insert_turn(c, session, turn, text, now)?;
@@ -1924,7 +1989,7 @@ fn add_user_turn(
         now,
     )?;
     conversation::insert_attachments(c, session, &message, &images)?;
-    Ok(())
+    Ok(message)
 }
 
 // ── Views (Go shapes) ───────────────────────────────────────────────────────
@@ -2090,6 +2155,13 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
                 .map(|a| json!({ "type": "image", "mimeType": a.mime_type }))
                 .collect();
             if !images.is_empty() { v["content"] = json!(images); }
+            let files: Vec<Value> = conv
+                .files
+                .iter()
+                .filter(|f| f.message_id == m.id)
+                .map(|f| json!({ "id": f.id, "name": f.name, "size": f.size }))
+                .collect();
+            if !files.is_empty() { v["files"] = json!(files); }
             v
         })
         .collect();

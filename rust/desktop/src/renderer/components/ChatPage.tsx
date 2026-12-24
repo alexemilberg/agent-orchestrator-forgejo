@@ -6,8 +6,6 @@ import {
 	useMemo,
 	useRef,
 	useState,
-	type ClipboardEvent,
-	type DragEvent,
 	type KeyboardEvent,
 	type ReactNode,
 } from "react";
@@ -48,6 +46,7 @@ import { daemonOf } from "../../shared/daemon-ids";
 import { buildTimeline, groupToolCalls, presentTimeline, queuedMessages, workLabel, type TimelineItem, type ToolGroup } from "../lib/timeline";
 import { getBridge } from "../bridge";
 import { api } from "../lib/api";
+import { unsentText } from "../lib/attachments";
 import { worktreeOutcome } from "../lib/workspace";
 import { isPlainChat } from "../lib/app-mode";
 import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
@@ -77,8 +76,8 @@ import { useEdgePeek } from "./EdgePeek";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { harnessName } from "../lib/composer-settings";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
-import { ComposerImages, MessageImages, rememberSentImages } from "./ChatImages";
-import { MAX_IMAGES, droppedImages, pastedImages, takeUpTo, toAttachment, type ImageAttachment } from "../lib/attachments";
+import { MessageFiles, useAttachments } from "./Attachments";
+import { MessageImages, rememberSentImages } from "./ChatImages";
 import { ContextMeter } from "./ContextMeter";
 import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 import { SidebarToggle, useHeaderSidebarToggle } from "./SidebarToggle";
@@ -569,7 +568,8 @@ function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
 			return item.message.role === "user" ? (
 				<>
 					<MessageImages sessionId={sessionId} message={item.message} />
-					{item.message.text.trim() !== "" || !item.message.content?.length ? (
+					<MessageFiles message={item.message} />
+					{item.message.text.trim() !== "" || !(item.message.content?.length || item.message.files?.length) ? (
 						<div className="max-w-[85%] self-end rounded-lg bg-card px-3 py-2 text-body whitespace-pre-wrap">{item.message.text}</div>
 					) : null}
 				</>
@@ -798,11 +798,7 @@ function Composer({
 	const [stopping, setStopping] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const area = useRef<HTMLTextAreaElement>(null);
-	// Pasted or dropped screenshots go with the next message; `adding` counts
-	// those still being read.
-	const [images, setImages] = useState<ImageAttachment[]>([]);
-	const [adding, setAdding] = useState(0);
-	const [dragging, setDragging] = useState(false);
+	const attachments = useAttachments({ disabled: disabledReason !== null, sending, onAdd: () => setError(null) });
 
 	// The settings as the daemon reports them; a pick shows at once, until the
 	// next snapshot (or a failure) replaces it.
@@ -831,43 +827,25 @@ function Composer({
 
 	const send = async () => {
 		const message = text.trim();
-		if ((!message && images.length === 0) || sending || adding > 0 || disabledReason) return;
+		if ((!message && attachments.empty) || sending || attachments.adding || disabledReason) return;
 		setSending(true);
 		setError(null);
 		const clientMessageId = crypto.randomUUID();
-		const attachments = images.map(({ mimeType, data }) => ({ mimeType, data }));
-		rememberSentImages(clientMessageId, images);
-		const res = await api.sendMessage(sessionId, message, clientMessageId, attachments);
+		const uploaded = await attachments.upload(daemonOf(sessionId));
+		if (!uploaded.ok) {
+			setSending(false);
+			setError(uploaded.message);
+			return;
+		}
+		rememberSentImages(clientMessageId, attachments.images);
+		const res = await api.sendMessage(sessionId, message, clientMessageId, uploaded.attached);
 		setSending(false);
 		if (res.ok) {
-			setText("");
-			setImages([]);
+			// The field stays open during an upload: keep what was typed since.
+			setText((now) => unsentText(now, text));
+			attachments.clear();
 		} else setError(res.error.message);
 	};
-
-	const addImages = async (files: File[]) => {
-		if (files.length === 0) return;
-		const { take, dropped } = takeUpTo(images.length + adding, files);
-		setError(dropped ? `A message can carry at most ${MAX_IMAGES} images.` : null);
-		setAdding((n) => n + take.length);
-		for (const file of take) {
-			try {
-				const image = await toAttachment(file);
-				setImages((list) => (list.length < MAX_IMAGES ? [...list, image] : list));
-			} catch (err) {
-				setError(err instanceof Error ? err.message : "Could not read the image.");
-			} finally {
-				setAdding((n) => n - 1);
-			}
-		}
-	};
-	const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-		const files = pastedImages(e.clipboardData);
-		if (files.length === 0) return;
-		e.preventDefault();
-		void addImages(files);
-	};
-	const acceptsDrop = (e: DragEvent) => disabledReason === null && Array.from(e.dataTransfer.items).some((i) => i.kind === "file" && i.type.startsWith("image/"));
 
 	const stop = async () => {
 		setStopping(true);
@@ -892,26 +870,11 @@ function Composer({
 		<div className="shrink-0 px-6 py-3">
 			<div className="mx-auto flex w-full max-w-[720px] flex-col gap-1.5">
 				<div
-					className={cn("relative flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring", dragging && "ring-2 ring-ring")}
-					onDragOver={(e) => {
-						if (!acceptsDrop(e)) return;
-						e.preventDefault();
-						e.dataTransfer.dropEffect = "copy";
-						setDragging(true);
-					}}
-					onDragLeave={(e) => {
-						if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-					}}
-					onDrop={(e) => {
-						setDragging(false);
-						if (!acceptsDrop(e)) return;
-						e.preventDefault();
-						void addImages(droppedImages(e.dataTransfer));
-						area.current?.focus();
-					}}
+					className={cn("relative flex flex-col gap-1 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring", attachments.dragging && "ring-2 ring-ring")}
+					{...attachments.dropProps}
 				>
 					{slash.menu}
-					<ComposerImages images={images} disabled={sending} onRemove={(id) => setImages((list) => list.filter((i) => i.id !== id))} />
+					{attachments.tiles}
 					<textarea
 						ref={area}
 						rows={1}
@@ -923,14 +886,17 @@ function Composer({
 						}}
 						{...slash.textareaProps}
 						onKeyDown={onKeyDown}
-						onPaste={onPaste}
+						onPaste={attachments.onPaste}
 						aria-label="Message"
 						placeholder={disabledReason ?? placeholder}
 						className="max-h-[200px] min-h-8 resize-none bg-transparent px-1.5 py-1.5 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 					/>
 					<div className="flex h-7 items-center justify-between gap-2">
 						{disabledReason === null ? (
-							<AgentModelPicker harness={harness || undefined} catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+							<div className="flex min-w-0 items-center gap-1">
+								{attachments.button}
+								<AgentModelPicker harness={harness || undefined} catalog={catalog} settings={settings} onChange={(change) => void changeSettings(change)} disabled={!online} />
+							</div>
 						) : (
 							<span />
 						)}
@@ -952,16 +918,16 @@ function Composer({
 								aria-label="Send"
 								title="Send (Enter)"
 								onClick={() => void send()}
-								disabled={(!text.trim() && images.length === 0) || sending || adding > 0 || disabledReason !== null}
+								disabled={(!text.trim() && attachments.empty) || sending || attachments.adding || disabledReason !== null}
 							>
 								{sending ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <ArrowUp />}
 							</Button>
 						</div>
 					</div>
 				</div>
-				{error ? (
+				{(error ?? attachments.error) ? (
 					<p role="alert" className="m-0 text-label text-destructive">
-						{error}
+						{error ?? attachments.error}
 					</p>
 				) : null}
 			</div>

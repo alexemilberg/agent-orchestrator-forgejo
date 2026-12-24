@@ -1,6 +1,8 @@
 /**
- * Images pasted or dropped into the composer, sent with a message as
- * `{mimeType, data}` (base64). The limits match the daemon's.
+ * Images and files attached in a composer. Images are sent with the message
+ * as `{mimeType, data}` (base64), so the agent sees them at once; any other
+ * file is uploaded to the daemon, which tells the agent where it is. The
+ * limits match the daemon's.
  */
 
 export interface ImageAttachment {
@@ -13,10 +15,20 @@ export interface ImageAttachment {
 	name: string;
 }
 
-/** How many images one message may carry. */
-export const MAX_IMAGES = 10;
+/** A file waiting in the composer; uploaded when the message is sent. */
+export interface FileAttachment {
+	/** Tells chips apart; not sent. */
+	id: string;
+	file: File;
+}
+
+/** How many images and files one message may carry together. */
+export const MAX_ATTACHMENTS = 10;
 /** The largest image as base64 (Claude's API refuses more than 5 MiB). */
 export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
+/** The largest file, and the most a message's files may add up to. */
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_MESSAGE_FILE_BYTES = 100 * 1024 * 1024;
 /** The image types agents take as they are; others are converted to PNG. */
 export const IMAGE_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /** Claude scales images down to about this long edge anyway. */
@@ -33,23 +45,56 @@ export function parseDataUrl(url: string): { mimeType: string; data: string } | 
 }
 
 /**
- * The image files a paste offers. A paste that also carries plain text (a
+ * The files a paste offers. A paste that also carries plain text (a
  * copy from Word or a spreadsheet puts a picture of it beside its text) is
  * left to paste as text.
  */
-export function pastedImages(data: Pick<DataTransfer, "files" | "getData">): File[] {
+export function pastedFiles(data: Pick<DataTransfer, "files" | "getData">): File[] {
 	if (data.getData("text/plain").trim() !== "") return [];
-	return droppedImages(data);
+	return Array.from(data.files);
 }
 
-/** The image files among dropped or pasted files. */
-export function droppedImages(data: Pick<DataTransfer, "files">): File[] {
-	return Array.from(data.files).filter((f) => f.type.startsWith("image/"));
+/** The files a drop carries, and whether it had folders (left out). Read it while the drop is handled: it is empty afterwards. */
+export function droppedFiles(data: Pick<DataTransfer, "items">): { files: File[]; folders: boolean } {
+	const files: File[] = [];
+	let folders = false;
+	for (const item of Array.from(data.items)) {
+		if (item.kind !== "file") continue;
+		if (item.webkitGetAsEntry()?.isDirectory) {
+			folders = true;
+			continue;
+		}
+		const file = item.getAsFile();
+		if (file) files.push(file);
+	}
+	return { files, folders };
 }
 
-/** The images that fit beside `have` already attached, and whether any were left out. */
+/** Why a file cannot be attached beside `others`, or null when it can. */
+export function refusedFile(file: Pick<File, "name" | "size">, others: Pick<File, "size">[]): string | null {
+	if (file.size === 0) return `${file.name} is empty.`;
+	if (file.size > MAX_FILE_BYTES) return `${file.name} is larger than 50 MB.`;
+	const total = others.reduce((sum, f) => sum + f.size, file.size);
+	return total > MAX_MESSAGE_FILE_BYTES ? "A message's files can be at most 100 MB together." : null;
+}
+
+/** What is left in the field once `sent` has gone: anything typed meanwhile stays. */
+export function unsentText(field: string, sent: string): string {
+	return field.startsWith(sent) ? field.slice(sent.length).trimStart() : field;
+}
+
+/** A file's size for people: `340 B`, `12 KB`, `3.4 MB`. */
+export function fileSize(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	const kb = bytes / 1024;
+	if (Math.round(kb) < 1024) return `${Math.round(kb)} KB`;
+	const mb = kb / 1024;
+	return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+}
+
+/** Those that fit beside `have` already attached, and whether any were left out. */
 export function takeUpTo<T>(have: number, files: T[]): { take: T[]; dropped: boolean } {
-	const room = Math.max(0, MAX_IMAGES - have);
+	const room = Math.max(0, MAX_ATTACHMENTS - have);
 	return { take: files.slice(0, room), dropped: files.length > room };
 }
 

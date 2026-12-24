@@ -12,22 +12,22 @@ import { endsAtLabel } from "../lib/ended-chats";
 import { isPlainChat } from "../lib/app-mode";
 import { projectHues, recentChats, stripeStatus, type StripeStatus } from "../lib/recent-chats";
 
-// The card's status as its left border. Written out in full so Tailwind finds them.
-// On a card with no fill the border is the theme's status hue.
+// The card's status as its left and right borders. Written out in full so Tailwind finds them.
+// On a card with no fill the borders are the theme's status hue.
 const EDGE: Record<StripeStatus, string> = {
-	working: "border-l-tint-working",
-	asking: "border-l-tint-asking",
-	ready: "border-l-tint-ready",
-	failed: "border-l-tint-failed",
-	settled: "border-l-passive",
+	working: "border-x-tint-working",
+	asking: "border-x-tint-asking",
+	ready: "border-x-tint-ready",
+	failed: "border-x-tint-failed",
+	settled: "border-x-passive",
 };
-// On a filled card the same hue would vanish, so the border takes the fill's text colour.
+// On a filled card the same hue would vanish, so the borders take the fill's text colour.
 const EDGE_ON_FILL: Record<StripeStatus, string> = {
-	working: "border-l-tint-working-foreground",
-	asking: "border-l-tint-asking-foreground",
-	ready: "border-l-tint-ready-foreground",
-	failed: "border-l-tint-failed-foreground",
-	settled: "border-l-passive",
+	working: "border-x-tint-working-foreground",
+	asking: "border-x-tint-asking-foreground",
+	ready: "border-x-tint-ready-foreground",
+	failed: "border-x-tint-failed-foreground",
+	settled: "border-x-passive",
 };
 
 /**
@@ -114,21 +114,11 @@ export function RecentChats({
 				const daemon = daemonLabels?.get(daemonOf(s.projectId));
 				const unseen = unseenChats.has(s.id);
 				const stripe = stripeStatus(s, unseen);
-				// Here only a finished turn not yet seen fills the card (green); every other status is the left edge alone.
+				// Here only a finished turn not yet seen fills the card (green); every other status is the side edges alone.
 				const tint = current || stripe !== "ready" ? undefined : sessionRowTint(s, unseen);
 				return (
 					<ChatContextMenu key={s.id} session={s}>
-						{/* A chat waiting on the user steps in, leaving room on its left for the question mark outside its card. */}
-						<li className={cn("group/chat relative", stripe === "asking" && "ml-[31px]")}>
-							{/* Waiting on the user: a glowing question mark outside the card, in the gutter to its left, centred on both lines. */}
-							{stripe === "asking" ? (
-								<span
-									aria-hidden
-									className="attention-glow pointer-events-none absolute top-1/2 right-full mr-[15px] -translate-y-1/2 text-[15px] leading-none font-bold text-tint-asking"
-								>
-									?
-								</span>
-							) : null}
+						<li className="group/chat relative">
 							<button
 								type="button"
 								aria-current={current ? "page" : undefined}
@@ -137,16 +127,17 @@ export function RecentChats({
 								onClick={() => onSelectSession(s.projectId, s.id)}
 								className={cn(
 									"flex w-full flex-col gap-0.5 rounded-md py-1.5 pr-1.5 text-left text-muted-foreground outline-none",
-									// The card's status as its left edge; the padding gives back the border's width so text lines up.
-									stripe ? cn("border-l-[3px] pl-[9px]", (tint ? EDGE_ON_FILL : EDGE)[stripe]) : "pl-3",
-										// A working chat's edge breathes (styles.css), so a running chat reads as alive.
+									// The card's status as its side edges; the left padding gives back the border's width so text lines up.
+									stripe ? cn("border-x-[3px] pl-[9px]", (tint ? EDGE_ON_FILL : EDGE)[stripe]) : "pl-3",
+										// A working chat's edges breathe (styles.css), so a running chat reads as alive.
 										stripe === "working" && "working-edge",
 									"hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:text-foreground",
 									!s.isTerminated && "group-hover/chat:pr-14 group-has-[:focus-visible]/chat:pr-14",
-									// Each row is a card a shade lighter than the sidebar, so rows read apart; a status fill replaces it.
+									// A row with a status is a card a shade lighter than the sidebar; a status fill replaces it.
+									// A quiet chat (read, not working) has no background until it is under the pointer.
 									current
 										? "bg-foreground/[0.13] text-foreground hover:bg-foreground/[0.13] group-hover/chat:bg-foreground/[0.13]"
-										: (tint?.row ?? "bg-foreground/[0.05] hover:bg-foreground/[0.08] group-hover/chat:bg-foreground/[0.08]"),
+										: (tint?.row ?? cn("hover:bg-foreground/[0.08] group-hover/chat:bg-foreground/[0.08]", stripe && "bg-foreground/[0.05]")),
 								)}
 							>
 								{/* The project heads the row; on a coloured row it takes the row's colour, softened. */}
@@ -160,7 +151,7 @@ export function RecentChats({
 									<span className="truncate">{project}</span>
 									{daemon ? <span className="shrink-0 truncate opacity-80">· {daemon}</span> : null}
 								</span>
-								{/* No status glyph here: the left edge, the row's fill and its tooltip carry the status. */}
+								{/* No status glyph here: the side edges, the row's fill and its tooltip carry the status. */}
 								<span className="w-full min-w-0 truncate text-label font-semibold">{title}</span>
 							</button>
 							{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} /> : null}

@@ -240,7 +240,20 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX schedule_runs_by_schedule ON schedule_runs (schedule_id, id);
     "#,
-    // 16: the pull requests attached to a chat, on whichever code host
+    // 16: the files a user's message carries, in order. Only their names and
+    // sizes: the files are in the daemon's attachments folder.
+    r#"
+    CREATE TABLE conversation_files (
+        id          TEXT PRIMARY KEY,
+        message_id  TEXT NOT NULL REFERENCES conversation_messages (id),
+        position    INTEGER NOT NULL,
+        session_id  TEXT NOT NULL REFERENCES sessions (id),
+        name        TEXT NOT NULL,
+        size        INTEGER NOT NULL
+    );
+    CREATE INDEX conversation_files_by_session ON conversation_files (session_id);
+    "#,
+    // 17: the pull requests attached to a chat, on whichever code host
     // (`provider`). `summary` is what the host last said, as JSON. A detached
     // one keeps its row, so finding it by its branch does not attach it again.
     r#"

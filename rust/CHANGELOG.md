@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.33.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.32.0...orc-v0.33.0) (2026-12-24)
+
+
+### Features
+
+* **desktop:** quieter idle chats and two-sided status edges in the flat sidebar ([56d89ba](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/56d89ba0c9063a46d2a88fe4f04c43e97952c968))
+* **desktop:** quieter idle chats and two-sided status edges in the flat sidebar ([aa2936d](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/aa2936d97538f4ca7c8b42b4936ab266914b5185))
+* **rust:** attach files of any type to messages ([041c675](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/041c675d933f479e63c8f58b401927150620d01c))
+* **rust:** attach files of any type to messages ([9af622a](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/9af622a8aaeb17ec9550a6ec619f2236f3b99d69))
+
+## [0.32.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.31.0...orc-v0.32.0) (2026-12-23)
+
+
+### Features
+
+* **rust:** highlight diffs and open a commit's diff in a tab ([d2c7441](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/d2c7441a980bdcaa4ed87a6fc181bc7825294c2e))
+* **rust:** highlight diffs and open a commit's diff in a tab ([b1f5e79](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/b1f5e7902d1ad2e6cf3408ab3dac9f6b01a584b0))
+
 ## [0.31.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.30.0...orc-v0.31.0) (2026-12-22)
 
 

@@ -133,6 +133,7 @@ export interface DaemonRequest {
 	method: HttpMethod;
 	/** Must start with `/api/v1/`. */
 	path: string;
+	/** Sent as JSON; a `Uint8Array` (a file to upload) as its bytes. */
 	body?: unknown;
 }
 
@@ -381,6 +382,15 @@ export interface ConversationMessage {
 	clientMessageId?: string;
 	/** The images a user's message carries, in order; absent without one. */
 	content?: { type: "image"; mimeType: string }[];
+	/** The files it carries, in order; absent without one. */
+	files?: MessageFile[];
+}
+
+/** A file a message carries. */
+export interface MessageFile {
+	id: string;
+	name: string;
+	size: number;
 }
 
 /** An image as the daemon sends and takes it: base64 data. */

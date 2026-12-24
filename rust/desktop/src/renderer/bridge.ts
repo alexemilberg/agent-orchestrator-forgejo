@@ -114,7 +114,7 @@ function previewBridge(): OrcBridge {
 			}
 			if (req.path === "/api/v1/projects/clone/cleanup") return reply(204, null);
 			if (req.path === "/api/v1/daemon") {
-				return reply(200, { service: "orcd", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data` });
+				return reply(200, { service: "orcd", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data`, features: ["firstMessageAttachments"] });
 			}
 			if (req.path === "/api/v1/projects" && req.method === "GET") {
 				const list = [...projects.values()]

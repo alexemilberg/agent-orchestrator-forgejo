@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
 import type { TurnSettings } from "../../shared/bridge";
 import { useModelsState, type Daemons } from "../hooks";
 import { api } from "../lib/api";
+import { useAttachments } from "./Attachments";
 import { AgentModelPicker } from "./ComposerSettings";
 import { Page } from "./PageLayout";
 
@@ -41,6 +43,8 @@ export function PlainChatHome({ daemons, onStarted }: { daemons: Daemons; onStar
 	const [settings, setSettings] = useState<TurnSettings>({});
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const attachments = useAttachments({ disabled: !daemonId, sending: starting, onAdd: () => setError(null) });
+	const shownError = error ?? attachments.error;
 	const { catalog } = useModelsState({ daemonId: daemonId ?? "", agent: "claude-code" }, daemonId ?? "", daemonId !== null);
 	const area = useRef<HTMLTextAreaElement>(null);
 	useEffect(() => area.current?.focus(), []);
@@ -49,13 +53,20 @@ export function PlainChatHome({ daemons, onStarted }: { daemons: Daemons; onStar
 
 	const start = async () => {
 		const text = prompt.trim();
-		if (!text || starting || !daemonId) return;
+		if ((!text && attachments.empty) || starting || attachments.adding || !daemonId) return;
 		setStarting(true);
 		setError(null);
-		const res = await api.createPlainChat(daemonId, text, settings.model ? { model: settings.model } : {});
+		const uploaded = await attachments.upload(daemonId);
+		if (!uploaded.ok) {
+			setStarting(false);
+			setError(uploaded.message);
+			return;
+		}
+		const res = await api.createPlainChat(daemonId, text, settings.model ? { model: settings.model } : {}, uploaded.attached);
 		setStarting(false);
 		if (res.ok) {
 			setPrompt("");
+			attachments.clear();
 			onStarted(res.data.session.id);
 		} else setError(res.error.message);
 	};
@@ -64,12 +75,14 @@ export function PlainChatHome({ daemons, onStarted }: { daemons: Daemons; onStar
 		<Page title="New chat">
 			<section className="mx-auto flex w-full max-w-[720px] flex-col gap-3 pt-[12vh]">
 				<h1 className="m-0 text-heading-sm font-semibold">What's on your mind?</h1>
-				<div className="relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+				<div className={cn("relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring", attachments.dragging && "ring-2 ring-ring")} {...attachments.dropProps}>
+					{attachments.tiles}
 					<textarea
 						ref={area}
 						rows={3}
 						value={prompt}
 						disabled={!daemonId}
+						readOnly={starting}
 						onChange={(e) => setPrompt(e.target.value)}
 						onKeyDown={(e) => {
 							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -77,12 +90,16 @@ export function PlainChatHome({ daemons, onStarted }: { daemons: Daemons; onStar
 								void start();
 							}
 						}}
+						onPaste={attachments.onPaste}
 						aria-label="First message"
 						placeholder={daemonId ? "Ask anything" : "No computer is connected."}
 						className="resize-none bg-transparent px-1.5 py-1 text-body text-foreground outline-none placeholder:text-passive disabled:cursor-not-allowed"
 					/>
 					<div className="flex h-7 items-center justify-between gap-2">
-						<AgentModelPicker catalog={catalog} settings={settings} onChange={(change) => setSettings((s) => ({ ...s, ...change }))} disabled={!daemonId || starting} />
+						<div className="flex min-w-0 items-center gap-1">
+							{attachments.button}
+							<AgentModelPicker catalog={catalog} settings={settings} onChange={(change) => setSettings((s) => ({ ...s, ...change }))} disabled={!daemonId || starting} />
+						</div>
 						<div className="flex min-w-0 items-center gap-1.5">
 							{ready.length > 1 ? (
 								<Select
@@ -96,19 +113,19 @@ export function PlainChatHome({ daemons, onStarted }: { daemons: Daemons; onStar
 									}}
 								/>
 							) : null}
-							<Button size="icon-sm" aria-label="Start chat" title="Start chat (Enter)" onClick={() => void start()} disabled={!prompt.trim() || starting || !daemonId}>
+							<Button size="icon-sm" aria-label="Start chat" title="Start chat (Enter)" onClick={() => void start()} disabled={(!prompt.trim() && attachments.empty) || attachments.adding || starting || !daemonId}>
 								{starting ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <ArrowUp />}
 							</Button>
 						</div>
 					</div>
 				</div>
 				<p className="m-0 pl-1.5 text-caption text-passive">
-					A plain chat: Claude can search and read the web, nothing else.
+					A plain chat: Claude can search the web and read the files you attach, nothing else.
 					{ready.length > 1 && daemonId ? ` Kept on ${ready.find((d) => d.id === daemonId)?.label}.` : ""}
 				</p>
-				{error ? (
+				{shownError ? (
 					<p role="alert" className="m-0 text-label text-destructive">
-						{error}
+						{shownError}
 					</p>
 				) : null}
 			</section>
