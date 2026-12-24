@@ -310,10 +310,19 @@ export interface WorkspaceGit {
 	commitsTotal: number;
 }
 
-/** `GET /api/v1/sessions/{id}/workspace/git/file`: a file at `HEAD` and now. */
+/** `GET /api/v1/sessions/{id}/workspace/git/commit`: a commit against its first parent. */
+export interface GitCommitDetail extends GitCommit {
+	/** The message after the subject; may be empty. */
+	body: string;
+	merge: boolean;
+	files: GitFile[];
+	filesTotal: number;
+}
+
+/** A file at `HEAD` and now (`.../workspace/git/file`), or before and after a commit (`.../git/commit/file`). */
 export interface WorkspaceFileChange {
 	path: string;
-	/** Absent when the file has no uncommitted change. */
+	/** Absent when the file did not change. */
 	status?: string;
 	oldText?: string;
 	newText?: string;

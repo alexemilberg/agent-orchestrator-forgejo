@@ -750,48 +750,49 @@ body {
  * Syntax colours for highlighted code (lib/code-highlight.ts). Copied from the
  * main app's chat/code-theme.css: highlight.js classes onto the shared terminal
  * palette from tokens.css, which has light variants, so a theme switch
- * repaints without re-highlighting. Scoped to code blocks in replies.
+ * repaints without re-highlighting. Scoped to code blocks in replies and to
+ * the lines of a file diff (`.code-highlight`).
  */
-.chat-markdown pre :is(.hljs-comment, .hljs-quote) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-comment, .hljs-quote) {
 	/* Comments are content: the muted text role, not the near-invisible passive one. */
 	color: var(--color-text-muted);
 	font-style: italic;
 }
 
-.chat-markdown pre :is(.hljs-keyword, .hljs-literal, .hljs-doctag, .hljs-section, .hljs-name, .hljs-tag, .hljs-selector-tag) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-keyword, .hljs-literal, .hljs-doctag, .hljs-section, .hljs-name, .hljs-tag, .hljs-selector-tag) {
 	color: var(--color-term-magenta);
 }
 
-.chat-markdown pre :is(.hljs-string, .hljs-regexp, .hljs-char.escape_, .hljs-addition, .hljs-template-tag) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-string, .hljs-regexp, .hljs-char.escape_, .hljs-addition, .hljs-template-tag) {
 	color: var(--color-term-green);
 }
 
-.chat-markdown pre :is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link) {
 	color: var(--color-term-yellow);
 }
 
-.chat-markdown pre :is(.hljs-title, .hljs-title.function_, .hljs-function .hljs-title) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-title, .hljs-title.function_, .hljs-function .hljs-title) {
 	color: var(--color-term-blue);
 }
 
-.chat-markdown pre :is(.hljs-type, .hljs-title.class_, .hljs-class .hljs-title, .hljs-built_in, .hljs-formula) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-type, .hljs-title.class_, .hljs-class .hljs-title, .hljs-built_in, .hljs-formula) {
 	color: var(--color-term-cyan);
 }
 
-.chat-markdown pre :is(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo, .hljs-deletion) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo, .hljs-deletion) {
 	color: var(--color-term-red);
 }
 
 /* Shell prompts, pragmas, shebangs: present but not worth a colour of their own. */
-.chat-markdown pre :is(.hljs-meta, .hljs-meta .hljs-keyword, .hljs-punctuation, .hljs-operator, .hljs-params) {
+:is(.chat-markdown pre, .code-highlight) :is(.hljs-meta, .hljs-meta .hljs-keyword, .hljs-punctuation, .hljs-operator, .hljs-params) {
 	color: var(--color-text-muted);
 }
 
-.chat-markdown pre .hljs-emphasis {
+:is(.chat-markdown pre, .code-highlight) .hljs-emphasis {
 	font-style: italic;
 }
 
-.chat-markdown pre .hljs-strong {
+:is(.chat-markdown pre, .code-highlight) .hljs-strong {
 	font-weight: 600;
 }
 

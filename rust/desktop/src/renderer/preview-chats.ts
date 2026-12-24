@@ -11,6 +11,7 @@ import type {
 	DaemonResponse,
 	FileDiffResponse,
 	FileEdit,
+	GitCommitDetail,
 	ModelsResponse,
 	SessionView,
 	TurnSettings,
@@ -269,6 +270,13 @@ export function createPreviewChats(emit: Emit) {
 			if (parts[2] === "workspace" && parts[3] === "git" && req.method === "GET") {
 				if (parts.length === 4) return ok(200, previewGit(chat));
 				const path = new URLSearchParams(query).get("path") ?? "";
+				if (parts[4] === "commit" && parts.length === 5) {
+					const git = previewGit(chat);
+					const commit = git.commits.find((c) => c.sha === new URLSearchParams(query).get("sha"));
+					if (!commit) return ok(404, { error: "not_found", code: "COMMIT_NOT_FOUND", message: "This chat's repository has no such commit." });
+					const detail: GitCommitDetail = { ...commit, body: "The parser failed on input with nothing in it.\nReturn the default tree instead.", merge: false, files: git.files.map((f) => ({ ...f, status: f.status === "untracked" ? "added" : f.status })), filesTotal: git.filesTotal };
+					return ok(200, detail);
+				}
 				const file = previewGit(chat).files.find((f) => f.path === path);
 				const edit = previewFileDiff(chat.conv, path).edits[0];
 				return ok(200, { path, status: file?.status, oldText: edit?.oldText, newText: edit?.status === "deleted" ? undefined : edit?.newText, omitted: file && !edit ? true : undefined });

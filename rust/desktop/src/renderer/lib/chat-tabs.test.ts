@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_TAB, NO_TABS, closeTab, diffTabKey, fileName, openDiff, scopeLabel, selectTab } from "./chat-tabs";
+import { CHAT_TAB, NO_TABS, closeTab, diffTabKey, fileName, isAmbiguous, openCommit, openDiff, scopeLabel, selectTab } from "./chat-tabs";
 
 const a = { path: "/w/src/a.rs", display: "src/a.rs", turnId: "t1", turnNumber: 1 };
 const b = { path: "src/b.rs", display: "src/b.rs" };
@@ -17,6 +17,22 @@ describe("chat tabs", () => {
 		const both = openDiff(openDiff(NO_TABS, a), { ...a, turnId: undefined, turnNumber: undefined });
 		expect(both.tabs).toHaveLength(2);
 		expect(openDiff(both, { ...b, display: a.display, uncommitted: true }).tabs).toHaveLength(3);
+	});
+
+	it("opens a commit once, beside the files' diffs", () => {
+		const commit = { sha: "0123456789", subject: "feat: x" };
+		const both = openCommit(openDiff(NO_TABS, a), commit);
+		expect(both.tabs[1]).toMatchObject({ commit });
+		expect(both.active).toBe(both.tabs[1]!.key);
+		expect(openCommit(selectTab(both, CHAT_TAB), commit)).toEqual(both);
+		expect(closeTab(both, both.active)).toEqual(openDiff(NO_TABS, a));
+	});
+
+	it("tells apart files of the same name", () => {
+		const one = openCommit(openDiff(NO_TABS, a), { sha: "0123456789", subject: "a.rs" });
+		const tab = { ...a, key: diffTabKey(a.display, a.turnId) };
+		expect(isAmbiguous(one, tab)).toBe(false);
+		expect(isAmbiguous(openDiff(one, { path: "lib/a.rs", display: "lib/a.rs" }), tab)).toBe(true);
 	});
 
 	it("closing the selected tab selects its left neighbour, or the chat", () => {

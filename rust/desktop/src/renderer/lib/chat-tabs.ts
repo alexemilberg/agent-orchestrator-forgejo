@@ -1,6 +1,7 @@
 /**
  * The tabs of a chat's center column: the conversation, always first, then a
- * tab per file diff opened from a "Files changed" list. Pure, so the rules
+ * tab per file diff opened from a "Files changed" list, or per commit opened
+ * from the Changes view. Pure, so the rules
  * are testable; `ChatPage` keeps one state per chat.
  */
 
@@ -20,9 +21,15 @@ export interface DiffTab {
 	uncommitted?: boolean;
 }
 
+/** Everything one commit changed. */
+export interface CommitTab {
+	key: string;
+	commit: { sha: string; subject: string };
+}
+
 export interface ChatTabs {
-	tabs: DiffTab[];
-	/** `CHAT_TAB` or a diff tab's key. */
+	tabs: (DiffTab | CommitTab)[];
+	/** `CHAT_TAB` or another tab's key. */
 	active: string;
 }
 
@@ -37,6 +44,18 @@ export function openDiff(state: ChatTabs, file: Omit<DiffTab, "key">): ChatTabs 
 	const key = diffTabKey(file.display, file.turnId, file.uncommitted);
 	if (state.tabs.some((t) => t.key === key)) return { ...state, active: key };
 	return { tabs: [...state.tabs, { ...file, key }], active: key };
+}
+
+/** Opens a commit's diff, or selects its tab when it is already open. */
+export function openCommit(state: ChatTabs, { sha, subject }: CommitTab["commit"]): ChatTabs {
+	const key = `commit\u0000${sha}`;
+	if (state.tabs.some((t) => t.key === key)) return { ...state, active: key };
+	return { tabs: [...state.tabs, { key, commit: { sha, subject } }], active: key };
+}
+
+/** Another open tab shows a file of the same name, so this one has to say which it is. */
+export function isAmbiguous(state: ChatTabs, tab: DiffTab): boolean {
+	return state.tabs.some((other) => other.key !== tab.key && "display" in other && fileName(other.display) === fileName(tab.display));
 }
 
 /** Closes a tab. Closing the selected one selects its left neighbour (the chat for the first). */

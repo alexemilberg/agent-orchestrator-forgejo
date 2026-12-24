@@ -1,6 +1,7 @@
 /**
  * Syntax highlighting for fenced code in assistant replies (highlight.js via
- * rehype-highlight). It emits the same `hljs-*` classes the main app colours in
+ * rehype-highlight), and the grammars the file diff tab shares
+ * (lib/diff-highlight). It emits the same `hljs-*` classes the main app colours in
  * `frontend/src/renderer/components/chat/code-theme.css`, and styles.css maps
  * them onto the shared terminal palette, so both apps colour code alike.
  *
@@ -13,7 +14,7 @@ import type { Element, Root } from "hast";
 import type { LanguageFn } from "highlight.js";
 import dockerfile from "highlight.js/lib/languages/dockerfile";
 import powershell from "highlight.js/lib/languages/powershell";
-import { common } from "lowlight";
+import { common, createLowlight } from "lowlight";
 import type { Options as MarkdownOptions } from "react-markdown";
 import rehypeHighlight, { type Options } from "rehype-highlight";
 import { visit } from "unist-util-visit";
@@ -27,6 +28,10 @@ const { shell: _session, ...base } = common;
 const LANGUAGES: Record<string, LanguageFn> = { ...base, dockerfile, powershell };
 const ALIASES: Record<string, string[]> = { bash: ["shell", "console", "terminal", "shellscript"] };
 const PLAIN = ["text", "txt", "plain", "plaintext", "log", "ansi", "output"];
+
+/** The same grammars without markdown around them, for the file diff tab. */
+export const lowlight = createLowlight(LANGUAGES);
+lowlight.registerAlias(ALIASES);
 
 /** Above this size a block renders plain, so a huge paste can't stall a reply. */
 export const MAX_HIGHLIGHT_CHARS = 100_000;

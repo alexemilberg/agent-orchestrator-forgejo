@@ -23,6 +23,7 @@ import {
 	CircleDot,
 	Clock,
 	FileDiff,
+	GitCommitHorizontal,
 	FilePen,
 	Info,
 	ListChecks,
@@ -50,8 +51,10 @@ import { api } from "../lib/api";
 import { worktreeOutcome } from "../lib/workspace";
 import { isPlainChat } from "../lib/app-mode";
 import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
-import { CHAT_TAB, NO_TABS, closeTab, fileName, openDiff, scopeLabel, selectTab, type ChatTabs, type DiffTab } from "../lib/chat-tabs";
+import { CHAT_TAB, NO_TABS, closeTab, fileName, isAmbiguous, openCommit, openDiff, scopeLabel, selectTab, type ChatTabs, type CommitTab, type DiffTab } from "../lib/chat-tabs";
 import { displayPath } from "../lib/inspector";
+import { shortSha } from "../lib/workspace-git";
+import { CommitPanel } from "./CommitDiffView";
 import { FileDiffView } from "./FileDiffView";
 import { OpenInButton } from "./OpenInButton";
 import { useSlashMenu } from "./SlashCommandMenu";
@@ -128,7 +131,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 
 	const root = session.workspacePath ?? session.workspace?.path;
 	const [tabs, setTabs] = useChatTabs(session.id);
-	const activeDiff = tabs.tabs.find((t) => t.key === tabs.active);
+	const activeTab = tabs.tabs.find((t) => t.key === tabs.active);
 	// Diff tabs load again when the chat's edits change.
 	const editsKey = useMemo(
 		() =>
@@ -202,16 +205,14 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 								{session.branch ? <span className="min-w-0 max-w-[45%] shrink-[40] truncate font-mono text-caption text-muted-foreground">{session.branch}</span> : null}
 								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{statusText(session)}</span>
 							</Tab>
-							{tabs.tabs.map((tab) => (
-								<DiffTabButton
-									key={tab.key}
-									tab={tab}
-									active={tabs.active === tab.key}
-									ambiguous={tabs.tabs.some((other) => other !== tab && fileName(other.display) === fileName(tab.display))}
-									onSelect={() => setTabs((s) => selectTab(s, tab.key))}
-									onClose={() => setTabs((s) => closeTab(s, tab.key))}
-								/>
-							))}
+							{tabs.tabs.map((tab) => {
+								const button = {
+									active: tabs.active === tab.key,
+									onSelect: () => setTabs((s) => selectTab(s, tab.key)),
+									onClose: () => setTabs((s) => closeTab(s, tab.key)),
+								};
+								return "commit" in tab ? <CommitTabButton key={tab.key} tab={tab} {...button} /> : <DiffTabButton key={tab.key} tab={tab} ambiguous={isAmbiguous(tabs, tab)} {...button} />;
+							})}
 						</TabStrip>
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
@@ -231,7 +232,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 				) : null}
 				{/* The chat stays mounted under a diff tab, so its scroll and draft survive. */}
 				<div className="relative flex min-h-0 flex-1 flex-col">
-					<div inert={activeDiff !== undefined} className="flex min-h-0 flex-1 flex-col">
+					<div inert={activeTab !== undefined} className="flex min-h-0 flex-1 flex-col">
 						<WorktreeNote session={session} />
 
 						<ScrollArea
@@ -283,9 +284,10 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 							online={daemon.phase === "ready"}
 						/>
 					</div>
-					{activeDiff ? (
-						<div role="tabpanel" aria-label={`${activeDiff.display}, ${scopeLabel(activeDiff)}`} className="absolute inset-0 z-10 flex flex-col bg-background">
-							<FileDiffView key={activeDiff.key} sessionId={session.id} tab={activeDiff} refreshKey={activeDiff.uncommitted ? gitKey : editsKey} />
+					{tabs.tabs.map((tab) => ("commit" in tab ? <CommitPanel key={`${session.id} ${tab.key}`} sessionId={session.id} tab={tab} active={tab === activeTab} /> : null))}
+					{activeTab && !("commit" in activeTab) ? (
+						<div role="tabpanel" aria-label={`${activeTab.display}, ${scopeLabel(activeTab)}`} className="absolute inset-0 z-10 flex flex-col bg-background">
+							<FileDiffView key={activeTab.key} sessionId={session.id} tab={activeTab} refreshKey={activeTab.uncommitted ? gitKey : editsKey} />
 						</div>
 					) : null}
 				</div>
@@ -307,6 +309,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 					onJump={jumpFromRail}
 					onOpenFile={(path) => openFile(path)}
 					onOpenUncommitted={openUncommitted}
+					onOpenCommit={(commit) => setTabs((s) => openCommit(s, commit))}
 					gitKey={gitKey}
 					onClose={() => rail.setOpen(false)}
 				/>
@@ -425,6 +428,16 @@ function DiffTabButton({
 			<FileDiff aria-hidden size={14} className="shrink-0" />
 			<span className="min-w-0 truncate font-mono text-caption">{name}</span>
 			{ambiguous ? <span className="shrink-0 text-caption text-passive">{scopeLabel(tab)}</span> : null}
+		</Tab>
+	);
+}
+
+function CommitTabButton({ tab, active, onSelect, onClose }: { tab: CommitTab; active: boolean; onSelect: () => void; onClose: () => void }) {
+	const { sha, subject } = tab.commit;
+	return (
+		<Tab active={active} onSelect={onSelect} onClose={onClose} closeLabel={`Close commit ${shortSha(sha)}`} title={`${shortSha(sha)} · ${subject}`} className="max-w-60">
+			<GitCommitHorizontal aria-hidden size={14} className="shrink-0" />
+			<span className="min-w-0 truncate text-label">{subject}</span>
 		</Tab>
 	);
 }
