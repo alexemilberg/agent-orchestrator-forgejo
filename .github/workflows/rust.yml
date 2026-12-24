@@ -1,7 +1,9 @@
 name: Rust port
 
 # CI for the Rust port in rust/ (see rust/README.md): the orcd daemon crates
-# and the orc desktop app. It runs when either, or this file, changes.
+# and the orc desktop app. On main it runs when either, or this file, changes.
+# On a pull request it always starts, so that the "ci" check always reports and
+# can be a required check, but the real jobs are skipped when neither changed.
 
 on:
   push:
@@ -10,9 +12,6 @@ on:
       - "rust/**"
       - ".github/workflows/rust.yml"
   pull_request:
-    paths:
-      - "rust/**"
-      - ".github/workflows/rust.yml"
 
 permissions:
   contents: read
@@ -22,7 +21,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether the jobs below have anything to check. A push to main has already
+  # been through the path filter above.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      # A pull request is checked out as its merge into the base branch, so the
+      # diff against the first parent is what it changes.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - id: diff
+        run: |
+          set -euo pipefail
+          rust=true
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD -- rust .github/workflows/rust.yml)"
+            [ -n "$files" ] || rust=false
+          fi
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+
   daemon:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     name: daemon (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -64,6 +89,8 @@ jobs:
         run: cargo test --workspace --locked
 
   desktop:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -102,6 +129,8 @@ jobs:
   # healthy, serves a device token and refuses a request without one.
   # rust-release.yml publishes it for amd64 and arm64.
   image:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -121,3 +150,26 @@ jobs:
 
       - name: Smoke test
         run: bash rust/docker/smoke-test.sh orc:ci
+
+  # The one check to require on main: green when every job above passed, or was
+  # skipped because there was nothing to check. always() matters: GitHub counts
+  # a skipped required check as passed.
+  ci:
+    if: always()
+    needs: [changes, daemon, desktop, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the other jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          RESULTS: ${{ needs.daemon.result }} ${{ needs.desktop.result }} ${{ needs.image.result }}
+        run: |
+          echo "changes: $CHANGES (rust=$RUST); daemon, desktop, image: $RESULTS"
+          [ "$CHANGES" = "success" ] || exit 1
+          expected=success
+          [ "$RUST" = "true" ] || expected=skipped
+          for result in $RESULTS; do
+            [ "$result" = "$expected" ] || exit 1
+          done

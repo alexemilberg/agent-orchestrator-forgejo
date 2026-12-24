@@ -134,10 +134,15 @@ jobs:
             echo "#$PR is on hold: not merging."
             exit 0
           fi
+          # --admin: a fresh release pull request has not run the "ci" check that
+          # main's rules can require. The release itself still waits for the
+          # "Rust port" workflow on main. The token's owner must be allowed to
+          # bypass those rules.
+          #
           # GitHub works out whether a fresh pull request can merge in the
           # background, so the first tries may be refused.
           for attempt in 1 2 3 4 5 6; do
-            if gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash; then
+            if gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --admin; then
               echo "Merged #$PR."
               exit 0
             fi
