@@ -11,6 +11,8 @@
 //! - contains "exit": exits mid-turn, as a crashed agent would;
 //! - contains "child": starts a long-lived child process (this binary with
 //!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
+//! - starts with "tool ": calls a tool of the session's first MCP server
+//!   (`tool <name> [<pull_request argument>]`) and replies with its answer;
 //! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
 //!   and `config_option_update` to `default`), as Claude Code does;
 //! - anything else: a thought, a file read, then streamed text echoing the
@@ -71,6 +73,8 @@ struct Settings {
     auto_mode: bool,
     /// `_meta.orc.profile` on the session's last open (orc's plain chats).
     profile: String,
+    /// `mcpServers` on the session's last open.
+    mcp_servers: Value,
 }
 
 impl Default for Settings {
@@ -82,6 +86,7 @@ impl Default for Settings {
             used: 0,
             auto_mode: false,
             profile: String::new(),
+            mcp_servers: Value::Null,
         }
     }
 }
@@ -197,6 +202,60 @@ fn choices(list: &[(String, String)]) -> Value {
         .collect()
 }
 
+/// Starts an MCP server as a real agent would, and calls one of its tools.
+async fn call_tool(server: &Value, call: &str) -> String {
+    let Some(command) = server["command"].as_str() else {
+        return "no tools".into();
+    };
+    let (name, argument) = call.split_once(' ').unwrap_or((call, ""));
+    let mut child = tokio::process::Command::new(command)
+        .args(
+            server["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .envs(
+            server["env"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some((e["name"].as_str()?, e["value"].as_str()?))),
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("start the MCP server");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut answers = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    for message in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "fake", "version": "1" } } }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": { "pull_request": argument } } }),
+    ] {
+        let _ = stdin.write_all(format!("{message}\n").as_bytes()).await;
+    }
+    let mut tools = 0;
+    while let Ok(Some(line)) = answers.next_line().await {
+        let answer: Value = serde_json::from_str(&line).expect("json from the MCP server");
+        if answer["id"] == 2 {
+            tools = answer["result"]["tools"].as_array().map_or(0, Vec::len);
+        }
+        if answer["id"] == 3 {
+            let text = answer["result"]["content"][0]["text"].as_str();
+            let text = text.or(answer["error"]["message"].as_str()).unwrap_or("?");
+            return format!(
+                "{tools} tools, error {}: {text}",
+                answer["result"]["isError"]
+            );
+        }
+    }
+    "the MCP server ended".into()
+}
+
 /// The slash commands it offers, sent once a session is open, as Claude
 /// Code's adapter does: a built-in taking input, and a skill.
 fn commands_update() -> Value {
@@ -282,6 +341,15 @@ impl Agent {
         self.cancelled.store(false, Ordering::SeqCst);
         if persona().saves_on_prompt {
             remember(&session);
+        }
+        if let Some(call) = prompt.strip_prefix("tool ") {
+            let servers = self
+                .with_settings(&session, |s| s.mcp_servers.clone())
+                .await;
+            let reply = call_tool(&servers[0], call).await;
+            self.text(&session, "agent_message_chunk", &reply).await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
         }
         if prompt.contains("profile") {
             let profile = self.with_settings(&session, |s| s.profile.clone()).await;
@@ -637,6 +705,7 @@ async fn serve() {
                     .with_settings(&session, |s| {
                         s.auto_mode = auto;
                         s.profile = profile;
+                        s.mcp_servers = message["params"]["mcpServers"].clone();
                         catalog(s)
                     })
                     .await;
@@ -675,6 +744,7 @@ async fn serve() {
                         .with_settings(&session, |s| {
                             s.auto_mode = auto;
                             s.profile = profile;
+                            s.mcp_servers = message["params"]["mcpServers"].clone();
                             catalog(s)
                         })
                         .await;

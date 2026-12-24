@@ -330,6 +330,43 @@ export interface WorkspaceFileChange {
 	omitted?: boolean;
 }
 
+/** A pull request (GitLab: merge request) attached to a chat, as its code host last described it. */
+export interface PullRequest {
+	/** Its page; names it within the chat. */
+	url: string;
+	/** `github` for now. */
+	provider: string;
+	host: string;
+	/** `owner/name`. */
+	repo: string;
+	number: number;
+	title: string;
+	state: "open" | "draft" | "merged" | "closed";
+	author: string;
+	sourceBranch: string;
+	targetBranch: string;
+	additions: number;
+	deletions: number;
+	ci: {
+		state: "unknown" | "pending" | "passing" | "failing";
+		/** `status`: `queued`, `in_progress`, `passed`, `failed`, `skipped`, `cancelled` or `unknown`. */
+		checks: { name: string; status: string; url?: string }[];
+	};
+	review: { decision: "none" | "approved" | "changes_requested" | "review_required" };
+	mergeability: { state: "unknown" | "mergeable" | "conflicting" | "blocked" | "unstable" };
+	updatedAt: string;
+	/** `branch` when orc found it by the chat's branch, `manual` when the user attached it. */
+	source: string;
+	observedAt: string;
+}
+
+/** `GET /api/v1/sessions/{id}/pr`. */
+export interface SessionPullRequests {
+	prs: PullRequest[];
+	/** Why a code host could not be asked; `prs` is then what was known before. */
+	problem?: { code: string; message: string };
+}
+
 export interface ConversationMessage {
 	kind: "message";
 	id: string;

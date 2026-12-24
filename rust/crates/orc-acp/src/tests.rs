@@ -100,7 +100,7 @@ async fn handshake_session_and_a_streamed_turn() {
         let client = client.clone();
         async move {
             client
-                .new_session(std::path::Path::new("/repo"), None)
+                .new_session(std::path::Path::new("/repo"), &[], None)
                 .await
         }
     });
@@ -395,7 +395,7 @@ async fn reopening_sessions() {
         let client = client.clone();
         async move {
             client
-                .resume_session("s1", std::path::Path::new("/repo"), None)
+                .resume_session("s1", std::path::Path::new("/repo"), &[], None)
                 .await
         }
     });
@@ -412,7 +412,7 @@ async fn reopening_sessions() {
         let client = client.clone();
         async move {
             client
-                .load_session("gone", std::path::Path::new("/repo"), None)
+                .load_session("gone", std::path::Path::new("/repo"), &[], None)
                 .await
         }
     });
@@ -442,7 +442,7 @@ async fn config_options_settings_and_usage() {
         let client = client.clone();
         async move {
             client
-                .new_session(std::path::Path::new("/repo"), None)
+                .new_session(std::path::Path::new("/repo"), &[], None)
                 .await
         }
     });

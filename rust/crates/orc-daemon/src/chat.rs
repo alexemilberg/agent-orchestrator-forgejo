@@ -30,8 +30,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 use orc_acp::{
-    AcpError, AgentProcess, Client, ConfigOption, Incoming, LaunchSpec, PermissionOutcome,
-    PermissionResponder, Prompt, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    AcpError, AgentProcess, Client, ConfigOption, Incoming, LaunchSpec, McpServer,
+    PermissionOutcome, PermissionResponder, Prompt, SessionUpdate, StopReason, ToolCall,
+    ToolCallUpdate,
 };
 use orc_store::conversation::{self, ActivityPatch, NewActivity, NewMessage};
 use orc_store::sessions::{self, SessionPatch, activity};
@@ -119,6 +120,8 @@ pub struct AgentLaunch {
     pub spec: Result<LaunchSpec, String>,
     /// Sent as `_meta` when opening or reopening the session.
     pub session_meta: Option<Value>,
+    /// Tool servers the agent starts for the session.
+    pub mcp_servers: Vec<McpServer>,
 }
 
 /// The chat's task, for the caller to spawn. With `resume`, the agent reopens
@@ -140,12 +143,14 @@ pub fn task(
         harness,
         spec: launch,
         session_meta,
+        mcp_servers,
     } = agent;
     let actor = Actor {
         session_id,
         store,
         harness,
         session_meta,
+        mcp_servers,
         mode: String::new(),
         queue: first_turn.into_iter().collect(),
         resume: resume.filter(|id| !id.is_empty()),
@@ -184,6 +189,7 @@ struct Actor {
     harness: Harness,
     /// `_meta` for opening and reopening the session.
     session_meta: Option<Value>,
+    mcp_servers: Vec<McpServer>,
     /// The chat's permission mode, for agents whose modes are the daemon's
     /// (see `settings`); others keep theirs in the catalog.
     mode: String,
@@ -291,16 +297,20 @@ impl Actor {
         // `session/load` the replayed updates are dropped below.
         let meta = self.session_meta.clone();
         let meta = meta.as_ref();
+        let servers = self.mcp_servers.clone();
         let mut lost = false;
         let reopened = match self.resume.take() {
             Some(earlier) if caps.resume_session || caps.load_session => {
                 let reopen = if caps.resume_session {
                     process
                         .client
-                        .resume_session(&earlier, &spec.cwd, meta)
+                        .resume_session(&earlier, &spec.cwd, &servers, meta)
                         .await
                 } else {
-                    process.client.load_session(&earlier, &spec.cwd, meta).await
+                    process
+                        .client
+                        .load_session(&earlier, &spec.cwd, &servers, meta)
+                        .await
                 };
                 // Everything the agent sent before answering is history we have.
                 while let Ok(incoming) = process.events.try_recv() {
@@ -335,7 +345,7 @@ impl Actor {
             None => {
                 let opened = process
                     .client
-                    .new_session(&spec.cwd, meta)
+                    .new_session(&spec.cwd, &servers, meta)
                     .await
                     .map_err(|e| format!("The agent could not open a session: {}", explain(e)))?;
                 (opened.session_id, opened.config_options)
@@ -519,6 +529,7 @@ impl Actor {
         self.client = None;
         self.resume = Some(std::mem::take(&mut self.provider_session)).filter(|s| !s.is_empty());
         self.session_meta = agent.session_meta;
+        self.mcp_servers = agent.mcp_servers;
         *process = self.start(agent.spec).await?;
         Ok(())
     }

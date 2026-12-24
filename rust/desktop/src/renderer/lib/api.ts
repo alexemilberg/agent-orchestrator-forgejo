@@ -10,6 +10,7 @@ import type {
 	Project,
 	ProjectSummary,
 	QuestionAnswers,
+	SessionPullRequests,
 	SessionView,
 	TurnSettings,
 	GitCommitDetail,
@@ -161,6 +162,11 @@ export const api = {
 	/** One file's edits; `turnId` limits them to that turn. */
 	getFileDiff: (id: string, path: string, turnId?: string) =>
 		onSession<FileDiffResponse>(id, "GET", `/conversation/file-diff?path=${encodeURIComponent(path)}${turnId ? `&turnId=${encodeURIComponent(turnId)}` : ""}`),
+	/** The chat's attached pull requests as last read; `refresh` asks their hosts first and attaches those from the chat's branch. */
+	getPullRequests: (id: string, refresh = false) => onSession<SessionPullRequests>(id, "GET", refresh ? "/pr?refresh=true" : "/pr"),
+	/** Attaches a pull request by its link or its number (`#12`). */
+	attachPullRequest: (id: string, pr: string) => onSession<SessionPullRequests>(id, "POST", "/pr", { pr }),
+	detachPullRequest: (id: string, url: string) => onSession<SessionPullRequests>(id, "DELETE", `/pr?url=${encodeURIComponent(url)}`),
 	/** The worktree's uncommitted files and the commits its base branch does not have. */
 	getWorkspaceGit: (id: string) => onSession<WorkspaceGit>(id, "GET", "/workspace/git"),
 	/** One uncommitted file, before and after. */

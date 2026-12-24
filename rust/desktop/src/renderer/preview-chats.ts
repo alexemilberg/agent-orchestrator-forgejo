@@ -13,6 +13,7 @@ import type {
 	FileEdit,
 	GitCommitDetail,
 	ModelsResponse,
+	PullRequest,
 	SessionView,
 	TurnSettings,
 	WorkspaceGit,
@@ -187,6 +188,9 @@ export function createPreviewChats(emit: Emit) {
 		}, 400 + REPLY.length * 350));
 	};
 
+	/** Each chat's pull requests, once asked for: only the seeded chat starts with some. */
+	const pulls = new Map<string, PullRequest[]>();
+
 	const stopTimers = (chat: Chat) => {
 		chat.timers.forEach(clearTimeout);
 		chat.timers = [];
@@ -267,6 +271,20 @@ export function createPreviewChats(emit: Emit) {
 				}
 				return ok(200, { session: chat.view });
 			}
+			if (parts[2] === "pr" && parts.length === 3) {
+				let prs = pulls.get(chat.view.id) ?? (chat.conv.turns[0]?.diff ? previewPulls() : []);
+				if (req.method === "POST") {
+					const number = Number(/(\d+)\/?$/.exec(String((req.body as { pr?: string })?.pr ?? ""))?.[1]);
+					if (!number) return ok(400, { error: "bad_request", code: "INVALID_PR_REFERENCE", message: "Enter a pull request's link, or its number like #12." });
+					if (!prs.some((pr) => pr.number === number)) prs.push(previewPull(number, "docs: explain the parser", {}));
+				}
+				if (req.method === "DELETE") {
+					const url = new URLSearchParams(query).get("url");
+					prs = prs.filter((pr) => pr.url !== url);
+				}
+				pulls.set(chat.view.id, prs);
+				return ok(200, { sessionId: chat.view.id, prs: structuredClone(prs), linkedPrs: [] });
+			}
 			if (parts[2] === "workspace" && parts[3] === "git" && req.method === "GET") {
 				if (parts.length === 4) return ok(200, previewGit(chat));
 				const path = new URLSearchParams(query).get("path") ?? "";
@@ -338,6 +356,43 @@ export function createPreviewChats(emit: Emit) {
 			return notFound();
 		},
 	};
+}
+
+function previewPull(number: number, title: string, changes: Partial<PullRequest>): PullRequest {
+	return {
+		url: `https://github.com/me/orc/pull/${number}`,
+		provider: "github",
+		host: "github.com",
+		repo: "me/orc",
+		number,
+		title,
+		state: "open",
+		author: "me",
+		sourceBranch: "orchestrator/orc-1",
+		targetBranch: "main",
+		additions: 37,
+		deletions: 3,
+		ci: { state: "passing", checks: [{ name: "test", status: "passed" }] },
+		review: { decision: "none" },
+		mergeability: { state: "mergeable" },
+		updatedAt: now(),
+		source: "manual",
+		observedAt: now(),
+		...changes,
+	};
+}
+
+/** Made-up pull requests, one in each state worth looking at. */
+function previewPulls(): PullRequest[] {
+	return [
+		previewPull(12, "refactor: split the tokenizer out of lib.rs", { state: "merged", additions: 184, deletions: 171 }),
+		previewPull(14, "fix(parser): return the default tree for empty input", {
+			source: "branch",
+			ci: { state: "failing", checks: [{ name: "test (windows)", status: "failed" }, { name: "lint", status: "passed" }] },
+			review: { decision: "changes_requested" },
+		}),
+		previewPull(15, "test(parser): cover whitespace-only input", { ci: { state: "pending", checks: [{ name: "test", status: "in_progress" }] }, review: { decision: "review_required" } }),
+	];
 }
 
 /** Made-up git state: the seeded chat has a few commits and some uncommitted files; a new one is clean. */

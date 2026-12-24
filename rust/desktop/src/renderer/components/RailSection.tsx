@@ -1,13 +1,13 @@
 import { useId, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
-/** A collapsible section of the chat's right rail. */
-export function Section({ title, meta, open, onToggle, children }: { title: string; meta?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+/** A collapsible section of the chat's right rail. `action` is a small button right after the title. */
+export function Section({ title, meta, action, open, onToggle, children }: { title: string; meta?: string; action?: ReactNode; open: boolean; onToggle: () => void; children: ReactNode }) {
 	const id = useId();
 	const Chevron = open ? ChevronDown : ChevronRight;
 	return (
 		<section className="flex flex-col">
-			<div className="px-1.5 py-0.5">
+			<div className="relative px-1.5 py-0.5">
 				<button
 					type="button"
 					aria-expanded={open}
@@ -19,6 +19,15 @@ export function Section({ title, meta, open, onToggle, children }: { title: stri
 					{meta ? <span className="shrink-0 font-mono text-caption tabular-nums text-passive">{meta}</span> : null}
 					<Chevron aria-hidden size={12} className="shrink-0 text-passive" />
 				</button>
+				{/* Laid over the header, which is itself a button: the hidden title keeps the action right after the shown one. */}
+				{action ? (
+					<div className="pointer-events-none absolute inset-y-0 left-3 flex items-center gap-1 text-label">
+						<span aria-hidden className="invisible">
+							{title}
+						</span>
+						<span className="pointer-events-auto flex">{action}</span>
+					</div>
+				) : null}
 			</div>
 			{open ? (
 				<div id={id} className="min-w-0 px-3 pt-0.5 pb-3">

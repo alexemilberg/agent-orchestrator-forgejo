@@ -4272,5 +4272,84 @@ async fn a_chat_reports_its_uncommitted_files_and_commits() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = get("/sessions/nope/workspace/git".into()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Its repository is on no code host, so nobody is asked.
+    let pr = format!("/sessions/{sid}/pr");
+    let (status, body) = get(format!("{pr}?refresh=true")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "sessionId": sid, "prs": [], "linkedPrs": [] })
+    );
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            pr.clone(),
+            Some(json!({ "pr": "#1" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "NO_FORGE_REMOTE");
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, format!("{pr}?url=x"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "PR_NOT_ATTACHED");
+    d.stop().await;
+}
+
+/// The agent of a coding chat gets orc's own tools, through `orcd mcp`, with a
+/// key that opens nothing else.
+#[tokio::test]
+async fn an_agent_has_tools_for_its_own_chats_pull_requests() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = AgentSettings {
+        orcd_executable: Some(env!("CARGO_BIN_EXE_orcd").into()),
+        ..fake_agent()
+    };
+    let d = Daemon::start_in(home.path().join("orcd"), agents).await;
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "tooled").await;
+    let sid = spawn_chat(&d, &project_id, "tool list_attached_pull_requests").await;
+    let conv = wait_for(&d, &sid, "the list", |c| all_done(c, 1)).await;
+    assert_eq!(
+        texts(&conv, "assistant"),
+        ["3 tools, error false: No pull requests are attached to this chat."]
+    );
+    // What goes wrong is told to the agent.
+    send(&d, &sid, "tool attach_pull_request #1").await;
+    let conv = wait_for(&d, &sid, "the attach", |c| all_done(c, 2)).await;
+    let reply = texts(&conv, "assistant").last().unwrap().clone();
+    assert!(
+        reply.starts_with("3 tools, error true: This chat's repository has no GitHub remote."),
+        "{reply}"
+    );
+
+    // Neither token opens the other's door.
+    let root = d.base.strip_suffix("/api/v1").unwrap();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    for key in [TOKEN.to_string(), format!("{sid}.{}", "0".repeat(64))] {
+        let res = d
+            .client
+            .post(format!("{root}{}", orc_daemon::agent_tools::PATH))
+            .bearer_auth(key)
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // A plain chat has only its web tools.
+    let (_, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions",
+            Some(json!({ "kind": "chat", "prompt": "tool list_attached_pull_requests" })),
+        )
+        .await;
+    let plain = body["session"]["id"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &plain, "the plain chat", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["no tools"]);
     d.stop().await;
 }

@@ -73,7 +73,7 @@ pub async fn require_token(State(auth): State<Auth>, req: Request, next: Next) -
 
 /// Compares without an early exit on the first differing byte, so response
 /// timing does not reveal how much of a guessed token was right.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

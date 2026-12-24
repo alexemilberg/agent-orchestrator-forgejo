@@ -215,6 +215,7 @@ struct Session {
     executable: PathBuf,
     /// A coding session or a plain chat (`_meta.orc.profile`).
     profile: cli::Profile,
+    mcp_servers: Vec<cli::McpServer>,
     conn: Arc<Conn>,
     state: Mutex<State>,
     /// One prompt at a time; later ones wait their turn.
@@ -229,6 +230,7 @@ impl Session {
         cwd: PathBuf,
         executable: PathBuf,
         profile: cli::Profile,
+        mcp_servers: Vec<cli::McpServer>,
         conn: Arc<Conn>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -248,6 +250,7 @@ impl Session {
             cwd,
             executable,
             profile,
+            mcp_servers,
             conn,
             prompting: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
@@ -284,6 +287,7 @@ impl Session {
             // A chat's tools only read the web: nothing to bypass.
             allow_bypass: self.allow_bypass(),
             profile: self.profile,
+            mcp_servers: self.mcp_servers.clone(),
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
             RpcError::internal(format!(
@@ -1346,6 +1350,7 @@ impl Agent {
             cwd,
             self.config.executable()?,
             cli::Profile::from_meta(&params["_meta"]),
+            cli::McpServer::from_params(params),
             self.conn.clone(),
         );
         session.start(start).await?;
