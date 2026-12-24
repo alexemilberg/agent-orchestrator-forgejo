@@ -11,6 +11,7 @@
 //! [`Client::connect`] works over any reader/writer pair (tests use an
 //! in-memory pipe); [`spawn`] starts an agent process and connects to it.
 
+mod mcp;
 mod process;
 mod types;
 
@@ -22,6 +23,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+pub use mcp::McpServer;
+use mcp::wire;
 pub use process::{AgentProcess, LaunchSpec, TOKEN_ENV, spawn};
 pub use types::*;
 
@@ -201,12 +204,13 @@ impl Client {
         &self,
         session_id: &str,
         cwd: &std::path::Path,
+        mcp_servers: &[McpServer],
         meta: Option<&Value>,
     ) -> Result<Vec<ConfigOption>, AcpError> {
         self.request(
             "session/resume",
             with_meta(
-                json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+                json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": wire(mcp_servers) }),
                 meta,
             ),
         )
@@ -222,12 +226,13 @@ impl Client {
         &self,
         session_id: &str,
         cwd: &std::path::Path,
+        mcp_servers: &[McpServer],
         meta: Option<&Value>,
     ) -> Result<Vec<ConfigOption>, AcpError> {
         self.request(
             "session/load",
             with_meta(
-                json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+                json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": wire(mcp_servers) }),
                 meta,
             ),
         )
@@ -240,13 +245,14 @@ impl Client {
     pub async fn new_session(
         &self,
         cwd: &std::path::Path,
+        mcp_servers: &[McpServer],
         meta: Option<&Value>,
     ) -> Result<NewSession, AcpError> {
         let result = self
             .request(
                 "session/new",
                 with_meta(
-                    json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+                    json!({ "cwd": cwd.to_string_lossy(), "mcpServers": wire(mcp_servers) }),
                     meta,
                 ),
             )

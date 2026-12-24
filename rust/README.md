@@ -88,6 +88,8 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/done`, `DELETE .../done` | token | Rust-only: marks the chat done (the desktop calls it archived) or reopens it → `{session}`. Only a label: the agent keeps running, and a message reopens the chat. It calls off a scheduled end (`.../finish`): the two are exclusive. While set the view has `doneAt`, and `status` is `done` unless the agent is working or asking. An ended chat cannot be marked done (409 `SESSION_TERMINATED`) |
 | `POST /api/v1/sessions/{id}/finish`, `DELETE .../finish` | token | Rust-only: marks the chat done for good, or takes that back → `{session}`. It clears `doneAt`: the two are exclusive, so taking it back leaves an open chat. Nothing stops yet: the view gets `endsAt` (12 hours on; marking again keeps the first time) and `status` is `done` unless the agent is working or asking. Every minute the daemon ends chats whose `endsAt` has passed, as `DELETE /sessions/{id}` does (the agent stops, the worktree is cleaned up), also those that came due while it was down; a message or `DELETE` racing the sweeper wins. A message clears `endsAt`. An ended chat keeps `displayStatus` `Terminated` (the desktop shows Done). An ended chat cannot be finished (409 `SESSION_TERMINATED`) |
 | `GET /api/v1/sessions/{id}/conversation` | token | `ConversationSnapshotResponse`: turns, messages, activities (the whole conversation; no paging yet) |
+| `GET /api/v1/sessions/{id}/pr[?refresh=true]` | token | The pull requests attached to the chat → `{sessionId, prs, linkedPrs: [], problem?}`, as last read; see [Pull requests](#pull-requests). `refresh` first asks their hosts and attaches those opened from the chat's branch; what could not be asked is the `problem` (`{code, message}`), with `prs` as known before |
+| `POST /api/v1/sessions/{id}/pr`, `DELETE .../pr?url=` | token | Rust-only: attaches a pull request, `{pr}` being its link, `#12` (in the chat's repository) or `owner/name#12`, or detaches one → as `GET`. 400 `INVALID_PR_REFERENCE` or `PR_URL_UNSUPPORTED`, 404 `PR_NOT_FOUND` or `PR_NOT_ATTACHED`, 409 `NO_FORGE_REMOTE`, `FORGE_CLI_MISSING` or `FORGE_NOT_SIGNED_IN`, 502 `FORGE_FAILED` |
 | `GET /api/v1/sessions/{id}/workspace/git` | token | Rust-only: what git says about the chat's folder → `{branch?, base?: {ref, sha}, files, filesTotal, commits, commitsTotal}`. `files` are the uncommitted ones (`{path, oldPath?, status, additions?, deletions?}`; `status` is `added`, `modified`, `deleted`, `renamed`, `untracked` or `conflicted`; 500 at most). `commits` are those the base does not have, newest first, as a pull request would list them (`{sha, subject, author, at, additions, deletions}`; 200 at most). The base is the branch the chat started from as last fetched; nothing is fetched here. 409 `WORKTREE_MISSING` without a worktree |
 | `GET /api/v1/sessions/{id}/workspace/git/file?path=` | token | Rust-only: one uncommitted file at `HEAD` and now → `{path, status?, oldText?, newText?, omitted?}`. Without `status` it has no uncommitted change. `omitted`: binary, or over 1 MiB |
 | `GET /api/v1/sessions/{id}/workspace/git/commit?sha=` | token | Rust-only: one commit against its first parent → `{sha, subject, author, at, additions, deletions, body, merge, files, filesTotal}`, `files` as above. `sha` is a hex id of 7 characters or more, not a ref; 404 `COMMIT_NOT_FOUND` otherwise |
@@ -527,6 +529,45 @@ that cannot be created leaves the chat exited, with the git error in
 `provisionError` and `workspace.note`, and the spawn answers
 `WORKTREE_CREATE_FAILED`.
 
+## Pull requests
+
+A chat has any number of pull requests attached; the desktop lists them at the
+top of the details rail's Changes view, with their state, checks, review,
+conflicts and size. orc only reads from the code host.
+
+- **Automatic**: a refresh looks in every remote of the chat's repository for
+  pull requests from the chat's branch, or from the branch its worktree has
+  checked out now. The base branch and the remotes' default branches do not
+  count, nor do forks that are not one of the remotes. A closed or merged one
+  must have been opened after the chat started, since branch names are used
+  again.
+- **By hand**: any other one, by its link or number. A bare `#12` is looked for
+  in `origin` first, then in the other remotes.
+- **By the agent**: a coding chat's agent has the tools `attach_pull_request`,
+  `detach_pull_request` and `list_attached_pull_requests` for its own chat, for
+  one it opened from another branch or when it is asked to. The daemon names an
+  MCP server, `orcd mcp`, when it opens the session; it carries the calls to
+  the daemon (`POST /agent-tools/mcp`). Claude Code runs them without asking.
+- **Detached** ones stay detached: only attaching one (by hand or by the agent)
+  brings it back.
+
+Hosts are asked only while the Changes view shows (when it opens, after the
+agent's steps, on window focus and every minute; at most every 15 seconds).
+Nothing polls in the background, and a merged pull request is not read again.
+What was last read is stored, so it still shows when the host is unreachable.
+
+GitHub (`github.com`) is the only host so far. It is read through the
+[GitHub CLI](https://cli.github.com) with the login of the user `orcd` runs as
+(`gh auth login`), so a server needs `gh` too; orc stores no token. Another
+host is one implementation of the `Forge` trait
+(`crates/orc-daemon/src/forge`), listed in `forge::all`; the database, API and
+desktop do not change.
+
+`prs` has the Go daemon's `SessionPRSummary` shape. orc does not read all of
+it: `labels`, `requestedReviewers`, `commits`, `review.unresolvedBy` and
+`mergeability.reasons` are always empty, `commitCount` is 0, and
+`review.hasUnresolvedHumanComments` and `ci.autoInjectCI` are false.
+
 ## Running it
 
 Requires a stable Rust toolchain (1.89 or newer) and Node 24 or newer.
@@ -792,6 +833,10 @@ starts.
   random bits, of which only a SHA-256 is stored, looked up by that hash.
   Anyone holding a valid token can have agents run commands on the daemon's
   machine; revoke a lost computer's token with `orcd token revoke`.
+- Agents never get the daemon's token: with it they could answer their own
+  permission prompts. orc's tools for them have a separate key, which opens
+  only `/agent-tools/mcp` and acts only on that agent's chat. It ends with the
+  daemon.
 - A request with an `Origin` header is refused (403), token or not: browser
   pages cannot reach the API (no CSRF, no DNS rebinding).
 - The renderer has no token and never calls the daemon. It asks the main

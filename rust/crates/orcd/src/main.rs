@@ -7,6 +7,7 @@
 //! orcd token create <name> | list | revoke <name>  device tokens for other computers
 //! orcd version
 //! orcd claude-acp                                  Claude Code as an ACP agent on stdio
+//! orcd mcp                                         orc's tools for a chat's agent (MCP on stdio)
 //! orcd move-home                                   move state from ~/.ao/rust to ~/.orc
 //! ```
 //!
@@ -29,6 +30,7 @@ use orc_daemon::paths::Paths;
 use orc_daemon::runfile;
 use orc_daemon::server::{self, DEFAULT_PORT, ServeOptions};
 
+mod mcp;
 mod move_home;
 
 /// Environment variable holding the token for `orcd serve`; the daemon keeps
@@ -62,6 +64,9 @@ enum Command {
     /// Serve Claude Code as an ACP agent on stdin and stdout (what the
     /// daemon runs for a Claude Code chat).
     ClaudeAcp,
+    /// Serve orc's tools to a chat's agent as an MCP server on stdin and
+    /// stdout (what the daemon has the agent start).
+    Mcp,
     /// Move orc's state from `~/.ao/rust`, where earlier builds kept it, to
     /// `~/.orc`. Does nothing once moved; refuses while orc is running.
     MoveHome,
@@ -144,6 +149,7 @@ fn main() -> ExitCode {
         Command::Status => status(),
         Command::Token { command } => token(command),
         Command::ClaudeAcp => claude_acp(),
+        Command::Mcp => mcp::run(),
         Command::MoveHome => move_home(),
         Command::Version => {
             println!("orcd {}", orc_daemon::VERSION);

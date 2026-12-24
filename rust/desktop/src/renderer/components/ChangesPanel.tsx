@@ -8,26 +8,12 @@ import { feedTime } from "../lib/inspector";
 import type { InspectorSection } from "../lib/inspector-prefs";
 import { ChangeCounts, StatusMark } from "./ChangeMarks";
 import { FilePath } from "./FilePath";
+import { PullRequests } from "./PullRequests";
 import { Empty, Section } from "./RailSection";
 
-/**
- * The rail's Changes view, read from git rather than from the agent's edits:
- * the worktree's uncommitted files (as `git status`), and the commits its base
- * branch does not have, which is what a pull request would list. Asked again
- * when `refreshKey` changes and when the window gets focus back, since the
- * user may have used git elsewhere.
- */
-export function ChangesPanel({
-	session,
-	active,
-	refreshKey,
-	sections,
-	onToggleSection,
-	onOpenFile,
-	onOpenCommit,
-}: {
+interface ChangesProps {
 	session: SessionView;
-	/** False while the rail is hidden: git is left alone until it shows. */
+	/** False while the rail is hidden: git and the code hosts are left alone until it shows. */
 	active: boolean;
 	refreshKey: string;
 	sections: Record<InspectorSection, boolean>;
@@ -36,7 +22,27 @@ export function ChangesPanel({
 	onOpenFile: (path: string) => void;
 	/** Opens everything the commit changed across the chat. */
 	onOpenCommit: (commit: GitCommit) => void;
-}) {
+}
+
+/** The rail's Changes view: the chat's pull requests, which outlive its worktree, then what git says. */
+export function ChangesPanel(props: ChangesProps) {
+	const { session, active, refreshKey, sections, onToggleSection } = props;
+	return (
+		<>
+			<PullRequests sessionId={session.id} active={active} refreshKey={refreshKey} open={sections.pulls} onToggle={() => onToggleSection("pulls")} />
+			<GitChanges {...props} />
+		</>
+	);
+}
+
+/**
+ * Read from git rather than from the agent's edits: the worktree's uncommitted
+ * files (as `git status`), and the commits its base branch does not have,
+ * which is what a pull request would list. Asked again when `refreshKey`
+ * changes and when the window gets focus back, since the user may have used
+ * git elsewhere.
+ */
+function GitChanges({ session, active, refreshKey, sections, onToggleSection, onOpenFile, onOpenCommit }: ChangesProps) {
 	const [data, setData] = useState<WorkspaceGit | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const refresh = useCoalescedLoader(async () => {

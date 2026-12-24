@@ -23,9 +23,10 @@ use crate::auth::{self, Auth};
 use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
+use crate::pull_requests::{self, PullRequests};
 use crate::schedules::{self, Schedules};
 use crate::sessions::{self, Sessions};
-use crate::{clone, fs_dirs};
+use crate::{agent_tools, clone, fs_dirs};
 
 /// Service name reported by the probes; the Go daemon reports its own.
 pub const SERVICE_NAME: &str = "orcd";
@@ -76,6 +77,7 @@ struct AppState {
     sessions: Arc<Sessions>,
     schedules: Arc<Schedules>,
     accounts: Arc<Accounts>,
+    pull_requests: Arc<PullRequests>,
     stopping: Stopping,
 }
 
@@ -109,6 +111,12 @@ impl FromRef<AppState> for Arc<Accounts> {
     }
 }
 
+impl FromRef<AppState> for Arc<PullRequests> {
+    fn from_ref(state: &AppState) -> Self {
+        state.pull_requests.clone()
+    }
+}
+
 impl FromRef<AppState> for Stopping {
     fn from_ref(state: &AppState) -> Self {
         state.stopping.clone()
@@ -129,6 +137,7 @@ pub fn build(
         store: store.clone(),
     };
     let state = AppState {
+        pull_requests: Arc::new(PullRequests::new(store.clone())),
         projects: Arc::new(Projects::new(store.clone(), info.home.clone())),
         info: Arc::new(info),
         sessions,
@@ -189,6 +198,12 @@ pub fn build(
         .route(
             "/sessions/{id}/conversation/file-diff",
             get(sessions::file_diff_handler),
+        )
+        .route(
+            "/sessions/{id}/pr",
+            get(pull_requests::list_handler)
+                .post(pull_requests::attach_handler)
+                .delete(pull_requests::detach_handler),
         )
         .route(
             "/sessions/{id}/workspace/git",
@@ -265,6 +280,8 @@ pub fn build(
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        // Has a key of its own (see `agent_tools`), not the API's token.
+        .route(agent_tools::PATH, post(agent_tools::handler))
         .nest("/api/v1", api)
         .fallback(|| async { ApiError::route_not_found() })
         .with_state(state)

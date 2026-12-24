@@ -215,6 +215,7 @@ struct Session {
     executable: PathBuf,
     /// A coding session or a plain chat (`_meta.orc.profile`).
     profile: cli::Profile,
+    mcp_servers: Vec<cli::McpServer>,
     /// The chat's attached files (`_meta.orc.filesDir`).
     files_dir: Option<PathBuf>,
     conn: Arc<Conn>,
@@ -231,6 +232,7 @@ impl Session {
         cwd: PathBuf,
         executable: PathBuf,
         profile: cli::Profile,
+        mcp_servers: Vec<cli::McpServer>,
         files_dir: Option<PathBuf>,
         conn: Arc<Conn>,
     ) -> Arc<Self> {
@@ -251,6 +253,7 @@ impl Session {
             cwd,
             executable,
             profile,
+            mcp_servers,
             files_dir,
             conn,
             prompting: tokio::sync::Mutex::new(()),
@@ -312,6 +315,7 @@ impl Session {
             // A chat's tools only read the web: nothing to bypass.
             allow_bypass: self.allow_bypass(),
             profile: self.profile,
+            mcp_servers: self.mcp_servers.clone(),
             files_dir: self.files_dir.clone(),
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
@@ -1414,6 +1418,7 @@ impl Agent {
             cwd,
             self.config.executable()?,
             cli::Profile::from_meta(&params["_meta"]),
+            cli::McpServer::from_params(params),
             params["_meta"]["orc"]["filesDir"]
                 .as_str()
                 .filter(|d| Path::new(d).is_absolute())

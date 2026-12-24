@@ -53,9 +53,53 @@ pub struct Options {
     /// Let the session switch to `bypassPermissions` later.
     pub allow_bypass: bool,
     pub profile: Profile,
+    /// Tool servers for a coding session, beside the user's own.
+    pub mcp_servers: Vec<McpServer>,
     /// A folder besides `cwd` to read without asking: the files the user
     /// attached (`_meta.orc.filesDir`). Left out when it is not there.
     pub files_dir: Option<PathBuf>,
+}
+
+/// A tool server on stdio, as ACP's `mcpServers` names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl McpServer {
+    /// The stdio servers in a session request's `mcpServers`; others are not
+    /// supported (and not advertised).
+    pub fn from_params(params: &Value) -> Vec<Self> {
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        list(&params["mcpServers"])
+            .iter()
+            .filter_map(|server| {
+                Some(Self {
+                    name: text(&server["name"])?,
+                    command: text(&server["command"])?,
+                    args: list(&server["args"]).iter().filter_map(text).collect(),
+                    env: list(&server["env"])
+                        .iter()
+                        .filter_map(|e| Some((text(&e["name"])?, text(&e["value"])?)))
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// orc's own tool server; its tools only act on the chat they run in, so
+/// they are allowed without asking.
+const ORC_SERVER: &str = "orc";
+
+/// The variable that carries a tool server's environment value to Claude
+/// Code. The values can be secrets, and a command line is visible to others.
+fn mcp_variable(server: usize, value: usize) -> String {
+    format!("ORC_MCP_ENV_{server}_{value}")
 }
 
 /// What the session is for.
@@ -131,7 +175,15 @@ impl Options {
         .map(str::to_string)
         .collect();
         match self.profile {
-            Profile::Code => args.push("--setting-sources=user,project,local".into()),
+            Profile::Code => {
+                args.push("--setting-sources=user,project,local".into());
+                if !self.mcp_servers.is_empty() {
+                    args.push(format!("--mcp-config={}", self.mcp_config()));
+                }
+                if self.mcp_servers.iter().any(|s| s.name == ORC_SERVER) {
+                    args.push(format!("--allowedTools=mcp__{ORC_SERVER}"));
+                }
+            }
             Profile::Chat => {
                 // The user's own settings (login, environment, model) still
                 // apply; the chat's empty folder has no project settings.
@@ -163,6 +215,33 @@ impl Options {
             Start::Resume(id) => args.push(format!("--resume={id}")),
         }
         args.into_iter().map(OsString::from).collect()
+    }
+
+    /// `--mcp-config`, with each environment value left for Claude Code to
+    /// fill in from [`Self::mcp_env`].
+    fn mcp_config(&self) -> Value {
+        let mut servers = serde_json::Map::new();
+        for (i, server) in self.mcp_servers.iter().enumerate() {
+            let mut env = serde_json::Map::new();
+            for (j, (name, _)) in server.env.iter().enumerate() {
+                env.insert(name.clone(), json!(format!("${{{}}}", mcp_variable(i, j))));
+            }
+            servers.insert(
+                server.name.clone(),
+                json!({ "type": "stdio", "command": server.command, "args": server.args, "env": env }),
+            );
+        }
+        json!({ "mcpServers": servers })
+    }
+
+    fn mcp_env(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (i, server) in self.mcp_servers.iter().enumerate() {
+            for (j, (_, value)) in server.env.iter().enumerate() {
+                out.push((mcp_variable(i, j), value.clone()));
+            }
+        }
+        out
     }
 }
 
@@ -201,6 +280,7 @@ pub fn spawn(opts: &Options) -> std::io::Result<(Claude, mpsc::UnboundedReceiver
     let mut cmd = Command::new(&opts.executable);
     cmd.args(opts.args())
         .current_dir(&opts.cwd)
+        .envs(opts.mcp_env())
         // Session state events (idle, running) as the SDK asks for them.
         .env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")
         .env_remove("NODE_OPTIONS")
@@ -464,6 +544,7 @@ mod tests {
             allow_bypass: false,
             files_dir: None,
             profile: Profile::Code,
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -500,6 +581,41 @@ mod tests {
         }
         let prompt = args.iter().position(|a| a == "--system-prompt").unwrap();
         assert_eq!(args[prompt + 1], CHAT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn tool_servers_are_passed_on_with_their_values_off_the_command_line() {
+        let mut o = opts(Start::New("abc".into()));
+        o.mcp_servers = McpServer::from_params(&json!({ "mcpServers": [
+            { "name": "orc", "command": "C:\\orcd.exe", "args": ["mcp"],
+              "env": [{ "name": "ORC_MCP_KEY", "value": "secret" }] },
+            { "type": "http", "name": "web", "url": "https://x" },
+        ] }));
+        assert_eq!(o.mcp_servers.len(), 1);
+        let args = strings(o.args());
+        let config = args
+            .iter()
+            .find_map(|a| a.strip_prefix("--mcp-config="))
+            .unwrap();
+        let config: Value = serde_json::from_str(config).unwrap();
+        assert_eq!(
+            config["mcpServers"]["orc"],
+            json!({ "type": "stdio", "command": "C:\\orcd.exe", "args": ["mcp"],
+                "env": { "ORC_MCP_KEY": "${ORC_MCP_ENV_0_0}" } })
+        );
+        assert!(!args.iter().any(|a| a.contains("secret")));
+        assert_eq!(
+            o.mcp_env(),
+            [("ORC_MCP_ENV_0_0".to_string(), "secret".to_string())]
+        );
+        assert!(args.iter().any(|a| a == "--allowedTools=mcp__orc"));
+        // A plain chat keeps to its web tools.
+        o.profile = Profile::Chat;
+        assert!(
+            !strings(o.args())
+                .iter()
+                .any(|a| a.starts_with("--mcp-config"))
+        );
     }
 
     #[test]

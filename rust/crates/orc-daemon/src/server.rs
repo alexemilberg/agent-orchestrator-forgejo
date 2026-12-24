@@ -74,9 +74,7 @@ pub async fn serve(
     sessions.recover().await?;
     // Chats marked done end once their time comes, also those due while the daemon was down.
     sessions.spawn_end_sweeper();
-    // Scheduled prompts fire from here on, also runs that came due while the daemon was down.
     let schedules = crate::schedules::Schedules::new(store.clone(), sessions.clone());
-    schedules.spawn_runner();
 
     let token = match opts.token {
         Some(t) if t.len() >= MIN_TOKEN_LEN => t,
@@ -110,6 +108,10 @@ pub async fn serve(
     };
     runfile::write(&paths.run_file, &info)?;
     let _run_file = RunFileGuard { paths, pid };
+    sessions.set_agent_tools(crate::agent_tools::AgentTools::new(info.local_addr())?);
+    // Scheduled prompts fire from here on, also runs that came due while the
+    // daemon was down. After the tools are set, so their chats have them.
+    schedules.spawn_runner();
 
     // Raised when shutdown begins, so long-lived streams end and the graceful
     // shutdown is not held open by them.

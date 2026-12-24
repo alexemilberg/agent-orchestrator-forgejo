@@ -253,6 +253,23 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX conversation_files_by_session ON conversation_files (session_id);
     "#,
+    // 17: the pull requests attached to a chat, on whichever code host
+    // (`provider`). `summary` is what the host last said, as JSON. A detached
+    // one keeps its row, so finding it by its branch does not attach it again.
+    r#"
+    CREATE TABLE session_pull_requests (
+        session_id   TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        url          TEXT NOT NULL,
+        provider     TEXT NOT NULL,
+        -- branch (found by orc) | manual (attached by the user)
+        source       TEXT NOT NULL,
+        summary      TEXT NOT NULL,
+        observed_at  TEXT NOT NULL,
+        attached_at  TEXT NOT NULL,
+        detached_at  TEXT,
+        PRIMARY KEY (session_id, url)
+    );
+    "#,
 ];
 
 /// The schema version this build writes.

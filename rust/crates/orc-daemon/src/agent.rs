@@ -271,13 +271,8 @@ impl AgentSettings {
                 cwd: cwd.to_path_buf(),
             });
         }
-        let orcd = match &self.orcd_executable {
-            Some(path) => path.clone(),
-            None => std::env::current_exe()
-                .map_err(|e| format!("Could not find the orcd binary: {e}"))?,
-        };
         Ok(LaunchSpec {
-            program: orcd,
+            program: self.orcd()?,
             args: vec![OsString::from("claude-acp")],
             env: [self.claude_env()?, self.env.clone()].concat(),
             cwd: cwd.to_path_buf(),
@@ -286,6 +281,16 @@ impl AgentSettings {
 }
 
 impl AgentSettings {
+    /// The `orcd` binary: `orcd_executable`, else the running one.
+    pub fn orcd(&self) -> Result<PathBuf, String> {
+        match &self.orcd_executable {
+            Some(path) => Ok(path.clone()),
+            None => {
+                std::env::current_exe().map_err(|e| format!("Could not find the orcd binary: {e}"))
+            }
+        }
+    }
+
     /// The environment the driver needs: the user's Claude Code
     /// (`CLAUDE_CODE_EXECUTABLE`) and the Go driver's defaults.
     fn claude_env(&self) -> Result<Vec<(String, String)>, String> {
@@ -404,7 +409,7 @@ pub fn opencode_config_content(existing: Option<&str>) -> Result<String, String>
 }
 
 /// The first `name` on `PATH` (with `PATHEXT` extensions on Windows).
-fn find_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let extensions: Vec<String> = if cfg!(windows) {
         vec![".exe".into(), ".cmd".into(), ".bat".into()]

@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use axum::Json;
@@ -45,6 +45,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::agent::{self, AgentSettings, Harness};
+use crate::agent_tools::AgentTools;
 use crate::attachments::{Attachments, Outgoing, StagedFile};
 use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
 use crate::commands;
@@ -91,6 +92,8 @@ pub struct Sessions {
     /// is called off (a message, Undo), so a chat whose end was just called
     /// off is never ended.
     end_lock: tokio::sync::Mutex<()>,
+    /// Set once the daemon listens: agents started before get no tools.
+    agent_tools: OnceLock<AgentTools>,
     me: Weak<Sessions>,
 }
 
@@ -303,6 +306,7 @@ impl Sessions {
             tasks: Mutex::new(JoinSet::new()),
             stop: watch::channel(false).0,
             end_lock: tokio::sync::Mutex::new(()),
+            agent_tools: OnceLock::new(),
             me: me.clone(),
         })
     }
@@ -318,6 +322,15 @@ impl Sessions {
         // Forget finished tasks, so the set holds only running ones.
         while tasks.try_join_next().is_some() {}
         tasks.spawn(task);
+    }
+
+    /// Gives the agents of coding chats started from now on orc's own tools.
+    pub fn set_agent_tools(&self, tools: AgentTools) {
+        let _ = self.agent_tools.set(tools);
+    }
+
+    pub(crate) fn agent_tools(&self) -> Option<&AgentTools> {
+        self.agent_tools.get()
     }
 
     pub(crate) fn stopping(&self) -> bool {
@@ -431,6 +444,12 @@ impl Sessions {
             } else {
                 agent::session_meta(harness, mode, &files)
             },
+            mcp_servers: self
+                .agent_tools()
+                .filter(|_| !is_chat(session))
+                .and_then(|tools| Some(tools.server(self.agents.orcd().ok()?, &session.id)))
+                .into_iter()
+                .collect(),
         }
     }
 
