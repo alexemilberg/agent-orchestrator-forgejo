@@ -53,7 +53,7 @@ export function useSidebarLayout(): SidebarLayout {
 }
 
 /**
- * The status a flat-sidebar card's left stripe shows, or null for a quiet
+ * The status a flat-sidebar card's side edges show, or null for a quiet
  * chat (idle, nothing unseen). Unlike the row fill (session-tint.ts) it also
  * marks chats that are settled but not plain idle: a failed last turn or an
  * exited agent stays red after it is seen, and a done or ended chat (shown
