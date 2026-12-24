@@ -24,6 +24,7 @@ import { daemonOf, LOCAL_DAEMON, qualify } from "../../shared/daemon-ids";
 import { daemonsLabel, overallState, StatusGlyph, statusLabel } from "./DaemonPanel";
 import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
 import { sessionRowTint } from "../lib/session-tint";
+import { HostIcon } from "./HostIcon";
 import { SidebarToggle } from "./SidebarToggle";
 import { ChatContextMenu } from "./ChatContextMenu";
 import { ChatRowActions, RecentChats } from "./SidebarRecent";
@@ -455,7 +456,7 @@ function ModeSwitch({ mode }: { mode: AppMode }) {
 /**
  * Chat mode's list: the plain chats on every computer in one list, the one
  * with the latest message first, as the flat sidebar orders them. With
- * several computers each row names its own, but they are not grouped.
+ * several computers each row has an icon for its own, but they are not grouped.
  */
 function PlainChats({
 	daemons,
@@ -500,8 +501,9 @@ function PlainChats({
 								)}
 							>
 								<SessionGlyph session={s} className={tint ? "text-current" : undefined} />
+								{/* Before the title, so it stays put when the row makes room for its actions. */}
+								{computer ? <HostIcon id={s.id} name={computer} className={tint ? "opacity-80" : "text-passive"} /> : null}
 								<span className="min-w-0 flex-1 truncate">{title}</span>
-								{computer ? <span className={cn("shrink-0 truncate text-caption", tint ? "opacity-80" : "text-passive")}>{computer}</span> : null}
 							</button>
 							{!s.isTerminated ? <ChatRowActions session={s} title={title} tint={tint} /> : null}
 						</li>

@@ -7,6 +7,7 @@ import { daemonOf } from "../../shared/daemon-ids";
 import { sessionTitle, statusText } from "./SessionStatus";
 import { sessionRowTint, type RowTint } from "../lib/session-tint";
 import { ChatContextMenu } from "./ChatContextMenu";
+import { HostIcon } from "./HostIcon";
 import { archiveChat, setChatFinished, unarchiveChat } from "./EndChat";
 import { endsAtLabel } from "../lib/ended-chats";
 import { isPlainChat } from "../lib/app-mode";
@@ -99,7 +100,7 @@ export function RecentChats({
 	const chats = useMemo(() => recentChats(sessions, selectedSessionId), [sessions, selectedSessionId]);
 	const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
 	const hues = useMemo(() => projectHues(projects.map((p) => p.id)), [projects]);
-	// With several daemons, the row names the daemon too: two can have a project of the same name.
+	// With several daemons, the row has an icon for the daemon too: two can have a project of the same name.
 	const daemonLabels = daemons && daemons.length > 1 ? new Map(daemons.map((d) => [d.id, d.label])) : null;
 
 	if (chats.length === 0) {
@@ -122,7 +123,7 @@ export function RecentChats({
 							<button
 								type="button"
 								aria-current={current ? "page" : undefined}
-								aria-label={`${title}, in ${project}`}
+								aria-label={`${title}, in ${project}${daemon ? ` on ${daemon}` : ""}`}
 								title={`${project}${daemon ? ` (${daemon})` : ""}\n${title} (${statusText(s)})`}
 								onClick={() => onSelectSession(s.projectId, s.id)}
 								className={cn(
@@ -149,7 +150,7 @@ export function RecentChats({
 										style={{ backgroundColor: `var(--color-term-${hues.get(s.projectId) ?? "white"})` }}
 									/>
 									<span className="truncate">{project}</span>
-									{daemon ? <span className="shrink-0 truncate opacity-80">· {daemon}</span> : null}
+									{daemon ? <HostIcon id={s.projectId} name={daemon} /> : null}
 								</span>
 								{/* No status glyph here: the side edges, the row's fill and its tooltip carry the status. */}
 								<span className="w-full min-w-0 truncate text-label font-semibold">{title}</span>
