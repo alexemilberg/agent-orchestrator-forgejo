@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.33.0...orc-v0.34.0) (2026-12-24)
+
+
+### Features
+
+* **rust:** attach pull requests to a chat ([ac268fb](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/ac268fb7df15a933d0a25427418b19b8541a0a93))
+
 ## [0.33.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.32.0...orc-v0.33.0) (2026-12-24)
 
 
