@@ -394,3 +394,67 @@ async fn effort_fast_background_compaction_and_turn_endings() {
     );
     agent.stop().await;
 }
+
+/// A plain chat can read what Claude Code lets it (its attached files); a
+/// Read that asks is for something else and is refused, without asking the user.
+#[tokio::test]
+async fn a_plain_chat_reads_nothing_but_its_files() {
+    let config = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let mut agent = Agent::start(config.path());
+    agent
+        .call(
+            "initialize",
+            json!({ "protocolVersion": 1, "clientCapabilities": {} }),
+        )
+        .await;
+    let opened = agent
+        .call(
+            "session/new",
+            json!({
+                "cwd": cwd, "mcpServers": [],
+                "_meta": { "orc": { "profile": "chat", "filesDir": cwd } },
+            }),
+        )
+        .await;
+    let sid = opened["result"]["sessionId"].as_str().unwrap().to_string();
+    let done = agent
+        .call(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "look elsewhere" }] }),
+        )
+        .await;
+    assert_eq!(done["result"]["stopReason"], "end_turn", "{done}");
+    assert!(
+        !agent
+            .seen
+            .iter()
+            .any(|m| m["method"] == "session/request_permission"),
+        "the user is not asked"
+    );
+    let said: String = agent
+        .take_updates()
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|u| u["content"]["text"].as_str())
+        .collect();
+    assert_eq!(said, "Refused.");
+
+    // The user's settings can allow Read everywhere; the hook still refuses.
+    std::fs::write(work.path().join("note.txt"), "hi").unwrap();
+    agent
+        .call(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hooked" }] }),
+        )
+        .await;
+    let said: String = agent
+        .take_updates()
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|u| u["content"]["text"].as_str())
+        .collect();
+    assert_eq!(said, "Read. Refused. Refused. ");
+    agent.stop().await;
+}

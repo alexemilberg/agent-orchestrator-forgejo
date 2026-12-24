@@ -8,6 +8,10 @@
 //!
 //! - contains "permission": a Write that asks first (`can_use_tool`); the
 //!   rest of the turn follows the answer;
+//! - contains "elsewhere": a Read of `/etc/passwd` that asks first, then "Read
+//!   it." or "Refused.";
+//! - contains "hooked": the same for `{{cwd}}/note.txt`, `{{cwd}}/../note.txt`
+//!   and `/etc/passwd`, with only the PreToolUse hook asked;
 //! - contains "edit": an Edit (with Claude Code's structured patch) of
 //!   `src/lib.rs` and a TodoWrite plan;
 //! - contains "question": asks two questions (AskUserQuestion, `can_use_tool`),
@@ -58,6 +62,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 const SCENARIOS: &[(&str, &str)] = &[
     ("permission", include_str!("scenarios/permission.jsonl")),
+    ("hooked", include_str!("scenarios/hooked.jsonl")),
+    ("elsewhere", include_str!("scenarios/elsewhere.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),
     ("question", include_str!("scenarios/question.jsonl")),
     ("plan", include_str!("scenarios/plan.jsonl")),
@@ -445,6 +451,24 @@ async fn run(
         }
         match message["fake"].as_str() {
             Some("ask") => {
+                // As Claude Code does when its settings allow the tool: only hooks are asked.
+                if message["hook"].is_string() {
+                    let answer = fake
+                        .ask(json!({
+                            "subtype": "hook_callback",
+                            "callback_id": message["hook"],
+                            "input": { "hook_event_name": "PreToolUse", "tool_name": message["tool_name"], "tool_input": message["input"] },
+                            "tool_use_id": message["tool_use_id"],
+                        }))
+                        .await;
+                    let output = &answer["response"]["hookSpecificOutput"];
+                    decision = if output["permissionDecision"] == "deny" {
+                        "deny"
+                    } else {
+                        "allow"
+                    };
+                    continue;
+                }
                 let answer = fake
                     .ask(json!({
                         "subtype": "can_use_tool",

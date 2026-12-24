@@ -7,6 +7,7 @@ import { daemonOf } from "../../shared/daemon-ids";
 import { api } from "../lib/api";
 import { MODES_WAIT_MS, defaultSkipped, isBuiltIn, newChatSettings, useChatDefaults } from "../lib/chat-defaults";
 import { harnessName, startSettings } from "../lib/composer-settings";
+import { useAttachments } from "./Attachments";
 import { AgentModelPicker, PermissionPicker, PlanPill } from "./ComposerSettings";
 import { useSlashMenu } from "./SlashCommandMenu";
 
@@ -39,6 +40,7 @@ export function NewChatComposer({
 	const [prompt, setPrompt] = useState(initialPrompt);
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const attachments = useAttachments({ disabled, sending: starting, onAdd: () => setError(null) });
 	const [harness, setHarness] = useState("claude-code");
 	// What was picked for this chat; the rest comes from the default conversation mode (Settings → Chats).
 	const [picked, setPicked] = useState<TurnSettings>({});
@@ -102,7 +104,7 @@ export function NewChatComposer({
 
 	const start = async () => {
 		const text = prompt.trim();
-		if (!text || starting) {
+		if ((!text && attachments.empty) || starting || attachments.adding) {
 			setQueued(false);
 			return;
 		}
@@ -113,15 +115,23 @@ export function NewChatComposer({
 		setQueued(false);
 		busy(true);
 		setError(null);
-		const res = await api.createSession(projectId, text, startSettings(settings), harness);
+		const uploaded = await attachments.upload(daemonOf(projectId));
+		if (!uploaded.ok) {
+			busy(false);
+			setError(uploaded.message);
+			return;
+		}
+		const res = await api.createSession(projectId, text, startSettings(settings), harness, uploaded.attached);
 		busy(false);
 		if (res.ok) {
 			setPrompt("");
+			attachments.clear();
 			onStarted(res.data.session.id);
 		} else {
 			setError(res.error.message);
 		}
 	};
+	const shownError = error ?? attachments.error;
 	const startRef = useRef(start);
 	startRef.current = start;
 	useEffect(() => {
@@ -134,11 +144,14 @@ export function NewChatComposer({
 			rows={rows}
 			value={prompt}
 			disabled={disabled}
+			// The page moves to the chat once it starts: nothing typed now would be kept.
+			readOnly={starting}
 			onChange={(e) => {
 				setPrompt(e.target.value);
 				slash.noteCaret();
 			}}
 			{...slash.textareaProps}
+			onPaste={attachments.onPaste}
 			onKeyDown={(e) => {
 				if (slash.onKeyDown(e)) return;
 				if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -154,11 +167,14 @@ export function NewChatComposer({
 
 	const controls = (
 		<>
-			<AgentModelPicker harness={harness} onHarnessChange={changeHarness} catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+			<div className="flex min-w-0 items-center gap-1">
+				{attachments.button}
+				<AgentModelPicker harness={harness} onHarnessChange={changeHarness} catalog={catalog} settings={settings} onChange={changeSettings} disabled={disabled || starting} />
+			</div>
 			<div className="flex shrink-0 items-center gap-1">
 				<PermissionPicker catalog={catalog} settings={shown} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
 				<PlanPill settings={shown} onChange={changeSettings} disabled={disabled || starting || queued || pending} />
-				<Button size="sm" onClick={() => void start()} disabled={!prompt.trim() || starting || queued || disabled}>
+				<Button size="sm" onClick={() => void start()} disabled={(!prompt.trim() && attachments.empty) || attachments.adding || starting || queued || disabled}>
 					{starting || queued ? "Starting…" : "Start chat"}
 				</Button>
 			</div>
@@ -169,14 +185,15 @@ export function NewChatComposer({
 		// Inside the Cmd+K surface: no card of its own, the surface's padding and type, and its footer of key hints.
 		return (
 			<>
-				<div className="relative">
+				<div className={cn("relative", attachments.dragging && "ring-2 ring-ring ring-inset")} {...attachments.dropProps}>
 					{slash.menu}
 					{textarea("block w-full px-(--size-command-pad-x) pt-3 pb-2 text-(length:--font-size-command-input) text-(--color-text-command-item) placeholder:text-(--color-text-command-placeholder)", 3)}
+					{attachments.tiles ? <div className="px-(--size-command-item-inset) pb-1">{attachments.tiles}</div> : null}
 				</div>
 				<div className="flex h-10 items-center justify-between gap-2 px-(--size-command-item-inset)">{controls}</div>
-				{error ? (
+				{shownError ? (
 					<p role="alert" className="m-0 px-(--size-command-pad-x) pb-2 text-label text-destructive">
-						{error}
+						{shownError}
 					</p>
 				) : null}
 				{skipNote ? (
@@ -194,15 +211,16 @@ export function NewChatComposer({
 
 	return (
 		<>
-			<div className="relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring">
+			<div className={cn("relative flex flex-col gap-2 rounded-lg bg-card p-2 focus-within:ring-2 focus-within:ring-ring", attachments.dragging && "ring-2 ring-ring")} {...attachments.dropProps}>
 				{slash.menu}
+				{attachments.tiles}
 				{textarea("px-1.5 py-1 text-body text-foreground placeholder:text-passive", 2)}
 				<div className="flex h-7 items-center justify-between gap-2">{controls}</div>
 				<span className="pl-1.5 text-caption text-passive">Each chat works on its own branch</span>
 			</div>
-			{error ? (
+			{shownError ? (
 				<p role="alert" className="m-0 text-label text-destructive">
-					{error}
+					{shownError}
 				</p>
 			) : null}
 			{skipNote ? (

@@ -220,8 +220,12 @@ impl AgentSettings {
 
 /// Extensions a `harness` agent reads on `session/new`, `session/load` and
 /// `session/resume` in the chat's `mode`: Grok's auto mode (its own command
-/// review) is `_meta.autoMode`.
-pub fn session_meta(harness: Harness, mode: &str) -> Option<Value> {
+/// review) is `_meta.autoMode`. Our Claude Code driver lets the agent into
+/// `files`, the folder of the chat's attached files, without asking.
+pub fn session_meta(harness: Harness, mode: &str, files: &Path) -> Option<Value> {
+    if harness == Harness::ClaudeCode {
+        return Some(json!({ "orc": { "filesDir": files } }));
+    }
     (harness == Harness::Grok && settings::launch(harness, mode) == Launch::Auto)
         .then(|| json!({ "autoMode": true }))
 }
@@ -235,10 +239,11 @@ pub fn supports_chat(harness: Harness) -> bool {
 
 /// What a plain chat's agent is told on `session/new`, `session/load` and
 /// `session/resume`: `_meta.orc.profile = "chat"` makes our Claude Code
-/// driver start Claude Code with web search and fetch as its only tools and
-/// a chat system prompt (see `orc_claude::cli::Profile`).
-pub fn chat_session_meta(harness: Harness) -> Option<Value> {
-    supports_chat(harness).then(|| json!({ "orc": { "profile": "chat" } }))
+/// driver start Claude Code with web search, web fetch and reading attached
+/// files (`files`) as its only tools and a chat system prompt (see
+/// `orc_claude::cli::Profile`).
+pub fn chat_session_meta(harness: Harness, files: &Path) -> Option<Value> {
+    supports_chat(harness).then(|| json!({ "orc": { "profile": "chat", "filesDir": files } }))
 }
 
 /// `explicit`, else `name` on `PATH`, else `installed` if it exists.
@@ -523,10 +528,10 @@ mod tests {
             ["agent", "--always-approve", "stdio"]
         );
         assert_eq!(
-            session_meta(grok, "auto"),
+            session_meta(grok, "auto", Path::new("f")),
             Some(json!({ "autoMode": true }))
         );
-        assert_eq!(session_meta(grok, "default"), None);
-        assert_eq!(session_meta(cursor, "auto"), None);
+        assert_eq!(session_meta(grok, "default", Path::new("f")), None);
+        assert_eq!(session_meta(cursor, "auto", Path::new("f")), None);
     }
 }

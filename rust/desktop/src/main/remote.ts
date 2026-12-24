@@ -66,6 +66,9 @@ export function versionsMatch(app: string, daemon: string): boolean {
 	return a[1] === d[1] && a[2] === d[2];
 }
 
+/** How long a file's upload may take. */
+const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+
 /** Sends one API request to the daemon at `baseUrl` with its token. */
 export async function sendDaemonRequest(
 	baseUrl: string,
@@ -75,8 +78,13 @@ export async function sendDaemonRequest(
 	timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<DaemonResponse> {
 	const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json" };
-	let body: string | undefined;
-	if (req.body !== undefined) {
+	let body: string | Uint8Array<ArrayBuffer> | undefined;
+	if (req.body instanceof Uint8Array) {
+		// A file to upload, as it is; a slow link gets time for it.
+		headers["Content-Type"] = "application/octet-stream";
+		body = req.body as Uint8Array<ArrayBuffer>;
+		timeoutMs = Math.max(timeoutMs, UPLOAD_TIMEOUT_MS);
+	} else if (req.body !== undefined) {
 		headers["Content-Type"] = "application/json";
 		body = JSON.stringify(req.body);
 	}

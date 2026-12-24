@@ -43,11 +43,20 @@ describe("api across daemons", () => {
 		await api.listSessions("box:my project");
 		const created = await api.createSession("box:orc", "do it");
 		expect(calls).toEqual([
-			["srv", { method: "POST", path: "/api/v1/sessions/orc-1/conversation/messages", body: { text: "hi", clientMessageId: "c1", attachments: [] } }],
+			["srv", { method: "POST", path: "/api/v1/sessions/orc-1/conversation/messages", body: { text: "hi", clientMessageId: "c1" } }],
 			["box", { method: "GET", path: "/api/v1/sessions?project=my%20project", body: undefined }],
 			["box", { method: "POST", path: "/api/v1/sessions", body: { projectId: "orc", prompt: "do it", harness: "claude-code", mode: "chat" } }],
 		]);
 		expect(created.ok && created.data.session.id).toBe("box:orc-2");
+	});
+
+	it("does not start a chat whose images an older daemon would drop", async () => {
+		const attached = { attachments: [{ mimeType: "image/png", data: "AAAA" }] };
+		for (const [features, starts] of [[undefined, false], [["firstMessageAttachments"], true]] as const) {
+			const calls = installBridge((_, req) => ({ status: 200, ok: true, body: req.path === "/api/v1/daemon" ? { features } : { session: session("orc-2", "orc") } }));
+			for (const res of [await api.createSession("srv:orc", "", {}, "claude-code", attached), await api.createPlainChat("srv", "", {}, attached)]) expect(res.ok).toBe(starts);
+			expect(calls.filter(([, req]) => req.method === "POST")).toHaveLength(starts ? 2 : 0);
+		}
 	});
 
 	it("qualifies the project an already-registered path points at", async () => {

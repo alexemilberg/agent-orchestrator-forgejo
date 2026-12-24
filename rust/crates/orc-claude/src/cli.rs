@@ -53,6 +53,9 @@ pub struct Options {
     /// Let the session switch to `bypassPermissions` later.
     pub allow_bypass: bool,
     pub profile: Profile,
+    /// A folder besides `cwd` to read without asking: the files the user
+    /// attached (`_meta.orc.filesDir`). Left out when it is not there.
+    pub files_dir: Option<PathBuf>,
 }
 
 /// What the session is for.
@@ -61,8 +64,8 @@ pub enum Profile {
     /// Claude Code as it is: a coding agent in the chat's worktree.
     #[default]
     Code,
-    /// A plain chat: web search and fetch are its only tools (allowed without
-    /// asking), our own system prompt replaces the coding one, and no MCP
+    /// A plain chat: web search and fetch (allowed without asking) and Read,
+    /// for attached files only, are its only tools, our own system prompt replaces the coding one, and no MCP
     /// servers, skills or project settings are loaded.
     Chat,
 }
@@ -78,13 +81,22 @@ impl Profile {
 }
 
 /// The tools a plain chat has.
-pub const CHAT_TOOLS: &str = "WebSearch,WebFetch";
+pub const CHAT_TOOLS: &str = "WebSearch,WebFetch,Read";
+/// Those it may use without asking. Read is not one: allowed as a whole it
+/// would open any file. The driver's hook refuses all but attached files.
+pub const CHAT_ALLOWED: &str = "WebSearch,WebFetch";
 
 /// A plain chat's system prompt, in place of Claude Code's coding one.
 pub const CHAT_SYSTEM_PROMPT: &str = "\
 You are Claude, a helpful, thoughtful assistant, talking with the user in a \
 chat app. This is an ordinary conversation, not a coding session: there is no \
-project, repository or file system to work in.
+project or repository to work in.
+
+The user can attach files; a message then ends with their paths. Read them \
+with Read, which opens text, images, PDFs and notebooks. Where a file's text \
+is listed beside it (Word, Excel, PowerPoint, zip), read that instead. You \
+cannot open other formats, such as audio, video or programs: say so plainly \
+when you are given one. Read works only on attached files.
 
 You can search the web (WebSearch) and read web pages (WebFetch). Use them \
 when a question depends on recent events, facts you are unsure of, prices, \
@@ -125,12 +137,15 @@ impl Options {
                 // apply; the chat's empty folder has no project settings.
                 args.push("--setting-sources=user".into());
                 args.push(format!("--tools={CHAT_TOOLS}"));
-                args.push(format!("--allowedTools={CHAT_TOOLS}"));
+                args.push(format!("--allowedTools={CHAT_ALLOWED}"));
                 args.push("--strict-mcp-config".into());
                 args.push("--disable-slash-commands".into());
                 args.push("--system-prompt".into());
                 args.push(CHAT_SYSTEM_PROMPT.into());
             }
+        }
+        if let Some(dir) = self.files_dir.as_ref().filter(|d| d.is_dir()) {
+            args.push(format!("--add-dir={}", dir.display()));
         }
         if let Some(mode) = &self.permission_mode {
             args.push("--permission-mode".into());
@@ -447,6 +462,7 @@ mod tests {
             permission_mode: None,
             model: None,
             allow_bypass: false,
+            files_dir: None,
             profile: Profile::Code,
         }
     }
@@ -475,7 +491,7 @@ mod tests {
         let args = strings(o.args());
         for expected in [
             "--setting-sources=user",
-            "--tools=WebSearch,WebFetch",
+            "--tools=WebSearch,WebFetch,Read",
             "--allowedTools=WebSearch,WebFetch",
             "--strict-mcp-config",
             "--disable-slash-commands",
@@ -484,6 +500,16 @@ mod tests {
         }
         let prompt = args.iter().position(|a| a == "--system-prompt").unwrap();
         assert_eq!(args[prompt + 1], CHAT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn the_attached_files_folder_is_readable_when_it_is_there() {
+        let mut o = opts(Start::New("abc".into()));
+        o.files_dir = Some(std::env::temp_dir());
+        let expected = format!("--add-dir={}", std::env::temp_dir().display());
+        assert!(strings(o.args()).contains(&expected));
+        o.files_dir = Some(std::env::temp_dir().join("orc-no-such-folder"));
+        assert!(!strings(o.args()).iter().any(|a| a.starts_with("--add-dir")));
     }
 
     #[test]
