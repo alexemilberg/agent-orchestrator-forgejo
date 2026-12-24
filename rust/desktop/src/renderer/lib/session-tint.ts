@@ -2,7 +2,7 @@ import type { SessionView } from "../../shared/bridge";
 
 /**
  * A colour for a sidebar chat row that is not open, when there is something
- * to notice: blue while it works, amber while it waits on the user, green
+ * to notice: blue while it works, yellow while it waits on the user, green
  * when a turn finished unseen, red when it finished unseen with an error or
  * the agent exited. Undefined for a quiet chat, which keeps the sidebar's own
  * background. Strong on purpose so it catches the eye; the glyph keeps the

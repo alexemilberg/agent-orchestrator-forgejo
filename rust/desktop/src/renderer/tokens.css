@@ -136,9 +136,9 @@
 	--row-tint-working: #60a5fa;
 	--row-tint-working-hover: #74b0fc;
 	--row-tint-working-foreground: #1b3453;
-	--row-tint-asking: #f89a39;
-	--row-tint-asking-hover: #faa758;
-	--row-tint-asking-foreground: #603910;
+	--row-tint-asking: #facc15;
+	--row-tint-asking-hover: #fbd34e;
+	--row-tint-asking-foreground: #614e03;
 	--row-tint-ready: #4ade80;
 	--row-tint-ready-hover: #69e390;
 	--row-tint-ready-foreground: #17552e;
@@ -840,9 +840,9 @@
 	--row-tint-working: #2563eb;
 	--row-tint-working-hover: #1d52c6;
 	--row-tint-working-foreground: #e8f0ff;
-	--row-tint-asking: #c76823;
-	--row-tint-asking-hover: #cf7b44;
-	--row-tint-asking-foreground: #2b1202;
+	--row-tint-asking: #ca8a04;
+	--row-tint-asking-hover: #d1983e;
+	--row-tint-asking-foreground: #422a00;
 	--row-tint-ready: #16a34a;
 	--row-tint-ready-hover: #45ae60;
 	--row-tint-ready-foreground: #022a0e;
