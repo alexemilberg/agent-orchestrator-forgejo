@@ -15,6 +15,8 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOSt
 export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPreviewChats>, seeded: boolean) {
 	const bots = new Map<string, Kept>();
 	const tasks: BotTask[] = [];
+	/** Whether a bot has the Forgejo plugin, and where. */
+	let forgejo: Record<string, string> | null = null;
 	/** The GitHub plugin's setting; null: no bot has it. */
 	let repos: string | null = seeded ? "acme/app, acme/web" : null;
 	const grants = new Set(seeded ? ["mcp__github__add_comment"] : []);
@@ -103,11 +105,18 @@ export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPre
 			if (!bot) return reply(404, { error: "not_found", code: "BOT_NOT_FOUND", message: "Unknown bot" });
 			if (sub === "tasks" && req.method === "GET") return reply(200, { tasks: tasks.filter((t) => t.botId === id).reverse() });
 			if (sub === "plugins") {
-				if (req.method === "PUT") repos = (req.body as { settings: { repos: string } }).settings.repos;
-				if (req.method === "DELETE") repos = null;
+				const { token: _, ...given } = (req.body as { settings?: Record<string, string> } | undefined)?.settings ?? {};
+				if (taskId === "forgejo") forgejo = req.method === "PUT" ? given : null;
+				else if (req.method === "PUT") repos = (req.body as { settings: { repos: string } }).settings.repos;
+				else if (req.method === "DELETE") repos = null;
 				const fields = [{ id: "repos", label: "Repositories", placeholder: "owner/name, owner/other", help: "Leave it empty for every repository your GitHub login can see." }];
+				const server = [
+					{ id: "server", label: "Server", placeholder: "https://codeberg.org", help: "Use https, unless it is on your own network." },
+					{ id: "token", label: "Access token", placeholder: "", secret: true, help: "Make one on the server under Settings, Applications. It needs user: read, repository and issue: read and write. orc keeps it on the daemon's computer." },
+					{ id: "repos", label: "Repositories", placeholder: "owner/name, owner/other", help: "Leave it empty for every repository the token can see." },
+				];
 				const about = "Read issues, pull requests, code and checks. Asks before it comments, reviews or opens issues.";
-				return reply(200, { plugins: [{ id: "github", name: "GitHub", about, fields, added: repos !== null, ...(repos === null ? {} : { settings: { repos } }) }] });
+				return reply(200, { plugins: [{ id: "github", name: "GitHub", about, fields, added: repos !== null, ...(repos === null ? {} : { settings: { repos } }) }, { id: "forgejo", name: "Forgejo", about: "Read issues, pull requests, code and checks on a Forgejo or Gitea server. Asks before it comments, reviews or opens issues.", fields: server, added: forgejo !== null, ...(forgejo ? { settings: forgejo } : {}) }] });
 			}
 			if (sub === "grants") {
 				if (req.method === "DELETE") grants.delete(taskId!);

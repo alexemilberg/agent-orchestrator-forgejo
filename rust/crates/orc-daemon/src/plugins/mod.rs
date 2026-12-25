@@ -13,7 +13,10 @@
 //! To add one, implement the trait and list it in [`all`]; storage, the API
 //! and the desktop need no change.
 
+pub mod forgejo;
 pub mod github;
+mod repos;
+mod web;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,11 +27,23 @@ use crate::bots::tool;
 
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// What kind of text a [`Field`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    /// Where the plugin's secrets go. Changing it needs them again, so that a
+    /// secret given for one server never reaches another.
+    Address,
+    /// A token or password: stored, but never told to the app again.
+    Secret,
+}
+
 /// Something the user fills in when giving a bot the plugin: a text in the
 /// plugin's settings under `id`.
 pub struct Field {
     pub id: &'static str,
     pub label: &'static str,
+    pub kind: Kind,
     pub placeholder: &'static str,
     pub help: &'static str,
 }
@@ -59,6 +74,10 @@ pub trait Plugin: Send + Sync {
     fn fields(&self) -> &'static [Field];
     /// The user's settings as they are to be stored, or what is wrong with them.
     fn check(&self, settings: &Value) -> Result<Value, String>;
+    /// Tries checked settings before they are stored: what is wrong with them.
+    fn try_out<'a>(&'a self, _settings: &'a Value) -> Answer<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     fn tools(&self) -> &'static [Tool];
     fn describe(&self, tool: &str, args: &Value) -> Option<Described>;
     /// Why it cannot work on this computer now, and what to do about it.
@@ -74,7 +93,7 @@ pub trait Plugin: Send + Sync {
 
 /// Every plugin there is.
 pub fn all() -> &'static [&'static dyn Plugin] {
-    &[&github::GitHubPlugin]
+    &[&github::GitHubPlugin, &forgejo::ForgejoPlugin]
 }
 
 pub fn find(id: &str) -> Option<&'static dyn Plugin> {
@@ -128,13 +147,46 @@ pub fn listed(plugin: &dyn Plugin) -> Vec<Value> {
         .collect()
 }
 
+/// What the user filled in, with the secrets `stored` before where they left
+/// them empty (the app never has them to send back).
+pub fn with_secrets(
+    plugin: &dyn Plugin,
+    mut given: Value,
+    stored: Option<&Value>,
+) -> Result<Value, String> {
+    let Some(stored) = stored else {
+        return Ok(given);
+    };
+    let text = |of: &Value, id: &str| of[id].as_str().unwrap_or("").trim().to_string();
+    let of = |kind: Kind| plugin.fields().iter().filter(move |f| f.kind == kind);
+    let moved = of(Kind::Address).any(|f| text(&given, f.id) != text(stored, f.id));
+    for field in of(Kind::Secret) {
+        if !text(&given, field.id).is_empty() || text(stored, field.id).is_empty() {
+            continue;
+        }
+        if moved {
+            return Err(format!(
+                "{}: fill it in again, as it was for another address.",
+                field.label
+            ));
+        }
+        if given.is_object() {
+            given[field.id] = stored[field.id].clone();
+        }
+    }
+    Ok(given)
+}
+
 /// A plugin as the app shows it; `settings` are the bot's, if it has it.
 pub fn view(plugin: &dyn Plugin, settings: Option<&Value>, problem: Option<String>) -> Value {
     let fields: Vec<Value> = plugin
         .fields()
         .iter()
         .map(|f| {
-            json!({ "id": f.id, "label": f.label, "placeholder": f.placeholder, "help": f.help })
+            json!({
+                "id": f.id, "label": f.label, "placeholder": f.placeholder, "help": f.help,
+                "secret": f.kind == Kind::Secret,
+            })
         })
         .collect();
     let mut view = json!({
@@ -145,7 +197,13 @@ pub fn view(plugin: &dyn Plugin, settings: Option<&Value>, problem: Option<Strin
         "added": settings.is_some(),
     });
     if let Some(settings) = settings {
-        view["settings"] = settings.clone();
+        let mut settings = settings.clone();
+        for field in plugin.fields().iter().filter(|f| f.kind == Kind::Secret) {
+            if let Some(shown) = settings.as_object_mut() {
+                shown.remove(field.id);
+            }
+        }
+        view["settings"] = settings;
     }
     if let Some(problem) = problem {
         view["problem"] = json!(problem);
@@ -156,6 +214,25 @@ pub fn view(plugin: &dyn Plugin, settings: Option<&Value>, problem: Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_stays_in_the_daemon() {
+        let plugin = &forgejo::ForgejoPlugin;
+        let stored = json!({ "server": "https://a.org", "token": "s3cret", "repos": "" });
+        let shown = view(plugin, Some(&stored), None);
+        assert_eq!(shown["settings"]["server"], "https://a.org");
+        assert!(!shown.to_string().contains("s3cret"));
+
+        let given =
+            |server: &str, token: &str| json!({ "server": server, "token": token, "repos": "a/b" });
+        let kept = with_secrets(plugin, given("https://a.org", ""), Some(&stored)).unwrap();
+        assert_eq!(kept["token"], "s3cret");
+        assert_eq!(kept["repos"], "a/b");
+        let new = with_secrets(plugin, given("https://b.org", "new"), Some(&stored)).unwrap();
+        assert_eq!(new["token"], "new");
+        assert!(with_secrets(plugin, given("https://b.org", ""), Some(&stored)).is_err());
+        assert!(with_secrets(plugin, Value::Null, Some(&stored)).is_err());
+    }
 
     #[test]
     fn names_and_tools_fit_together() {

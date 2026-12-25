@@ -1,12 +1,13 @@
 import { useId, useState } from "react";
-import { CircleAlert, CodeXml, Plug, type LucideIcon } from "lucide-react";
+import { CircleAlert, CodeXml, GitBranch, Plug, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { BotPluginsState } from "../hooks";
 import { api } from "../lib/api";
 import type { Bot, BotPlugin } from "../lib/bots";
+import { cn } from "../lib/utils";
 
-const ICONS: Record<string, LucideIcon> = { github: CodeXml };
+const ICONS: Record<string, LucideIcon> = { github: CodeXml, forgejo: GitBranch };
 
 /** What a bot can use besides the web and its files, to add, set up and remove. */
 export function BotPlugins({ bot, state }: { bot: Bot; state: BotPluginsState }) {
@@ -47,6 +48,12 @@ function PluginRow({ bot, plugin, onChanged }: { bot: Bot; plugin: BotPlugin; on
 	};
 	const save = (settings: Record<string, string>) => act(() => api.putBotPlugin(bot.id, plugin.id, settings));
 	const open = () => setDraft(Object.fromEntries(plugin.fields.map((f) => [f.id, plugin.settings?.[f.id] ?? ""])));
+
+	const problem = failed ? (
+		<p role="alert" ref={(el) => el?.scrollIntoView({ block: "center" })} className={cn("m-0 text-label text-destructive", !draft && "pl-10.5")}>
+			{failed}
+		</p>
+	) : null;
 
 	return (
 		<li className="flex flex-col gap-2.5">
@@ -106,10 +113,12 @@ function PluginRow({ bot, plugin, onChanged }: { bot: Bot; plugin: BotPlugin; on
 							<Input
 								id={`${id}-${f.id}`}
 								aria-describedby={`${id}-${f.id}-help`}
+								type={f.secret ? "password" : "text"}
+								autoComplete="off"
 								autoFocus={i === 0}
 								spellCheck={false}
 								value={draft[f.id] ?? ""}
-								placeholder={f.placeholder}
+								placeholder={f.secret && plugin.added ? "Saved. Leave empty to keep it." : f.placeholder}
 								onChange={(e) => setDraft({ ...draft, [f.id]: e.target.value })}
 							/>
 							<span id={`${id}-${f.id}-help`} className="text-caption text-muted-foreground">
@@ -117,6 +126,7 @@ function PluginRow({ bot, plugin, onChanged }: { bot: Bot; plugin: BotPlugin; on
 							</span>
 						</div>
 					))}
+					{problem}
 					<div className="flex justify-end gap-2">
 						<Button
 							type="button"
@@ -135,11 +145,7 @@ function PluginRow({ bot, plugin, onChanged }: { bot: Bot; plugin: BotPlugin; on
 					</div>
 				</form>
 			) : null}
-			{failed ? (
-				<p role="alert" className="m-0 pl-10.5 text-label text-destructive">
-					{failed}
-				</p>
-			) : null}
+			{draft ? null : problem}
 		</li>
 	);
 }

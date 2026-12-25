@@ -68,9 +68,12 @@ impl Bots {
     pub async fn add_plugin(&self, bot: &str, id: &str, settings: &Value) -> Result<(), ApiError> {
         self.load(bot).await?;
         let plugin = find(id)?;
-        let settings = plugin
-            .check(settings)
-            .map_err(|message| ApiError::bad_request("PLUGIN_SETTINGS_INVALID", message))?;
+        let wrong = |message| ApiError::bad_request("PLUGIN_SETTINGS_INVALID", message);
+        let stored = self.plugin_settings(bot, plugin.id()).await?;
+        let settings =
+            plugins::with_secrets(plugin, settings.clone(), stored.as_ref()).map_err(wrong)?;
+        let settings = plugin.check(&settings).map_err(wrong)?;
+        plugin.try_out(&settings).await.map_err(wrong)?;
         let (sid, plugin, text) = (bot.to_string(), plugin.id(), settings.to_string());
         self.store
             .write(move |c| {

@@ -73,15 +73,24 @@ export function toolLabel(tool: string): string {
 	return `${PLUGIN_NAMES[server] ?? server[0]!.toUpperCase() + server.slice(1)}: ${name.replaceAll("_", " ")}`;
 }
 
+export interface BotPluginField {
+	id: string;
+	label: string;
+	placeholder: string;
+	help: string;
+	/** A token or password: the daemon keeps it and never sends it back. */
+	secret?: boolean;
+}
+
 /** A set of tools a bot can be given, and what this bot has of it. */
 export interface BotPlugin {
 	id: string;
 	name: string;
 	about: string;
 	/** What the user fills in for it. */
-	fields: { id: string; label: string; placeholder: string; help: string }[];
+	fields: BotPluginField[];
 	added: boolean;
-	/** By field id, on one the bot has. */
+	/** By field id, on one the bot has; secret fields are left out. */
 	settings?: Record<string, string>;
 	/** Why it does not work on the bot's computer now. */
 	problem?: string;

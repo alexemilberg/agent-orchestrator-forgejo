@@ -523,6 +523,13 @@ send (`detail.preview`).
 
 - **GitHub** uses the `gh` login of the daemon's computer, on github.com only. It can be
   limited to some repositories, which the daemon checks on every call.
+- **Forgejo** (and Gitea) uses a server's address and an access token made there, with the
+  same tools and limit. The settings are tried on the server before they are saved.
+
+A plugin's tokens are kept in orc's database, which only the user can read on Linux and
+macOS, and are not encrypted. The API never answers them (a field with `secret`); saving a
+plugin with one left empty keeps it, unless the server's address changed. Requests with a
+token follow no redirects.
 
 A task's open questions are in its `approvals` (activities, answered at
 `/sessions/{taskId}/conversation/approvals/…`), and the bot's `waitingTasks` counts
