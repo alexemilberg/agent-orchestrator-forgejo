@@ -4033,6 +4033,65 @@ async fn a_scheduled_message_does_not_reopen_a_chat_that_was_put_away() {
     d.stop().await;
 }
 
+/// A plain chat's agent is told when each message was sent, on the sender's
+/// clock; the message itself is kept as written. A coding chat's is not told.
+#[tokio::test]
+async fn a_plain_chat_is_told_when_its_messages_were_sent() {
+    let d = Daemon::start().await;
+    let (status, body) = spawn_plain_chat(
+        &d,
+        json!({ "prompt": "sentnote one", "timeZone": "Asia/Tokyo", "locale": "sv-SE" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["session"]["id"].as_str().unwrap().to_string();
+    let message = json!({ "text": "sentnote two", "timeZone": "Asia/Kolkata" });
+    let path = format!("/sessions/{sid}/conversation/messages");
+    let (status, body) = d.json(reqwest::Method::POST, &path, Some(message)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    // An older app names no timezone.
+    send(&d, &sid, "sentnote three").await;
+    let conv = wait_for(&d, &sid, "the replies", |c| all_done(c, 3)).await;
+    assert_eq!(
+        texts(&conv, "user"),
+        ["sentnote one", "sentnote two", "sentnote three"]
+    );
+    let replies = texts(&conv, "assistant");
+    for (reply, expected) in replies.iter().zip([
+        "(Asia/Tokyo, UTC+09:00). Region: sv-SE.]",
+        "(Asia/Kolkata, UTC+05:30).]",
+        "(the server's clock, UTC",
+    ]) {
+        assert!(
+            reply.contains("[Sent: ") && reply.contains(expected),
+            "{reply}"
+        );
+    }
+
+    // A scheduled message is on its schedule's clock.
+    let (status, body) = create_schedule(
+        &d,
+        json!({ "kind": "chat", "prompt": "sentnote", "cron": "0 7 * * *", "timezone": "Asia/Tokyo" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["schedule"]["id"].as_str().unwrap();
+    let (_, body) = d
+        .json(reqwest::Method::POST, format!("/schedules/{id}/run"), None)
+        .await;
+    let sid = body["run"]["sessionId"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &sid, "the scheduled reply", |c| all_done(c, 1)).await;
+    let reply = &texts(&conv, "assistant")[0];
+    assert!(reply.contains("(Asia/Tokyo, UTC+09:00).]"), "{reply}");
+
+    let work = tempfile::tempdir().unwrap();
+    let project_id = project(&d, work.path(), "coder").await;
+    let coder = spawn_chat(&d, &project_id, "sentnote").await;
+    let conv = wait_for(&d, &coder, "the coder's reply", |c| all_done(c, 1)).await;
+    let reply = &texts(&conv, "assistant")[0];
+    assert!(reply.contains("[none]"), "{reply}");
+}
+
 /// A schedule of plain chats has no project: it starts a plain chat (with the
 /// chat profile), or sends to one, and only plain chats are its targets.
 #[tokio::test]

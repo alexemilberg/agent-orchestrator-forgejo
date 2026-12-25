@@ -20,7 +20,7 @@ import type {
 } from "../../shared/bridge";
 import { LOCAL_DAEMON, qualify, splitQualified } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
-import type { Schedule, ScheduleFields, ScheduleRun } from "./schedules";
+import { localTimezone, type Schedule, type ScheduleFields, type ScheduleRun } from "./schedules";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
 
@@ -113,6 +113,14 @@ async function refuseIgnoredImages(daemonId: string, attached: Attached): Promis
 	return { ok: false, status: 501, error: { error: "not_supported", code: "NOT_SUPPORTED", message } };
 }
 
+/** Whose clock and region a message is from: a plain chat's agent is told, and its daemon can be in another country. */
+async function sender(): Promise<{ timeZone: string; locale?: string }> {
+	const locale = await getBridge()
+		.getSystemLocale()
+		.catch(() => undefined);
+	return { timeZone: localTimezone(), locale };
+}
+
 export const api = {
 	listProjects: async (daemonId: string) =>
 		map(await call<{ projects: ProjectSummary[] }>(daemonId, "GET", "/api/v1/projects"), (d) => ({ projects: (d.projects ?? []).map((p) => qualifyProject(daemonId, p)) })),
@@ -161,7 +169,7 @@ export const api = {
 	createPlainChat: async (daemonId: string, prompt: string, settings: Pick<StartSettings, "model"> = {}, attached: Attached = {}) => {
 		const refused = await refuseIgnoredImages(daemonId, attached);
 		if (refused) return refused;
-		return map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { kind: "chat", prompt, harness: "claude-code", ...settings, ...attached }), (d) => ({
+		return map(await call<{ session: SessionView }>(daemonId, "POST", "/api/v1/sessions", { kind: "chat", prompt, harness: "claude-code", ...settings, ...attached, ...(await sender()) }), (d) => ({
 			session: qualifySession(daemonId, d.session),
 		}));
 	},
@@ -209,8 +217,8 @@ export const api = {
 		if (!res.ok && res.status === 404) return { ...res, error: { ...res.error, message: "This server's orc is too old to take files. Update it first." } };
 		return res;
 	},
-	sendMessage: (id: string, text: string, clientMessageId: string, attached: Attached = {}) =>
-		onSession<{ duplicate: boolean; turnId: string; state: string }>(id, "POST", "/conversation/messages", { text, clientMessageId, ...attached }),
+	sendMessage: async (id: string, text: string, clientMessageId: string, attached: Attached = {}) =>
+		onSession<{ duplicate: boolean; turnId: string; state: string }>(id, "POST", "/conversation/messages", { text, clientMessageId, ...attached, ...(await sender()) }),
 	/** One image a message carries (`index` from 0). */
 	getMessageImage: (id: string, messageId: string, index: number) =>
 		onSession<ImageContent>(id, "GET", `/conversation/messages/${encodeURIComponent(messageId)}/images/${index}`),

@@ -61,6 +61,8 @@ pub struct Outgoing {
     pub text: String,
     pub images: Vec<PromptImage>,
     pub files: Vec<StagedFile>,
+    /// A note for the agent, not stored with the message (see [`crate::sent`]).
+    pub context: Option<String>,
 }
 
 /// The attachments folder (`<data>/attachments`).
@@ -232,6 +234,7 @@ impl Delivery {
             text,
             images,
             files,
+            context,
         } = message;
         let dir = self.attachments.session_dir(session);
         if !files.is_empty() {
@@ -256,6 +259,7 @@ impl Delivery {
         Ok(Prompt {
             text: with_files(text, &dir, &files),
             images,
+            context,
         })
     }
 }

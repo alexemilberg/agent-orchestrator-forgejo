@@ -313,6 +313,9 @@ pub fn parse_config_options(container: &Value) -> Vec<ConfigOption> {
 pub struct Prompt {
     pub text: String,
     pub images: Vec<PromptImage>,
+    /// A note for the agent beside the message, never part of its text
+    /// (`_meta.orc.context`; only our Claude Code driver reads it).
+    pub context: Option<String>,
 }
 
 /// An image in a prompt.
@@ -329,7 +332,7 @@ impl Prompt {
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            images: Vec::new(),
+            ..Self::default()
         }
     }
 

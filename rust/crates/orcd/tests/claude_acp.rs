@@ -456,5 +456,28 @@ async fn a_plain_chat_reads_nothing_but_its_files() {
         .filter_map(|u| u["content"]["text"].as_str())
         .collect();
     assert_eq!(said, "Read. Refused. Refused. ");
+
+    // The client's note goes with its prompt, once, through the prompt hook.
+    for (meta, expected) in [
+        (
+            json!({ "orc": { "context": "Sent: now." } }),
+            "[Sent: now.][]",
+        ),
+        (json!({}), "[][]"),
+    ] {
+        agent
+            .call(
+                "session/prompt",
+                json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "noted" }], "_meta": meta }),
+            )
+            .await;
+        let said: String = agent
+            .take_updates()
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+            .filter_map(|u| u["content"]["text"].as_str())
+            .collect();
+        assert_eq!(said, expected);
+    }
     agent.stop().await;
 }

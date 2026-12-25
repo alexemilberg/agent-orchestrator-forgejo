@@ -44,6 +44,7 @@ const bridge: OrcBridge = {
 	setOpenInDefault: (targetId: string) => ipcRenderer.invoke(IPC.openInDefault, targetId) as Promise<{ ok: true } | { ok: false; message: string }>,
 	setOpenInTerminal: (terminalId: string) => ipcRenderer.invoke(IPC.openInTerminal, terminalId) as Promise<{ ok: true } | { ok: false; message: string }>,
 	platform: process.platform,
+	getSystemLocale: () => ipcRenderer.invoke(IPC.systemLocale) as Promise<string>,
 	getWindowState: () => ipcRenderer.invoke(IPC.windowGetState) as Promise<DesktopWindowState>,
 	onWindowState: (listener) => {
 		const handler = (_event: IpcRendererEvent, state: DesktopWindowState) => listener(state);

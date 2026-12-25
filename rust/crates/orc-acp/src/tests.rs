@@ -574,6 +574,7 @@ fn a_prompt_puts_its_images_before_its_text() {
     let with = |text: &str| Prompt {
         text: text.into(),
         images: vec![image.clone()],
+        ..Default::default()
     };
     assert_eq!(
         with("look").to_wire(),

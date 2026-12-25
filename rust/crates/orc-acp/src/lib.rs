@@ -291,12 +291,11 @@ impl Client {
     /// `session/prompt` with the prompt's text and images; resolves when the
     /// turn ends.
     pub async fn prompt(&self, session_id: &str, prompt: &Prompt) -> Result<StopReason, AcpError> {
-        let result = self
-            .request(
-                "session/prompt",
-                json!({ "sessionId": session_id, "prompt": prompt.to_wire() }),
-            )
-            .await?;
+        let mut params = json!({ "sessionId": session_id, "prompt": prompt.to_wire() });
+        if let Some(context) = &prompt.context {
+            params["_meta"] = json!({ "orc": { "context": context } });
+        }
+        let result = self.request("session/prompt", params).await?;
         Ok(StopReason::from_wire(
             result["stopReason"].as_str().unwrap_or(""),
         ))

@@ -596,6 +596,8 @@ export interface OrcBridge {
 	setOpenInTerminal(terminalId: string): Promise<{ ok: true } | { ok: false; message: string }>;
 	/** `process.platform`, or the browser's platform string in the preview. */
 	platform: string;
+	/** The computer's regional format (`sv-SE`), which can differ from its language. */
+	getSystemLocale(): Promise<string>;
 	getWindowState(): Promise<DesktopWindowState>;
 	/** Returns an unsubscribe function. */
 	onWindowState(listener: (state: DesktopWindowState) => void): () => void;
@@ -672,6 +674,7 @@ export const IPC = {
 	notificationsUpdate: "orc:notifications:update",
 	shownChat: "orc:notifications:shown-chat",
 	chatToOpen: "orc:notifications:chat-to-open",
+	systemLocale: "orc:system-locale",
 	takeChatToOpen: "orc:notifications:take-chat-to-open",
 	updateGetState: "orc:update:get-state",
 	updateState: "orc:update:state",

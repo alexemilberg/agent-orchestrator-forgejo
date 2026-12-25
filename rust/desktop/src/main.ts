@@ -474,6 +474,11 @@ ipcMain.handle(IPC.takeChatToOpen, (event) => {
 	return chat;
 });
 
+ipcMain.handle(IPC.systemLocale, (event) => {
+	senderWindow(event);
+	return app.getSystemLocale();
+});
+
 ipcMain.handle(IPC.updateGetState, (event) => {
 	senderWindow(event);
 	return updater.getState();
