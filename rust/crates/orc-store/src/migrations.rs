@@ -270,6 +270,36 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, url)
     );
     "#,
+    // 18: bots and the tasks they hand out. Both are sessions; `id` is the
+    // session's. `sessions.instructions` is what a session's agent is told
+    // about who it is, beside its profile's own prompt.
+    r#"
+    ALTER TABLE sessions ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
+    CREATE TABLE bots (
+        id             TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+        role           TEXT NOT NULL,
+        instructions   TEXT NOT NULL,
+        color          TEXT NOT NULL,
+        shape          TEXT NOT NULL,
+        pinned         INTEGER NOT NULL DEFAULT 0,
+        read_sequence  INTEGER NOT NULL DEFAULT 0,
+        created_at     TEXT NOT NULL
+    );
+    CREATE TABLE bot_tasks (
+        id            TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+        bot_id        TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        title         TEXT NOT NULL,
+        instructions  TEXT NOT NULL,
+        -- running | completed | failed | stopped
+        state         TEXT NOT NULL,
+        result        TEXT NOT NULL DEFAULT '',
+        delivered_at  TEXT,
+        resumes       INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        finished_at   TEXT
+    );
+    CREATE INDEX bot_tasks_by_bot ON bot_tasks (bot_id, created_at);
+    "#,
 ];
 
 /// The schema version this build writes.

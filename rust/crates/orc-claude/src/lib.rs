@@ -19,6 +19,7 @@ pub mod agent;
 pub mod background;
 pub mod cli;
 pub mod convert;
+pub mod fence;
 pub mod settings;
 pub mod tools;
 pub mod transcript;

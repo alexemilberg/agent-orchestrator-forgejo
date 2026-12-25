@@ -4546,3 +4546,366 @@ async fn a_plain_chat_carries_files() {
     assert!(told_path(&texts(&conv, "assistant")[0], "paper.pdf").is_file());
     d.stop().await;
 }
+
+/// Bots need the daemon's own program for their tools.
+fn bot_agent() -> AgentSettings {
+    AgentSettings {
+        orcd_executable: Some(env!("CARGO_BIN_EXE_orcd").into()),
+        ..fake_agent()
+    }
+}
+
+async fn new_bot(d: &Daemon, body: Value) -> Value {
+    let (status, body) = d.json(reqwest::Method::POST, "/bots", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["bot"].clone()
+}
+
+async fn bot(d: &Daemon, id: &str) -> Value {
+    let (status, body) = d
+        .json(reqwest::Method::GET, format!("/bots/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["bot"].clone()
+}
+
+async fn bot_tasks(d: &Daemon, id: &str) -> Vec<Value> {
+    let (status, body) = d
+        .json(reqwest::Method::GET, format!("/bots/{id}/tasks"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["tasks"].as_array().unwrap().clone()
+}
+
+/// The messages in a bot's chat that brought a task's result.
+fn results(conv: &Value) -> Vec<String> {
+    conv["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["origin"] == "task")
+        .map(|m| m["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_bot_is_made_changed_and_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let made = new_bot(
+        &d,
+        json!({ "name": " Ada ", "role": "Finds papers", "instructions": "Be brief.",
+            "color": "violet", "shape": "cloud" }),
+    )
+    .await;
+    let id = made["id"].as_str().unwrap().to_string();
+    assert_eq!(id, "bot-1");
+    assert_eq!(made["name"], "Ada");
+    assert_eq!(made["color"], "violet");
+    assert_eq!(made["unread"], false);
+    assert_eq!(made["session"]["status"], "idle");
+    assert_eq!(made["session"]["workspace"]["kind"], "bot");
+    let folder = PathBuf::from(made["session"]["workspacePath"].as_str().unwrap());
+    assert!(
+        folder.ends_with(Path::new("bots").join("bot-1")),
+        "{folder:?}"
+    );
+    assert!(folder.is_dir());
+
+    send(&d, &id, "profile").await;
+    send(&d, &id, "persona").await;
+    let conv = wait_for(&d, &id, "who it is", |c| all_done(c, 2)).await;
+    assert_eq!(
+        texts(&conv, "assistant"),
+        [
+            "profile: bot",
+            "Your name is Ada. Your job: Finds papers\n\nHow the user wants you to work:\nBe brief."
+        ]
+    );
+
+    // It is not a chat: it has a list of its own and does not end like one.
+    let (_, body) = d.json(reqwest::Method::GET, "/sessions", None).await;
+    assert_eq!(body["sessions"], json!([]));
+    for (method, path) in [
+        (reqwest::Method::DELETE, format!("/sessions/{id}")),
+        (reqwest::Method::POST, format!("/sessions/{id}/done")),
+        (reqwest::Method::POST, format!("/sessions/{id}/finish")),
+    ] {
+        let (status, body) = d.json(method, path, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "BOT_SESSION");
+    }
+    let (status, body) = patch_settings(&d, &id, json!({ "approvalMode": "auto" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // What it said is unread until the user has seen it.
+    let view = bot(&d, &id).await;
+    assert_eq!(view["unread"], true);
+    assert_eq!(view["lastMessage"]["role"], "assistant");
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            format!("/bots/{id}"),
+            Some(json!({ "readSequence": 9999, "pinned": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bot"]["unread"], false);
+    assert_eq!(body["bot"]["pinned"], true);
+    assert_eq!(body["bot"]["role"], "Finds papers", "the rest stays");
+
+    // A change reaches the agent that is running, in the same conversation.
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            format!("/bots/{id}"),
+            Some(json!({ "name": "Grace", "instructions": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    send(&d, &id, "persona").await;
+    send(&d, &id, "hello").await;
+    let conv = wait_for(&d, &id, "who it is now", |c| all_done(c, 4)).await;
+    assert_eq!(
+        texts(&conv, "assistant")[2..],
+        [
+            "Your name is Grace. Your job: Finds papers",
+            "(resumed) You said: hello."
+        ]
+    );
+    assert_eq!(bot(&d, &id).await["name"], "Grace", "no title replaces it");
+
+    for (body, code) in [
+        (json!({ "name": "  " }), "BOT_NAME_REQUIRED"),
+        (
+            json!({ "name": "x", "role": "y".repeat(300) }),
+            "BOT_FIELD_TOO_LONG",
+        ),
+        (json!({ "name": "x", "color": "<b>" }), "BOT_LOOK_INVALID"),
+        (json!({ "name": "x", "model": "nope" }), "MODEL_NOT_OFFERED"),
+    ] {
+        let (status, answer) = d.json(reqwest::Method::POST, "/bots", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["code"], code);
+    }
+
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/bots/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = d.json(reqwest::Method::GET, "/bots", None).await;
+    assert_eq!(body["bots"], json!([]));
+    assert_eq!(retired(&d, &id).await["workspace"]["state"], "removed");
+    assert!(!folder.exists());
+    d.stop().await;
+}
+
+/// A bot hands work to a task and stays free to talk; the result comes to it
+/// as a message of its own.
+#[tokio::test]
+async fn a_bot_talks_while_its_tasks_work() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada", "role": "Helps" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = |name: &str, args: Value| format!("tool {name} {args}");
+
+    // One that takes a while, and meanwhile an answer from the bot.
+    send(
+        &d,
+        &id,
+        &tool(
+            "start_task",
+            json!({ "title": "Long one", "instructions": "go slow" }),
+        ),
+    )
+    .await;
+    send(&d, &id, "how are you?").await;
+    let conv = wait_for(&d, &id, "an answer meanwhile", |c| all_done(c, 2)).await;
+    let said = texts(&conv, "assistant");
+    assert!(
+        said[0].starts_with("4 tools, error false: Started task-2 (Long one)."),
+        "{said:?}"
+    );
+    assert_eq!(said[1], "You said: how are you?.");
+    let tasks = bot_tasks(&d, &id).await;
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["id"], "task-2");
+    assert_eq!(tasks[0]["state"], "running");
+    assert_eq!(bot(&d, &id).await["runningTasks"], 1);
+
+    // The user can follow it, but only the bot talks to it.
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            "/sessions/task-2/conversation/messages",
+            Some(json!({ "text": "hi" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "BOT_TASK");
+
+    // New instructions replace what it was doing; then its answer arrives.
+    send(
+        &d,
+        &id,
+        &tool(
+            "message_task",
+            json!({ "task": "task-2", "message": "say hi" }),
+        ),
+    )
+    .await;
+    let conv = wait_for(&d, &id, "the result", |c| {
+        results(c).len() == 1 && all_done(c, 4)
+    })
+    .await;
+    let result = "<task_result task=\"task-2\" title=\"Long one\" status=\"completed\">\n\
+                  You said: say hi.\n</task_result>";
+    assert_eq!(results(&conv), [result]);
+    assert_eq!(
+        texts(&conv, "assistant").last().unwrap(),
+        &format!("You said: {result}.")
+    );
+    let task = conversation(&d, "task-2").await;
+    assert_eq!(turn_states(&task), ["interrupted", "completed"]);
+    assert_eq!(task["controller"], "hibernated", "its agent is stopped");
+    assert_eq!(bot(&d, &id).await["runningTasks"], 0);
+
+    // A finished one knows its work when it is asked again.
+    send(
+        &d,
+        &id,
+        &tool(
+            "message_task",
+            json!({ "task": "task-2", "message": "and again" }),
+        ),
+    )
+    .await;
+    let conv = wait_for(&d, &id, "the second result", |c| {
+        results(c).len() == 2 && all_done(c, 6)
+    })
+    .await;
+    assert!(
+        results(&conv)[1].contains("(resumed) You said: and again."),
+        "{conv:#}"
+    );
+
+    // Three at once, no more.
+    for n in 1..=4 {
+        send(
+            &d,
+            &id,
+            &tool(
+                "start_task",
+                json!({ "title": format!("No {n}"), "instructions": "go slow" }),
+            ),
+        )
+        .await;
+    }
+    let conv = wait_for(&d, &id, "four starts", |c| all_done(c, 10)).await;
+    let last = texts(&conv, "assistant").last().unwrap().clone();
+    assert!(
+        last.starts_with("4 tools, error true: 3 tasks are already running"),
+        "{last}"
+    );
+
+    // Stopped for good, by the user or the bot, without a word to the bot.
+    let running: Vec<String> = bot_tasks(&d, &id)
+        .await
+        .iter()
+        .filter(|t| t["state"] == "running")
+        .map(|t| t["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(running.len(), 3);
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/bots/{id}/tasks/{}/stop", running[0]),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "stopped");
+    send(
+        &d,
+        &id,
+        &tool("stop_task", json!({ "task": running[1].as_str() })),
+    )
+    .await;
+    send(
+        &d,
+        &id,
+        &tool(
+            "message_task",
+            json!({ "task": running[1].as_str(), "message": "hi" }),
+        ),
+    )
+    .await;
+    send(&d, &id, &tool("check_task", json!({}))).await;
+    let conv = wait_for(&d, &id, "the stops", |c| all_done(c, 13)).await;
+    let said = texts(&conv, "assistant");
+    assert!(said[10].contains("is stopped."), "{said:?}");
+    assert!(said[11].contains("error true: This task was stopped"));
+    assert_eq!(said[12].matches("(stopped, ").count(), 2, "{}", said[12]);
+    assert_eq!(said[12].matches("(running, ").count(), 1, "{}", said[12]);
+    assert_eq!(results(&conv).len(), 2);
+
+    // Another bot's tasks are none of its business.
+    let other = new_bot(&d, json!({ "name": "Eve" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    send(
+        &d,
+        &other,
+        &tool("check_task", json!({ "task": running[2].as_str() })),
+    )
+    .await;
+    let conv = wait_for(&d, &other, "a refusal", |c| all_done(c, 1)).await;
+    assert!(texts(&conv, "assistant")[0].contains("error true: This bot has no such task"));
+
+    // Removing the bot ends what still runs.
+    let folder = PathBuf::from(
+        bot(&d, &id).await["session"]["workspacePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/bots/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session(&d, &running[2]).await["isTerminated"], true);
+    retired(&d, &id).await;
+    assert!(!folder.exists());
+    d.stop().await;
+}
+
+/// Work under way when the daemon stops is taken up by the next one.
+#[tokio::test]
+async fn a_bots_task_outlives_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let args = json!({ "title": "Long one", "instructions": "go slow" });
+    send(&d, &id, &format!("tool start_task {args}")).await;
+    wait_for(&d, &id, "the start", |c| all_done(c, 1)).await;
+    wait_for(&d, "task-2", "the work", |c| turn_states(c) == ["running"]).await;
+    d.stop().await;
+
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let conv = wait_for(&d, "task-2", "the work again", |c| {
+        turn_states(c) == ["interrupted", "running"]
+    })
+    .await;
+    let told = texts(&conv, "user");
+    assert!(told[1].starts_with("The app was restarted"), "{told:?}");
+    assert!(told[1].ends_with("go slow"), "{told:?}");
+    assert_eq!(bot_tasks(&d, &id).await[0]["state"], "running");
+    assert_eq!(results(&conversation(&d, &id).await).len(), 0);
+    d.stop().await;
+}

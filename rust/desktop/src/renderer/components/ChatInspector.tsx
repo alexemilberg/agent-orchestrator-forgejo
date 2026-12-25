@@ -373,7 +373,7 @@ function OpenFolder({ folder }: { folder: string }) {
 }
 
 /** Drag the rail's left edge to resize it; arrow keys do the same from the keyboard. */
-function ResizeHandle({ width, onResize, onResizeEnd }: { width: number; onResize: (width: number) => void; onResizeEnd: () => void }) {
+export function ResizeHandle({ width, onResize, onResizeEnd, label = "Resize details" }: { label?: string; width: number; onResize: (width: number) => void; onResizeEnd: () => void }) {
 	const drag = useRef<{ x: number; width: number } | null>(null);
 	const clamp = (w: number) => Math.round(Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, w)));
 	const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -391,7 +391,7 @@ function ResizeHandle({ width, onResize, onResizeEnd }: { width: number; onResiz
 		<div
 			role="separator"
 			aria-orientation="vertical"
-			aria-label="Resize details"
+			aria-label={label}
 			aria-valuemin={INSPECTOR_MIN_WIDTH}
 			aria-valuemax={INSPECTOR_MAX_WIDTH}
 			aria-valuenow={width}

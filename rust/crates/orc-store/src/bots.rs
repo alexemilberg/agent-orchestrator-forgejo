@@ -1,0 +1,280 @@
+//! Bots and the tasks they hand out. Use inside [`crate::Store::write`] /
+//! [`crate::Store::read`].
+//!
+//! A bot is one lasting chat session (its id is the session's id, its name
+//! the session's display name) plus what is kept here. A task is a session of
+//! its own that works in the background for a bot.
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::{format_time, parse_time};
+
+/// What became of a task.
+pub mod task_state {
+    pub const RUNNING: &str = "running";
+    pub const COMPLETED: &str = "completed";
+    pub const FAILED: &str = "failed";
+    /// Ended by the user or the bot; its session is over.
+    pub const STOPPED: &str = "stopped";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotRecord {
+    /// Its session's id.
+    pub id: String,
+    /// What it is for, in a few words.
+    pub role: String,
+    /// How it should work, in the user's words.
+    pub instructions: String,
+    pub color: String,
+    pub shape: String,
+    pub pinned: bool,
+    /// The last conversation item the user has seen.
+    pub read_sequence: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRecord {
+    /// Its session's id.
+    pub id: String,
+    pub bot_id: String,
+    pub title: String,
+    pub instructions: String,
+    /// See [`task_state`].
+    pub state: String,
+    /// The answer, or why it failed; empty until it ended.
+    pub result: String,
+    /// When the result was handed to the bot.
+    pub delivered_at: Option<DateTime<Utc>>,
+    /// How often it was taken up again after the daemon restarted.
+    pub resumes: i64,
+    pub created_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// What a bot's row in a list says of its conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Latest {
+    pub role: String,
+    pub origin: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+pub fn insert(conn: &Connection, bot: &BotRecord) -> Result<()> {
+    conn.execute(
+        "INSERT INTO bots (id, role, instructions, color, shape, pinned, read_sequence, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            bot.id,
+            bot.role,
+            bot.instructions,
+            bot.color,
+            bot.shape,
+            bot.pinned,
+            bot.read_sequence,
+            format_time(bot.created_at),
+        ],
+    )
+    .context("insert bot")?;
+    Ok(())
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Option<BotRecord>> {
+    conn.query_row("SELECT * FROM bots WHERE id = ?1", [id], bot_from_row)
+        .optional()
+        .context("get bot")
+}
+
+/// Every bot, oldest first.
+pub fn list(conn: &Connection) -> Result<Vec<BotRecord>> {
+    let mut stmt = conn.prepare("SELECT * FROM bots ORDER BY created_at, id")?;
+    let rows = stmt.query_map([], bot_from_row)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list bots")
+}
+
+/// Stores every field of `bot` but when it was made.
+pub fn update(conn: &Connection, bot: &BotRecord) -> Result<()> {
+    conn.execute(
+        "UPDATE bots SET role = ?2, instructions = ?3, color = ?4, shape = ?5, pinned = ?6,
+             read_sequence = ?7
+         WHERE id = ?1",
+        params![
+            bot.id,
+            bot.role,
+            bot.instructions,
+            bot.color,
+            bot.shape,
+            bot.pinned,
+            bot.read_sequence,
+        ],
+    )
+    .context("update bot")?;
+    Ok(())
+}
+
+/// Forgets a bot and its tasks. Their sessions stay, ended.
+pub fn delete(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM bot_tasks WHERE bot_id = ?1", [id])
+        .context("delete the bot's tasks")?;
+    conn.execute("DELETE FROM bots WHERE id = ?1", [id])
+        .context("delete bot")?;
+    Ok(())
+}
+
+/// The newest thing said in a bot's chat by the user or the bot (a task's
+/// result is neither), and whether the bot said something after `read`.
+pub fn latest(conn: &Connection, id: &str, read: i64) -> Result<(Option<Latest>, bool)> {
+    let last = conn
+        .query_row(
+            "SELECT role, origin, text, created_at FROM conversation_messages
+             WHERE session_id = ?1 AND origin != 'task' AND text != ''
+             ORDER BY sequence DESC LIMIT 1",
+            [id],
+            |r| {
+                Ok(Latest {
+                    role: r.get(0)?,
+                    origin: r.get(1)?,
+                    text: r.get(2)?,
+                    created_at: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .context("a bot's latest message")?;
+    let unread = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM conversation_messages
+                 WHERE session_id = ?1 AND role = 'assistant' AND sequence > ?2 AND text != '')",
+            params![id, read],
+            |r| r.get(0),
+        )
+        .context("whether a bot has unread messages")?;
+    Ok((last, unread))
+}
+
+pub fn insert_task(conn: &Connection, task: &TaskRecord) -> Result<()> {
+    conn.execute(
+        "INSERT INTO bot_tasks (id, bot_id, title, instructions, state, result, delivered_at,
+             resumes, created_at, finished_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            task.id,
+            task.bot_id,
+            task.title,
+            task.instructions,
+            task.state,
+            task.result,
+            task.delivered_at.map(format_time),
+            task.resumes,
+            format_time(task.created_at),
+            task.finished_at.map(format_time),
+        ],
+    )
+    .context("insert bot task")?;
+    Ok(())
+}
+
+pub fn get_task(conn: &Connection, id: &str) -> Result<Option<TaskRecord>> {
+    conn.query_row("SELECT * FROM bot_tasks WHERE id = ?1", [id], task_from_row)
+        .optional()
+        .context("get bot task")
+}
+
+/// Stores the task's state, result, delivery and resumes.
+pub fn update_task(conn: &Connection, task: &TaskRecord) -> Result<()> {
+    conn.execute(
+        "UPDATE bot_tasks SET state = ?2, result = ?3, delivered_at = ?4, resumes = ?5,
+             finished_at = ?6
+         WHERE id = ?1",
+        params![
+            task.id,
+            task.state,
+            task.result,
+            task.delivered_at.map(format_time),
+            task.resumes,
+            task.finished_at.map(format_time),
+        ],
+    )
+    .context("update bot task")?;
+    Ok(())
+}
+
+/// A bot's tasks, the newest first.
+pub fn tasks(conn: &Connection, bot_id: &str) -> Result<Vec<TaskRecord>> {
+    query_tasks(
+        conn,
+        "SELECT * FROM bot_tasks WHERE bot_id = ?1 ORDER BY created_at DESC, id DESC",
+        [bot_id],
+    )
+}
+
+pub fn running_tasks(conn: &Connection, bot_id: &str) -> Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM bot_tasks WHERE bot_id = ?1 AND state = 'running'",
+        [bot_id],
+        |r| r.get(0),
+    )
+    .context("count running tasks")
+}
+
+/// Tasks still under way, of every bot, and those that ended without their
+/// bot being told.
+pub fn open_tasks(conn: &Connection) -> Result<Vec<TaskRecord>> {
+    query_tasks(
+        conn,
+        "SELECT * FROM bot_tasks
+         WHERE state = 'running' OR (delivered_at IS NULL AND state IN ('completed', 'failed'))
+         ORDER BY created_at, id",
+        [],
+    )
+}
+
+fn query_tasks(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<TaskRecord>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, task_from_row)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list bot tasks")
+}
+
+fn bot_from_row(row: &Row<'_>) -> rusqlite::Result<BotRecord> {
+    Ok(BotRecord {
+        id: row.get("id")?,
+        role: row.get("role")?,
+        instructions: row.get("instructions")?,
+        color: row.get("color")?,
+        shape: row.get("shape")?,
+        pinned: row.get("pinned")?,
+        read_sequence: row.get("read_sequence")?,
+        created_at: parse_time(&row.get::<_, String>("created_at")?)?,
+    })
+}
+
+fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRecord> {
+    let time = |name: &str| -> rusqlite::Result<Option<DateTime<Utc>>> {
+        row.get::<_, Option<String>>(name)?
+            .as_deref()
+            .map(parse_time)
+            .transpose()
+    };
+    Ok(TaskRecord {
+        id: row.get("id")?,
+        bot_id: row.get("bot_id")?,
+        title: row.get("title")?,
+        instructions: row.get("instructions")?,
+        state: row.get("state")?,
+        result: row.get("result")?,
+        delivered_at: time("delivered_at")?,
+        resumes: row.get("resumes")?,
+        created_at: parse_time(&row.get::<_, String>("created_at")?)?,
+        finished_at: time("finished_at")?,
+    })
+}

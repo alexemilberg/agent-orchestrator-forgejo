@@ -177,6 +177,9 @@
 	--account-color-blue: oklch(var(--agent-tone-lightness) var(--agent-tone-chroma) 250);
 	--account-color-violet: oklch(var(--agent-tone-lightness) var(--agent-tone-chroma) 295);
 	--account-color-pink: oklch(var(--agent-tone-lightness) var(--agent-tone-chroma) 350);
+	/* The same lightness, muted: only for bot avatars (BotAvatar). */
+	--account-color-brown: oklch(var(--agent-tone-lightness) 0.07 60);
+	--account-color-gray: oklch(var(--agent-tone-lightness) 0.01 270);
 	--account-badge-foreground: oklch(0.12 0.02 270);
 
 	/* Interactive overlays */
@@ -863,6 +866,9 @@
 	--account-color-blue: oklch(var(--agent-tone-lightness) var(--agent-tone-chroma) 250);
 	--account-color-violet: oklch(var(--agent-tone-lightness) var(--agent-tone-chroma) 295);
 	--account-color-pink: oklch(var(--agent-tone-lightness) var(--agent-tone-chroma) 350);
+	/* The same lightness, muted: only for bot avatars (BotAvatar). */
+	--account-color-brown: oklch(var(--agent-tone-lightness) 0.07 60);
+	--account-color-gray: oklch(var(--agent-tone-lightness) 0.01 270);
 	--account-badge-foreground: oklch(0.12 0.02 270);
 	--color-status-idle: var(--muted-foreground);
 	--color-status-exited: var(--destructive);

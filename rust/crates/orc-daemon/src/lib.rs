@@ -10,6 +10,7 @@ pub mod agent;
 pub mod agent_tools;
 pub mod attachments;
 pub mod auth;
+pub mod bots;
 pub mod chat;
 pub mod clone;
 pub mod commands;

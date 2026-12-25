@@ -132,6 +132,14 @@ The sidebar is a compact directory, not a second dashboard.
 - Interactive nav rows share `NavRowHighlight`: host backgrounds stay transparent on hover/active/focus; the growing pill owns the fill. Keyboard focus uses `:focus-visible` (not `:focus-within`) so mouse click focus does not stick the pill on.
 - Sidebar chrome uses `top`/`bottom` (not `inset-y` + `h-svh`) so `top-(--sidebar-chrome-offset)` can clear the titlebar without fighting a second height constraint.
 
+### Bots mode (orc)
+
+Bots mode sits beside Code and Chat. Its rows are two lines (48px): the bot's avatar, name and last message time, then a one-line preview. An unread bot has a semibold name and an accent dot. Running tasks show as a small spinner and their count at the end of the second line.
+
+- A bot's avatar (`BotAvatar`) is a flat shape with two eyes in one of the `--account-color-*` hues. Here colour is identity, not state, and this is the one place for a character in the UI. State is shown by motion and position: the eyes look about while it works, and an amber dot means it waits for an answer.
+- The user's bubble takes the primary fill and the bot's takes the card surface; events such as a finished task are centred muted lines.
+- A background task is a card in the chat where the bot started it: status icon, title, and one line that says its current step, then how it ended. Clicking it opens its work in the right rail, which holds only the bot's tasks and peeks from the edge like a chat's. The bot's face, name, job and instructions are edited in a dialog, opened from its name in the header or its row's menu. The bot's own steps fold away as in chats, and steps that only handled tasks are left out, since the card shows them.
+
 ## 5. Operational state and color
 
 Status is derived from durable runtime, PR, CI, and review facts. The renderer communicates it; it does not invent or store a separate display truth.

@@ -68,7 +68,7 @@ are listed in this file.
 | Endpoint | Auth | Notes |
 | --- | --- | --- |
 | `GET /healthz`, `GET /readyz` | none | `{status, service, pid, version}`, as the Go probes |
-| `GET /api/v1/daemon` | token | Rust-only: version, pid, start time, home and data folders, and `features`: what an older daemon would ignore silently (`firstMessageAttachments`: `POST /sessions` takes images and files) |
+| `GET /api/v1/daemon` | token | Rust-only: version, pid, start time, home and data folders, and `features`: what an older daemon would ignore silently (`firstMessageAttachments`: `POST /sessions` takes images and files; `bots`: it has [Bots](#bots)) |
 | `GET /api/v1/projects` | token | `{projects: ProjectSummary[]}`, active projects ordered by id |
 | `POST /api/v1/projects` | token | `AddProjectInput` (`path`, `name`, `projectId`, `clonePreparationId`) → 201 `{project}` |
 | `POST /api/v1/projects/clone` | token | `CloneProjectInput` (`remoteUrl`, `destinationParent`, `name`, `projectId`) → 201 `{project}`: clones on the daemon's machine, then registers. See [Cloning a project](#cloning-a-project) |
@@ -104,6 +104,11 @@ are listed in this file.
 | `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
 | `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
 | `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
+| `GET /api/v1/bots` | token | Rust-only: `{bots: Bot[]}`. See [Bots](#bots) |
+| `POST /api/v1/bots` | token | Rust-only: `{name, role?, instructions?, color?, shape?}` → 201 `{bot}` |
+| `GET /api/v1/bots/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{bot}`; `PATCH` takes the same fields, `pinned` and `readSequence` (how far the user has read; it only moves forward) → `{bot}`; `DELETE` ends the bot and its tasks and removes its folder |
+| `GET /api/v1/bots/{id}/tasks` | token | Rust-only: `{tasks: [{id, botId, title, instructions, state, createdAt, finishedAt?, result?, step?}]}`, newest first; `state` is `running`, `completed`, `failed` or `stopped` |
+| `POST /api/v1/bots/{id}/tasks/{taskId}/stop` | token | Rust-only: stops a task for good; the bot is not told |
 
 ### When a message was sent
 
@@ -457,6 +462,38 @@ reset (the exact time on hover) and a bar that turns amber at 75% and red at
 window is visible and when it comes back into view; the refresh button asks
 again now.
 
+## Bots
+
+A bot is a lasting assistant with a name, a role and instructions of its own.
+It is one session (id `bot-<n>`, `workspace.kind` `bot`, `projectId` `""`) that
+does not end by itself, in the folder `<data>/bots/<id>`. Its messages,
+attachments and model go through `/sessions/{id}/...` like any chat's, but
+`GET /sessions` leaves bots and their tasks out, and what makes no sense for one
+(ending, archiving, approval modes) is refused with `BOT_SESSION`.
+
+An agent answers one message at a time, so a bot hands longer work to **tasks**
+and stays free to talk. A task is a second session (id `task-<n>`,
+`workspace.kind` `bot_task`) in the bot's folder:
+
+- The bot starts, checks, messages and stops tasks with tools on orc's own MCP
+  server (`start_task`, `check_task`, `message_task`, `stop_task`), at most
+  three at once. The user can read and stop a task, not write to it
+  (`BOT_TASK`).
+- When a task's agent has nothing more to do, its last words are the result. It
+  goes to the bot as a message with `origin` `task`
+  (`<task_result task="…" title="…" status="…">`), which the bot answers in its
+  chat. A failed task is told the same way; a stopped one is not.
+- A task cut off by a daemon restart is taken up again, three times at most.
+
+Bots run Claude Code only, with web search, web fetch and its file tools
+(`Read`, `Write`, `Edit`, `Glob`, `Grep`) and no terminal. A `PreToolUse` hook
+(`orc-claude/src/fence.rs`) keeps the file tools in the bot's folder; files the
+user attached can be read. Nothing a bot does asks for approval: it is either
+allowed or refused.
+
+Changes are on the event stream as `bot_created`, `bot_updated` and
+`bot_deleted`, with `projectId` `""` and the bot's id as `sessionId`.
+
 ## Schedules
 
 A schedule sends a prompt on its own: on a five-field cron expression
@@ -655,7 +692,8 @@ its work finishes or fails (not when you interrupt it). Clicking one opens the
 chat; one that no longer holds (answered, working again) or whose chat you have
 opened since is taken back. It
 covers every connected daemon, for as long as the app runs (also in the tray). Settings →
-Notifications switches each kind off. `desktop/src/main/chat-notifier.ts`
+Notifications switches each kind off. A bot's notification is its reply; its
+tasks show none, since the bot tells what came of them. `desktop/src/main/chat-notifier.ts`
 decides, from the change stream.
 
 The desktop app starts its own daemon from `rust/target/debug` (or

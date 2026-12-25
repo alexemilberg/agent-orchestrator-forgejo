@@ -3,6 +3,8 @@
 // the schedule dialog. The dialog offers a few common timetables and writes
 // them as cron; any other cron expression is shown and edited as is.
 
+import type { AppMode } from "./app-mode";
+
 /** A schedule as the daemon sends it; ids (its own, project and chat) qualified by the app. */
 export interface Schedule {
 	id: string;
@@ -33,8 +35,9 @@ export function isPlainSchedule(s: Pick<Schedule, "kind" | "projectId">): boolea
 	return s.kind === "chat" || s.projectId === "";
 }
 
-/** The schedules a mode lists: plain-chat ones in chat mode, the rest in code mode. */
-export function schedulesFor<S extends Pick<Schedule, "kind" | "projectId">>(mode: "code" | "chat", schedules: S[]): S[] {
+/** The schedules a mode lists: plain-chat ones in chat mode, the rest in code mode. Bots keep their own routines. */
+export function schedulesFor<S extends Pick<Schedule, "kind" | "projectId">>(mode: AppMode, schedules: S[]): S[] {
+	if (mode === "bots") return [];
 	return schedules.filter((s) => isPlainSchedule(s) === (mode === "chat"));
 }
 

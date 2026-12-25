@@ -395,6 +395,55 @@ async fn effort_fast_background_compaction_and_turn_endings() {
     agent.stop().await;
 }
 
+/// A bot's file tools work in its folder without asking and nowhere else, and
+/// whatever else asks is refused: the user is never asked.
+#[tokio::test]
+async fn a_bot_stays_in_its_folder_and_never_asks() {
+    let config = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    for profile in ["bot", "botTask"] {
+        let mut agent = Agent::start(config.path());
+        agent
+            .call(
+                "initialize",
+                json!({ "protocolVersion": 1, "clientCapabilities": {} }),
+            )
+            .await;
+        let opened = agent
+            .call(
+                "session/new",
+                json!({
+                    "cwd": cwd, "mcpServers": [],
+                    "_meta": { "orc": { "profile": profile, "instructions": "Your name is Ada." } },
+                }),
+            )
+            .await;
+        let sid = opened["result"]["sessionId"].as_str().unwrap().to_string();
+        agent
+            .call(
+                "session/prompt",
+                json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "fenced" }] }),
+            )
+            .await;
+        assert!(
+            !agent
+                .seen
+                .iter()
+                .any(|m| m["method"] == "session/request_permission"),
+            "the user is not asked"
+        );
+        let said: String = agent
+            .take_updates()
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+            .filter_map(|u| u["content"]["text"].as_str())
+            .collect();
+        assert_eq!(said, "Yes. No. No. No. No. ", "{profile}");
+        agent.stop().await;
+    }
+}
+
 /// A plain chat can read what Claude Code lets it (its attached files); a
 /// Read that asks is for something else and is refused, without asking the user.
 #[tokio::test]

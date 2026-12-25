@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::background::{self, Background};
 use crate::cli::{self, Claude, Event, Start};
 use crate::convert::{Converter, text_chunk};
+use crate::fence;
 use crate::settings::{
     self, EFFORT_CONFIG_ID, FAST_CONFIG_ID, MODE_CONFIG_ID, MODEL_CONFIG_ID, Settings,
     fast_off_explanation,
@@ -216,8 +217,10 @@ struct Session {
     id: String,
     cwd: PathBuf,
     executable: PathBuf,
-    /// A coding session or a plain chat (`_meta.orc.profile`).
+    /// A coding session, a plain chat or a bot (`_meta.orc.profile`).
     profile: cli::Profile,
+    /// Who a bot is (`_meta.orc.instructions`).
+    instructions: String,
     mcp_servers: Vec<cli::McpServer>,
     /// The chat's attached files (`_meta.orc.filesDir`).
     files_dir: Option<PathBuf>,
@@ -234,11 +237,11 @@ impl Session {
         id: String,
         cwd: PathBuf,
         executable: PathBuf,
-        profile: cli::Profile,
+        meta: &Value,
         mcp_servers: Vec<cli::McpServer>,
-        files_dir: Option<PathBuf>,
         conn: Arc<Conn>,
     ) -> Arc<Self> {
+        let orc = &meta["orc"];
         Arc::new(Self {
             state: Mutex::new(State {
                 converter: Converter::new(cwd.clone()),
@@ -255,9 +258,13 @@ impl Session {
             id,
             cwd,
             executable,
-            profile,
+            profile: cli::Profile::from_meta(meta),
+            instructions: orc["instructions"].as_str().unwrap_or("").to_string(),
             mcp_servers,
-            files_dir,
+            files_dir: orc["filesDir"]
+                .as_str()
+                .filter(|d| Path::new(d).is_absolute())
+                .map(PathBuf::from),
             conn,
             prompting: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
@@ -270,7 +277,7 @@ impl Session {
     }
 
     /// Whether the session may switch to `bypassPermissions`: never for a
-    /// plain chat (its tools only read the web). The launch flag and the
+    /// plain chat or a bot (what they may do is fixed). The launch flag and the
     /// modes offered both follow this, so they always agree.
     fn allow_bypass(&self) -> bool {
         self.profile == cli::Profile::Code && settings::allow_bypass()
@@ -280,10 +287,15 @@ impl Session {
     /// the user's own settings can allow Read everywhere, and then no
     /// permission is asked. So does every prompt, to be given its note: in the
     /// prompt itself it would show up in titles and in commands' arguments.
+    /// A bot's file tools come by to be kept to its folder.
     fn hooks(&self) -> Value {
         match self.profile {
             cli::Profile::Chat => json!({
                 "PreToolUse": [{ "matcher": "Read", "hookCallbackIds": [READ_HOOK] }],
+                "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
+            }),
+            cli::Profile::Bot | cli::Profile::BotTask => json!({
+                "PreToolUse": [{ "matcher": fence::FILE_TOOLS, "hookCallbackIds": [FILE_HOOK] }],
                 "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
             }),
             cli::Profile::Code => json!({}),
@@ -300,6 +312,11 @@ impl Session {
                     .as_str()
                     .is_some_and(|p| is_inside(Path::new(p), dir))
             })
+    }
+
+    /// Whether a bot's tool call is a file tool that keeps to its folder.
+    fn in_bot_folder(&self, tool: &str, input: &Value) -> bool {
+        self.profile.is_bot() && fence::allows(tool, input, &self.cwd, self.files_dir.as_deref())
     }
 
     fn running(&self) -> Option<Claude> {
@@ -322,6 +339,7 @@ impl Session {
             profile: self.profile,
             mcp_servers: self.mcp_servers.clone(),
             files_dir: self.files_dir.clone(),
+            instructions: self.instructions.clone(),
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
             RpcError::internal(format!(
@@ -866,6 +884,21 @@ impl Session {
             tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
             return;
         }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == FILE_HOOK {
+            let input = &request["input"];
+            let tool = input["tool_name"].as_str().unwrap_or("");
+            let mut answer = json!({ "hookEventName": "PreToolUse" });
+            // Allowed here, so no permission mode of the user's asks or refuses.
+            if self.in_bot_folder(tool, &input["tool_input"]) {
+                answer["permissionDecision"] = json!("allow");
+            } else {
+                answer["permissionDecision"] = json!("deny");
+                answer["permissionDecisionReason"] = json!(FILE_REFUSED);
+            }
+            let answer = json!({ "hookSpecificOutput": answer });
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
         if request["subtype"] == "hook_callback" && request["callback_id"] == PROMPT_HOOK {
             let context = self
                 .state()
@@ -916,6 +949,21 @@ impl Session {
                 "message": READ_REFUSED,
                 "toolUseID": tool_use_id,
             }));
+        }
+        // What a bot may do is settled up front: anything that still asks (a
+        // rule of the user's own, say) is refused, never put to the user.
+        if self.profile.is_bot() && !self.in_bot_folder(name, &input) {
+            let message = if fence::is_file_tool(name) {
+                FILE_REFUSED
+            } else {
+                BOT_REFUSED
+            };
+            return Ok(json!({ "behavior": "deny", "message": message, "toolUseID": tool_use_id }));
+        }
+        if self.profile.is_bot() {
+            return Ok(
+                json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id }),
+            );
         }
         let (announce, tool_call) =
             self.state()
@@ -1376,6 +1424,10 @@ fn prompt_content(blocks: &Value) -> Vec<Value> {
 const READ_HOOK: &str = "orc-read";
 /// ... and for the one that adds a prompt's note.
 const PROMPT_HOOK: &str = "orc-prompt";
+/// The hook that judges a bot's file tools.
+const FILE_HOOK: &str = "orc-file";
+const FILE_REFUSED: &str = "Files can only be used in this bot's own folder (the working directory); files the user attached can be read too.";
+const BOT_REFUSED: &str = "Bots are not allowed to use this.";
 const READ_REFUSED: &str = "Only files the user attached to this chat can be read.";
 
 /// Whether `path` is a file in `dir`, also once links are followed. The names
@@ -1441,12 +1493,8 @@ impl Agent {
             id.clone(),
             cwd,
             self.config.executable()?,
-            cli::Profile::from_meta(&params["_meta"]),
+            &params["_meta"],
             cli::McpServer::from_params(params),
-            params["_meta"]["orc"]["filesDir"]
-                .as_str()
-                .filter(|d| Path::new(d).is_absolute())
-                .map(PathBuf::from),
             self.conn.clone(),
         );
         session.start(start).await?;

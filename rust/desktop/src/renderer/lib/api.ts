@@ -20,6 +20,7 @@ import type {
 } from "../../shared/bridge";
 import { LOCAL_DAEMON, qualify, splitQualified } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
+import type { Bot, BotFields, BotTask } from "./bots";
 import { localTimezone, type Schedule, type ScheduleFields, type ScheduleRun } from "./schedules";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -88,6 +89,16 @@ function qualifySchedule(daemonId: string, s: Schedule): Schedule {
 function qualifyRun(daemonId: string, r: ScheduleRun): ScheduleRun {
 	return { ...r, scheduleId: qualify(daemonId, r.scheduleId), sessionId: r.sessionId ? qualify(daemonId, r.sessionId) : undefined };
 }
+
+function qualifyBot(daemonId: string, bot: Bot): Bot {
+	return { ...bot, id: qualify(daemonId, bot.id), session: qualifySession(daemonId, bot.session) };
+}
+
+function qualifyTask(daemonId: string, task: BotTask): BotTask {
+	return { ...task, id: qualify(daemonId, task.id), botId: qualify(daemonId, task.botId) };
+}
+
+const botPath = (id: string) => `/api/v1/bots/${encodeURIComponent(id)}`;
 
 const schedulePath = (id: string) => `/api/v1/schedules/${encodeURIComponent(id)}`;
 
@@ -222,6 +233,29 @@ export const api = {
 	/** One image a message carries (`index` from 0). */
 	getMessageImage: (id: string, messageId: string, index: number) =>
 		onSession<ImageContent>(id, "GET", `/conversation/messages/${encodeURIComponent(messageId)}/images/${index}`),
+	/** Every bot on a daemon. One from before bots answers 404. */
+	listBots: async (daemonId: string) => map(await call<{ bots: Bot[] }>(daemonId, "GET", "/api/v1/bots"), (d) => ({ bots: (d.bots ?? []).map((b) => qualifyBot(daemonId, b)) })),
+	/** Makes a bot on `daemonId`'s computer, where it lives. Talk to it with the calls for chats. */
+	createBot: async (daemonId: string, fields: BotFields) => map(await call<{ bot: Bot }>(daemonId, "POST", "/api/v1/bots", fields), (d) => ({ bot: qualifyBot(daemonId, d.bot) })),
+	/** `readSequence`: the last item of its conversation the user has seen. */
+	updateBot: async (qualified: string, changes: Partial<BotFields> & { pinned?: boolean; readSequence?: number }) => {
+		const { daemonId, id } = target(qualified);
+		return map(await call<{ bot: Bot }>(daemonId, "PATCH", botPath(id), changes), (d) => ({ bot: qualifyBot(daemonId, d.bot) }));
+	},
+	/** Ends the bot and its tasks, and removes its files. */
+	deleteBot: (qualified: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<unknown>(daemonId, "DELETE", botPath(id));
+	},
+	/** The bot's tasks, newest first. */
+	listBotTasks: async (qualified: string) => {
+		const { daemonId, id } = target(qualified);
+		return map(await call<{ tasks: BotTask[] }>(daemonId, "GET", `${botPath(id)}/tasks`), (d) => ({ tasks: (d.tasks ?? []).map((t) => qualifyTask(daemonId, t)) }));
+	},
+	stopBotTask: (bot: string, task: string) => {
+		const { daemonId, id } = target(bot);
+		return call<unknown>(daemonId, "POST", `${botPath(id)}/tasks/${encodeURIComponent(target(task).id)}/stop`);
+	},
 	interrupt: (id: string) => onSession<unknown>(id, "POST", "/conversation/interrupt"),
 	listSchedules: async (daemonId: string) =>
 		map(await call<{ schedules: Schedule[] }>(daemonId, "GET", "/api/v1/schedules"), (d) => ({ schedules: (d.schedules ?? []).map((s) => qualifySchedule(daemonId, s)) })),

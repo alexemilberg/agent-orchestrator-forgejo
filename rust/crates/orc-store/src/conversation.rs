@@ -606,6 +606,7 @@ mod tests {
             permission_mode: String::new(),
             config_options: String::new(),
             commands: String::new(),
+            instructions: String::new(),
             context_used: 0,
             context_window: 0,
         }

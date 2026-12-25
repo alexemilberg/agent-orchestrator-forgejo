@@ -1,5 +1,6 @@
-//! The tools orc gives the agent of a coding chat, over MCP: attaching,
-//! detaching and listing the chat's pull requests.
+//! The tools orc gives agents, over MCP. A coding chat's: attaching,
+//! detaching and listing the chat's pull requests. A bot's: its background
+//! tasks ([`crate::bots`]).
 //!
 //! The agent starts `orcd mcp` ([`AgentTools::server`]), which only carries
 //! messages between its stdio and `POST /agent-tools/mcp` here; stdio is what
@@ -26,6 +27,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::auth;
+use crate::bots::{self, Bots};
 use crate::envelope::ApiError;
 use crate::pull_requests::{AttachInput, PullRequests};
 use crate::sessions::Sessions;
@@ -86,6 +88,7 @@ impl AgentTools {
 pub async fn handler(
     State(sessions): State<Arc<Sessions>>,
     State(prs): State<Arc<PullRequests>>,
+    State(bots): State<Arc<Bots>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -104,14 +107,26 @@ pub async fn handler(
         Ok(message) => message,
         Err(e) => return ApiError::invalid_json(&e).into_response(),
     };
-    match answer(&prs, session_id, &message).await {
+    let set = match sessions.is_bot(session_id).await {
+        Ok(true) => Set::Bot(&bots),
+        Ok(false) => Set::Code(&prs),
+        Err(e) => return e.into_response(),
+    };
+    match answer(set, session_id, &message).await {
         Some(answer) => Json(answer).into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     }
 }
 
+/// The tools a session has, by what does their work.
+#[derive(Clone, Copy)]
+enum Set<'a> {
+    Code(&'a PullRequests),
+    Bot(&'a Bots),
+}
+
 /// The answer to one JSON-RPC message; `None` for a notification.
-async fn answer(prs: &PullRequests, session_id: &str, message: &Value) -> Option<Value> {
+async fn answer(set: Set<'_>, session_id: &str, message: &Value) -> Option<Value> {
     let id = message.get("id").filter(|id| !id.is_null())?;
     let params = &message["params"];
     let result = match message["method"].as_str().unwrap_or("") {
@@ -125,8 +140,21 @@ async fn answer(prs: &PullRequests, session_id: &str, message: &Value) -> Option
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
-        "tools/call" => call(prs, session_id, params).await,
+        "tools/list" => Ok(json!({ "tools": match set {
+            Set::Code(_) => tools(),
+            Set::Bot(_) => bots::tools(),
+        } })),
+        "tools/call" => match set {
+            Set::Code(prs) => call(prs, session_id, params).await,
+            Set::Bot(bots) => {
+                let name = params["name"].as_str().unwrap_or("");
+                match bots.call_tool(session_id, name, &params["arguments"]).await {
+                    Some(Ok(text)) => Ok(told(text, false)),
+                    Some(Err(text)) => Ok(told(text, true)),
+                    None => Err(unknown_tool(name)),
+                }
+            }
+        },
         method => Err((-32601, format!("Method not found: {method}"))),
     };
     Some(match result {
@@ -186,13 +214,22 @@ async fn call(
         "attach_pull_request" => prs.attach(session_id, AttachInput { pr: named }).await,
         "detach_pull_request" => prs.detach_named(session_id, &named).await,
         "list_attached_pull_requests" => prs.list(session_id, true).await,
-        name => return Err((-32602, format!("Unknown tool: {name}"))),
+        name => return Err(unknown_tool(name)),
     };
     let (text, failed) = match done {
         Ok(view) => (summary(&view), false),
         Err(e) => (e.message, true),
     };
-    Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
+    Ok(told(text, failed))
+}
+
+/// A tool's result, for the agent to read.
+fn told(text: String, failed: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+}
+
+fn unknown_tool(name: &str) -> (i32, String) {
+    (-32602, format!("Unknown tool: {name}"))
 }
 
 /// The chat's pull requests, one per line.

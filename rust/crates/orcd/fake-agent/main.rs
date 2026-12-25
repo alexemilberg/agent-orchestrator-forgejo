@@ -12,7 +12,8 @@
 //! - contains "child": starts a long-lived child process (this binary with
 //!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
 //! - starts with "tool ": calls a tool of the session's first MCP server
-//!   (`tool <name> [<pull_request argument>]`) and replies with its answer;
+//!   (`tool <name> [<pull_request argument>]`, or its arguments as a JSON
+//!   object) and replies with its answer;
 //! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
 //!   and `config_option_update` to `default`), as Claude Code does;
 //! - anything else: a thought, a file read, then streamed text echoing the
@@ -73,6 +74,8 @@ struct Settings {
     auto_mode: bool,
     /// `_meta.orc.profile` on the session's last open (orc's plain chats).
     profile: String,
+    /// `_meta.orc.instructions`, the same (orc's bots).
+    instructions: String,
     /// `mcpServers` on the session's last open.
     mcp_servers: Value,
 }
@@ -86,6 +89,7 @@ impl Default for Settings {
             used: 0,
             auto_mode: false,
             profile: String::new(),
+            instructions: String::new(),
             mcp_servers: Value::Null,
         }
     }
@@ -115,9 +119,9 @@ struct Persona {
     saves_on_prompt: bool,
 }
 
-/// `_meta.orc.profile` on a `session/new`, `session/load` or `session/resume`.
-fn meta_profile(message: &Value) -> String {
-    message["params"]["_meta"]["orc"]["profile"]
+/// `_meta.orc.<key>` on a `session/new`, `session/load` or `session/resume`.
+fn meta_text(message: &Value, key: &str) -> String {
+    message["params"]["_meta"]["orc"][key]
         .as_str()
         .unwrap_or("")
         .to_string()
@@ -209,6 +213,10 @@ async fn call_tool(server: &Value, call: &str) -> String {
         return "no tools".into();
     };
     let (name, argument) = call.split_once(' ').unwrap_or((call, ""));
+    let arguments = serde_json::from_str::<Value>(argument)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "pull_request": argument }));
     let mut child = tokio::process::Command::new(command)
         .args(
             server["args"]
@@ -235,7 +243,7 @@ async fn call_tool(server: &Value, call: &str) -> String {
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "fake", "version": "1" } } }),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": { "pull_request": argument } } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": arguments } }),
     ] {
         let _ = stdin.write_all(format!("{message}\n").as_bytes()).await;
     }
@@ -360,6 +368,14 @@ impl Agent {
                 &format!("profile: {profile}"),
             )
             .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("persona") {
+            let persona = self
+                .with_settings(&session, |s| s.instructions.clone())
+                .await;
+            self.text(&session, "agent_message_chunk", &persona).await;
             self.answer(&id, json!({ "stopReason": "end_turn" })).await;
             return;
         }
@@ -701,11 +717,13 @@ async fn serve() {
                     remember(&session);
                 }
                 let auto = message["params"]["_meta"]["autoMode"] == true;
-                let profile = meta_profile(&message);
+                let profile = meta_text(&message, "profile");
+                let instructions = meta_text(&message, "instructions");
                 let options = agent
                     .with_settings(&session, |s| {
                         s.auto_mode = auto;
                         s.profile = profile;
+                        s.instructions = instructions;
                         s.mcp_servers = message["params"]["mcpServers"].clone();
                         catalog(s)
                     })
@@ -740,11 +758,13 @@ async fn serve() {
                     }
                     agent.resumed.lock().await.insert(session.clone());
                     let auto = message["params"]["_meta"]["autoMode"] == true;
-                    let profile = meta_profile(&message);
+                    let profile = meta_text(&message, "profile");
+                    let instructions = meta_text(&message, "instructions");
                     let options = agent
                         .with_settings(&session, |s| {
                             s.auto_mode = auto;
                             s.profile = profile;
+                            s.instructions = instructions;
                             s.mcp_servers = message["params"]["mcpServers"].clone();
                             catalog(s)
                         })

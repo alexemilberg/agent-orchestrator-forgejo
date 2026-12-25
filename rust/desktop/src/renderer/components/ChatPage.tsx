@@ -86,7 +86,7 @@ import { TurnFiles } from "./TurnFiles";
 type Item = TimelineItem;
 
 /** The chat's agent by name, for the parts of the timeline that speak of it. */
-const AgentName = createContext("Claude Code");
+export const AgentName = createContext("Claude Code");
 
 export function ChatPage({ session, daemon }: { session: SessionView; daemon: DaemonState }) {
 	const { conversation, error } = useConversation(session.id, daemon);
@@ -316,7 +316,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 	);
 }
 
-function prefsStorage(): Storage | null {
+export function prefsStorage(): Storage | null {
 	try {
 		if (typeof window === "undefined" || !window.localStorage) return null;
 		return window.localStorage;
@@ -469,7 +469,7 @@ function WorktreeNote({ session }: { session: SessionView }) {
 	);
 }
 
-function WorkingRow({ label }: { label: string }) {
+export function WorkingRow({ label }: { label: string }) {
 	return (
 		<div role="status" className="flex items-center gap-2 text-label text-muted-foreground">
 			<LoaderCircle aria-hidden size={14} className="animate-spin text-status-working motion-reduce:animate-none" />
@@ -483,7 +483,7 @@ function WorkingRow({ label }: { label: string }) {
  * reads them only when their turn starts, so they do not steer the running
  * one. Each moves into the timeline as its turn begins.
  */
-function QueuedMessages({ messages, behindTurn }: { messages: ConversationMessage[]; behindTurn: boolean }) {
+export function QueuedMessages({ messages, behindTurn }: { messages: ConversationMessage[]; behindTurn: boolean }) {
 	const agentName = useContext(AgentName);
 	const note = behindTurn ? `${agentName} reads ${messages.length === 1 ? "this" : "these"} after the current turn` : `Waiting for ${agentName}`;
 	return (
@@ -501,7 +501,7 @@ function QueuedMessages({ messages, behindTurn }: { messages: ConversationMessag
 	);
 }
 
-function Banner({ tone, title, onDismiss, children }: { tone: "error" | "info"; title: string; onDismiss?: () => void; children?: ReactNode }) {
+export function Banner({ tone, title, onDismiss, children }: { tone: "error" | "info"; title: string; onDismiss?: () => void; children?: ReactNode }) {
 	return (
 		<div role={tone === "error" ? "alert" : "status"} className="flex flex-col gap-1.5 rounded-md bg-card px-3 py-2.5">
 			<div className="flex items-start gap-2 text-body">
@@ -518,7 +518,7 @@ function Banner({ tone, title, onDismiss, children }: { tone: "error" | "info"; 
 	);
 }
 
-function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: string }) {
+export function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: string }) {
 	return (
 		<details className="group/work text-label text-muted-foreground">
 			<summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
@@ -538,7 +538,7 @@ function WorkBundle({ items, sessionId }: { items: TimelineItem[]; sessionId: st
  * Tool calls made back to back, as one row that opens to list them. While one
  * runs, the row names it, so the work still reads as it happens.
  */
-function ToolGroupRow({ group, sessionId }: { group: ToolGroup; sessionId: string }) {
+export function ToolGroupRow({ group, sessionId }: { group: ToolGroup; sessionId: string }) {
 	const statuses = group.items.map((item) => item.activity.status);
 	const current = [...group.items].reverse().find((item) => item.activity.status === "running" || item.activity.status === "pending");
 	const status = current ? "running" : statuses.includes("failed") ? "failed" : "completed";
@@ -559,7 +559,7 @@ function ToolGroupRow({ group, sessionId }: { group: ToolGroup; sessionId: strin
 	);
 }
 
-function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
+export function TimelineItem({ item, sessionId }: { item: Item; sessionId: string }) {
 	switch (item.kind) {
 		case "message":
 			return item.message.role === "user" ? (
@@ -769,7 +769,7 @@ function PermissionItem({ activity, sessionId }: { activity: ConversationActivit
 	);
 }
 
-function Composer({
+export function Composer({
 	sessionId,
 	busy,
 	disabledReason,
@@ -778,6 +778,7 @@ function Composer({
 	plain,
 	conversation,
 	online,
+	autoFocus = false,
 }: {
 	sessionId: string;
 	busy: boolean;
@@ -789,6 +790,8 @@ function Composer({
 	plain: boolean;
 	conversation: ConversationSnapshot | null;
 	online: boolean;
+	/** Ready to type in as the chat opens. */
+	autoFocus?: boolean;
 }) {
 	const [text, setText] = useState("");
 	const [sending, setSending] = useState(false);
@@ -875,6 +878,7 @@ function Composer({
 					<textarea
 						ref={area}
 						rows={1}
+						autoFocus={autoFocus}
 						value={text}
 						disabled={disabledReason !== null}
 						onChange={(e) => {

@@ -2,6 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonInfo, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../shared/daemon-ids";
 import { api } from "./lib/api";
+import { isBotSession, type Bot, type BotTask } from "./lib/bots";
 import type { Schedule, ScheduleRun } from "./lib/schedules";
 import { getBridge } from "./bridge";
 
@@ -550,6 +551,67 @@ export function useConversation(sessionId: string, daemon: DaemonState): { conve
  */
 export function isRemote(qualifiedId: string): boolean {
 	return daemonOf(qualifiedId) !== LOCAL_DAEMON;
+}
+
+export interface BotsState {
+	/** Every ready daemon's bots, in the daemons' order. */
+	bots: Bot[];
+	/** The daemons that have bots: ready, and not from before them. */
+	hosts: string[];
+	loaded: boolean;
+}
+
+/** Every daemon's bots, kept current by their own events and those of their chats. */
+export function useBots(daemons: Daemons): BotsState {
+	const [state, setState] = useState<BotsState>({ bots: [], hosts: [], loaded: false });
+	const ready = useRef<string[]>([]);
+	ready.current = (daemons ?? []).filter((d) => d.state.phase === "ready").map((d) => d.id);
+	const readyKeys = (daemons ?? []).map((d) => `${d.id}=${readyKey(d.state) ?? ""}`).join("|");
+
+	const refresh = useCoalescedLoader(async () => {
+		const ids = ready.current;
+		const lists = await Promise.all(ids.map((id) => api.listBots(id)));
+		setState((before) => ({
+			// One that did not answer this time keeps what it had.
+			bots: ids.flatMap((id, i) => {
+				const res = lists[i]!;
+				return res.ok ? res.data.bots : res.status === 404 ? [] : before.bots.filter((b) => daemonOf(b.id) === id);
+			}),
+			hosts: ids.filter((_, i) => lists[i]!.ok),
+			// Nothing to say about bots while no daemon is up.
+			loaded: ids.length > 0,
+		}));
+	}, 250);
+
+	useEffect(() => {
+		if (daemons !== null) refresh();
+	}, [readyKeys, refresh]);
+
+	useDaemonEvents((event) => {
+		if (event.type.startsWith("bot_") || (event.type.startsWith("session_") && event.sessionId && isBotSession(event.projectId, event.sessionId))) refresh();
+	});
+
+	return state;
+}
+
+/** A bot's tasks (`botId` qualified), oldest first, with what those at work are doing. */
+export function useBotTasks(botId: string): BotTask[] {
+	const [tasks, setTasks] = useState<BotTask[]>([]);
+	const running = useRef<ReadonlySet<string>>(new Set());
+	running.current = new Set(tasks.filter((t) => t.state === "running").map((t) => t.id));
+
+	const refresh = useCoalescedLoader(async () => {
+		const res = await api.listBotTasks(botId);
+		if (res.ok) setTasks(res.data.tasks.reverse());
+	}, 500);
+
+	useEffect(() => refresh(), [botId, refresh]);
+
+	useDaemonEvents((event) => {
+		if (event.sessionId === botId ? event.type.startsWith("bot_") : event.sessionId !== undefined && running.current.has(event.sessionId)) refresh();
+	});
+
+	return tasks;
 }
 
 export interface SchedulesState {

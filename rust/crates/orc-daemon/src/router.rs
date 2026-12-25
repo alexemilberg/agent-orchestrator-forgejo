@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::accounts::{self, Accounts};
 use crate::attachments;
 use crate::auth::{self, Auth};
+use crate::bots::{self, Bots};
 use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
@@ -46,7 +47,8 @@ pub struct DaemonInfo {
 }
 
 /// `DaemonInfo::features`: `POST /sessions` takes the first message's images and files.
-pub const FEATURES: &[&str] = &["firstMessageAttachments"];
+/// `bots`: there is a `/bots`.
+pub const FEATURES: &[&str] = &["firstMessageAttachments", "bots"];
 
 /// Becomes `true` when the daemon starts shutting down. Long-lived responses
 /// (the event stream) end on it, so they do not hold the shutdown open.
@@ -76,6 +78,7 @@ struct AppState {
     projects: Arc<Projects>,
     sessions: Arc<Sessions>,
     schedules: Arc<Schedules>,
+    bots: Arc<Bots>,
     accounts: Arc<Accounts>,
     pull_requests: Arc<PullRequests>,
     stopping: Stopping,
@@ -105,6 +108,12 @@ impl FromRef<AppState> for Arc<Schedules> {
     }
 }
 
+impl FromRef<AppState> for Arc<Bots> {
+    fn from_ref(state: &AppState) -> Self {
+        state.bots.clone()
+    }
+}
+
 impl FromRef<AppState> for Arc<Accounts> {
     fn from_ref(state: &AppState) -> Self {
         state.accounts.clone()
@@ -123,15 +132,27 @@ impl FromRef<AppState> for Stopping {
     }
 }
 
+/// What answers the requests, made by the server (some run on their own too).
+pub struct Services {
+    pub sessions: Arc<Sessions>,
+    pub schedules: Arc<Schedules>,
+    pub bots: Arc<Bots>,
+    pub accounts: Arc<Accounts>,
+}
+
 pub fn build(
     info: DaemonInfo,
     token: Arc<str>,
     store: Store,
-    sessions: Arc<Sessions>,
-    schedules: Arc<Schedules>,
-    accounts: Arc<Accounts>,
+    services: Services,
     stopping: Stopping,
 ) -> Router {
+    let Services {
+        sessions,
+        schedules,
+        bots,
+        accounts,
+    } = services;
     let auth = Auth {
         token,
         store: store.clone(),
@@ -142,6 +163,7 @@ pub fn build(
         info: Arc::new(info),
         sessions,
         schedules,
+        bots,
         accounts,
         store,
         stopping,
@@ -262,6 +284,18 @@ pub fn build(
         )
         .route("/schedules/{id}/run", post(schedules::run_handler))
         .route("/schedules/{id}/runs", get(schedules::runs_handler))
+        .route("/bots", get(bots::list_handler).post(bots::create_handler))
+        .route(
+            "/bots/{id}",
+            get(bots::get_handler)
+                .patch(bots::patch_handler)
+                .delete(bots::delete_handler),
+        )
+        .route("/bots/{id}/tasks", get(bots::tasks_handler))
+        .route(
+            "/bots/{id}/tasks/{task}/stop",
+            post(bots::stop_task_handler),
+        )
         .route("/agents/accounts", get(accounts::list_handler))
         .route(
             "/agents/{agent}/models",
@@ -340,9 +374,12 @@ mod tests {
             info,
             Arc::from(TOKEN),
             store.clone(),
-            sessions.clone(),
-            Schedules::new(store, sessions),
-            Accounts::new(crate::agent::AgentSettings::default()),
+            Services {
+                schedules: Schedules::new(store.clone(), sessions.clone()),
+                bots: Bots::new(store, sessions.clone()),
+                accounts: Accounts::new(crate::agent::AgentSettings::default()),
+                sessions,
+            },
             Stopping::never(),
         )
     }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonState } from "../shared/bridge";
 import { daemonOf } from "../shared/daemon-ids";
 import { getBridge } from "./bridge";
-import { useAllSessions, useDaemons, useProjects, useSchedules, useSessions } from "./hooks";
+import { useAllSessions, useBots, useDaemons, useProjects, useSchedules, useSessions } from "./hooks";
 import { api, describeError } from "./lib/api";
 import { usePageVisible, useUnseenChats } from "./lib/unseen-chats";
 import { usePruneIdeas } from "./lib/board";
@@ -11,7 +11,10 @@ import { BoardPage } from "./components/BoardPage";
 import { ChatPage } from "./components/ChatPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { HomePage } from "./components/HomePage";
+import { BotsPage } from "./components/BotsPage";
+import { BotsSidebar } from "./components/BotsSidebar";
 import { PlainChatHome } from "./components/PlainChatHome";
+import { isBotSession, selectBot, shownBot, useSelectedBot } from "./lib/bots";
 import { chatsFor, setAppMode, useAppMode, type AppMode } from "./lib/app-mode";
 import { NewChatHost } from "./components/NewChatDialog";
 import { ArchiveChatHost } from "./components/EndChat";
@@ -62,13 +65,15 @@ export function App() {
 	const daemonState = projectDaemon?.state ?? STARTING;
 	const { sessions, refresh: refreshSessions } = useSessions(project ? project.id : null, daemonState);
 	const allSessions = useAllSessions(daemons);
-	// Code or chat mode: each lists only its own chats.
+	// Code, chat or bots mode: each lists only its own chats.
 	const mode = useAppMode();
 	const codeSessions = useMemo(() => chatsFor("code", allSessions), [allSessions]);
-	const modeSessions = useMemo(() => (mode === "chat" ? chatsFor("chat", allSessions) : codeSessions), [mode, allSessions, codeSessions]);
+	const modeSessions = useMemo(() => (mode === "code" ? codeSessions : chatsFor(mode, allSessions)), [mode, allSessions, codeSessions]);
 	const plainSession = view.kind === "plain" ? allSessions.find((s) => s.id === view.id) : undefined;
 	const plainDaemon = view.kind === "plain" ? daemons?.find((d) => d.id === daemonOf(view.id)) : undefined;
 	const schedules = useSchedules(daemons);
+	const botList = useBots(daemons);
+	const bot = shownBot(botList.bots, useSelectedBot());
 	// Names for telling projects on different daemons apart, when there are several.
 	const labelKey = (daemons ?? []).map((d) => `${d.id}=${d.label}`).join("\n");
 	const daemonLabels = useMemo(
@@ -116,12 +121,19 @@ export function App() {
 		enterMode("code");
 		setView({ kind: "board" });
 	};
-	// Both modes have a Schedules page, each listing its own schedules: it opens in the current mode.
+	// Code and chat mode have a Schedules page, each listing its own schedules: it opens in the current mode.
 	const openSchedules = () => {
+		if (mode === "bots") enterMode("code");
 		setView({ kind: "schedules" });
 	};
-	// A chat without a project is a plain chat.
+	// A chat without a project is a plain chat, or a bot's.
 	const openSession = (projectId: string, id: string) => {
+		if (isBotSession(projectId, id)) {
+			enterMode("bots");
+			selectBot(id);
+			setView({ kind: "home" });
+			return;
+		}
 		enterMode(projectId ? "code" : "chat");
 		setView(projectId ? { kind: "session", projectId, id, since: versionRef.current } : { kind: "plain", id });
 	};
@@ -171,6 +183,12 @@ export function App() {
 		next();
 	};
 
+	/** The mode's start page; in chat and bots mode it is also where a new one is made. */
+	const goHome = () => {
+		if (mode === "bots") selectBot(null);
+		go(() => setView({ kind: "home" }));
+	};
+
 	const addProject = () => {
 		setNotice(null);
 		setAddOpen(true);
@@ -192,7 +210,7 @@ export function App() {
 	}, []);
 
 	// The chat on screen: its notification goes once this window is focused.
-	const shownChat = view.kind === "session" || view.kind === "plain" ? view.id : null;
+	const shownChat = view.kind === "session" || view.kind === "plain" ? view.id : mode === "bots" && view.kind === "home" ? (bot?.id ?? null) : null;
 	useEffect(() => void getBridge().setShownChat(shownChat), [shownChat]);
 
 	/** Registers a folder (picked, browsed or just cloned) and opens its project. */
@@ -240,6 +258,8 @@ export function App() {
 				onOpenSession={(projectId, id) => go(() => openSession(projectId, id))}
 			/>
 		);
+	} else if (mode === "bots") {
+		page = <BotsPage daemons={daemons} list={botList} bot={bot} visible={pageVisible} />;
 	} else if (mode === "chat") {
 		page = <PlainChatHome daemons={daemons} onStarted={(id) => go(() => setView({ kind: "plain", id }))} />;
 	} else if (view.kind === "session" && project) {
@@ -305,9 +325,10 @@ export function App() {
 							unseenChats={unseenChats}
 							selectedSessionId={view.kind === "session" || view.kind === "plain" ? view.id : null}
 							mode={mode}
+							bots={<BotsSidebar list={botList} shown={bot} daemonLabels={daemonLabels} />}
 							onNewPlainChat={() => go(() => setView({ kind: "home" }))}
 							adding={adding}
-							onHome={() => go(() => setView({ kind: "home" }))}
+							onHome={goHome}
 							boardSelected={view.kind === "board"}
 							onBoard={() => go(openBoard)}
 							schedulesSelected={view.kind === "schedules"}
@@ -350,7 +371,7 @@ export function App() {
 						refreshSessions();
 						go(() => openSession(projectId, id));
 					}}
-					onPlainShortcut={mode === "chat" ? () => go(() => setView({ kind: "home" })) : undefined}
+					onOwnShortcut={mode === "code" ? undefined : goHome}
 				/>
 			</WindowFrame>
 		</SidebarProvider>

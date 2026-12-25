@@ -62,6 +62,10 @@ mod workspace {
     pub const KIND_PROJECT: &str = "project";
     /// A plain chat (no project): it runs in an empty folder of its own.
     pub const KIND_CHAT: &str = "chat";
+    /// A bot's chat ([`crate::bots`]), in a folder of its own.
+    pub const KIND_BOT: &str = "bot";
+    /// A bot's background task, in the bot's folder.
+    pub const KIND_BOT_TASK: &str = "bot_task";
     pub const PREPARING: &str = "preparing";
     pub const READY: &str = "ready";
     pub const REMOVED: &str = "removed";
@@ -77,6 +81,8 @@ pub struct Sessions {
     worktrees: Worktrees,
     /// Where plain chats' folders are (`<data>/chats/<id>`).
     chats_root: PathBuf,
+    /// Where bots' folders are (`<data>/bots/<id>`).
+    bots_root: PathBuf,
     attachments: Attachments,
     /// Sessions whose agent task is alive.
     /// Each entry carries the generation it was registered with, so an agent
@@ -307,6 +313,10 @@ impl Sessions {
                 .parent()
                 .map(|data| data.join("chats"))
                 .unwrap_or_else(|| worktrees_root.join("chats")),
+            bots_root: worktrees_root
+                .parent()
+                .unwrap_or(&worktrees_root)
+                .join("bots"),
             attachments: Attachments::new(
                 worktrees_root
                     .parent()
@@ -421,7 +431,7 @@ impl Sessions {
         // before removing it, or the removal failed. Try again.
         let leftovers = all.into_iter().filter(|s| {
             s.is_terminated
-                && (s.workspace_kind == workspace::KIND_WORKTREE || is_chat(s))
+                && (s.workspace_kind == workspace::KIND_WORKTREE || is_chat(s) || is_bot(s))
                 && s.workspace_state == workspace::READY
         });
         for session in leftovers {
@@ -443,7 +453,12 @@ impl Sessions {
         let harness = Harness::of_record(&session.harness);
         // There before the agent starts, which is when it is given access to
         // it: files can come with any later message.
-        let files = self.attachments.session_dir(&session.id);
+        // A bot's task reads the files the user gave the bot, whose folder it works in.
+        let owner = Path::new(&session.workspace_path).file_name();
+        let files = match owner.and_then(|name| name.to_str()) {
+            Some(bot) if is_bot_task(session) => self.attachments.session_dir(bot),
+            _ => self.attachments.session_dir(&session.id),
+        };
         if let Err(err) = std::fs::create_dir_all(&files) {
             tracing::warn!(session = %session.id, error = %err, "could not create the chat's attachments folder");
         }
@@ -454,12 +469,16 @@ impl Sessions {
                 .launch(harness, Path::new(&session.workspace_path), mode),
             session_meta: if is_chat(session) {
                 agent::chat_session_meta(harness, &files)
+            } else if is_bot(session) {
+                agent::bot_session_meta(harness, "bot", &files, &session.instructions)
+            } else if is_bot_task(session) {
+                agent::bot_session_meta(harness, "botTask", &files, &session.instructions)
             } else {
                 agent::session_meta(harness, mode, &files)
             },
             mcp_servers: self
                 .agent_tools()
-                .filter(|_| !is_chat(session))
+                .filter(|_| !is_chat(session) && !is_bot_task(session))
                 .and_then(|tools| Some(tools.server(self.agents.orcd().ok()?, &session.id)))
                 .into_iter()
                 .collect(),
@@ -683,6 +702,7 @@ impl Sessions {
                     permission_mode: wanted.mode.unwrap_or_default(),
                     config_options: String::new(),
                     commands: String::new(),
+                    instructions: String::new(),
                     context_used: 0,
                     context_window: 0,
                 };
@@ -770,19 +790,7 @@ impl Sessions {
         let prompt = input.prompt.filter(|p| !p.trim().is_empty());
         // No permission or plan mode: a chat's tools only read the web, and
         // the driver allows them up front.
-        let wanted = settings::resolve(
-            harness,
-            &SettingsInput {
-                model: input.model,
-                approval_mode: None,
-                plan_mode: None,
-            },
-            "",
-            &self.agent_catalog(harness.id()).await?,
-        )?;
-        let explicit = display_name.is_some();
-        let name = display_name.unwrap_or_default();
-        let chats_root = self.chats_root.clone();
+        let model = self.offered_model(harness, input.model).await?;
         let mut first = first_message(&prompt, images, files);
         if let Some((_, message)) = &mut first {
             message.context = Some(sent::note(
@@ -791,6 +799,48 @@ impl Sessions {
                 input.locale.as_deref(),
             ));
         }
+        let session = self
+            .open(
+                NewSession {
+                    kind: Kind::Chat,
+                    folder: None,
+                    display_name,
+                    harness,
+                    model,
+                    instructions: String::new(),
+                    first,
+                },
+                |_, _| Ok(Vec::new()),
+            )
+            .await?;
+        let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
+        Ok((session_view(&session), prompt_bytes))
+    }
+
+    /// Opens a session without a project, in a folder of its own, and starts
+    /// its agent (a bot's only with a first message). `also` runs in the
+    /// write that creates it, for what belongs with it.
+    pub(crate) async fn open(
+        &self,
+        new: NewSession,
+        also: impl FnOnce(&rusqlite::Connection, &SessionRecord) -> anyhow::Result<Vec<NewEvent>>
+        + Send
+        + 'static,
+    ) -> Result<SessionRecord, ApiError> {
+        let NewSession {
+            kind,
+            folder,
+            display_name,
+            harness,
+            model,
+            instructions,
+            mut first,
+        } = new;
+        let starts = kind != Kind::Bot || first.is_some();
+        let root = match kind {
+            Kind::Chat => self.chats_root.clone(),
+            Kind::Bot | Kind::BotTask => self.bots_root.clone(),
+        };
         let delivery = self.attachments.delivery();
         let delivering = delivery.clone();
         let ((session, first_turn), _) = self
@@ -799,27 +849,32 @@ impl Sessions {
                 let now = Utc::now();
                 // Numbered apart from every project; an id a project's chat
                 // already has (a project prefixed `chat`) is skipped.
+                let prefix = kind.prefix();
                 let mut number = sessions::next_number(c, "")?;
-                while sessions::get(c, &format!("{CHAT_PREFIX}-{number}"))?.is_some() {
+                while sessions::get(c, &format!("{prefix}-{number}"))?.is_some() {
                     number += 1;
                 }
-                let id = format!("{CHAT_PREFIX}-{number}");
-                let path = chats_root.join(&id);
+                let id = format!("{prefix}-{number}");
+                let path = folder.unwrap_or_else(|| root.join(&id));
                 let record = SessionRecord {
                     id: id.clone(),
                     project_id: String::new(),
                     number,
-                    display_name: name,
-                    display_name_explicit: explicit,
+                    display_name_explicit: display_name.is_some(),
+                    display_name: display_name.unwrap_or_default(),
                     harness: harness.id().into(),
                     workspace_path: path.display().to_string(),
                     branch: String::new(),
                     base_ref: String::new(),
                     base_sha: String::new(),
-                    workspace_kind: workspace::KIND_CHAT.into(),
+                    workspace_kind: kind.workspace().into(),
                     workspace_state: workspace::READY.into(),
                     workspace_note: String::new(),
-                    activity_state: activity::STARTING.into(),
+                    activity_state: if starts {
+                        activity::STARTING.into()
+                    } else {
+                        activity::IDLE.into()
+                    },
                     is_terminated: false,
                     provider_session_id: String::new(),
                     provision_error: String::new(),
@@ -831,29 +886,31 @@ impl Sessions {
                     hibernated_at: None,
                     done_at: None,
                     ends_at: None,
-                    model: wanted.model.unwrap_or_default(),
+                    model,
                     permission_mode: String::new(),
                     config_options: String::new(),
                     commands: String::new(),
+                    instructions,
                     context_used: 0,
                     context_window: 0,
                 };
                 sessions::insert(c, &record)?;
-                let first_turn = match first {
+                let first_turn = match first.take() {
                     Some((turn, message)) => {
                         let prompt = delivering.deliver(c, &id, &turn, "", message)?;
                         Some((turn, prompt))
                     }
                     None => None,
                 };
-                let created = NewEvent {
+                let session = sessions::get(c, &id)?.expect("just inserted");
+                let mut events = vec![NewEvent {
                     project_id: String::new(),
                     session_id: Some(id.clone()),
                     event_type: "session_created",
                     payload: json!({ "id": &id, "sessionId": &id, "projectId": "" }),
-                };
-                let session = sessions::get(c, &id)?.expect("just inserted");
-                Ok(((session, first_turn), vec![created]))
+                }];
+                events.extend(also(c, &session)?);
+                Ok(((session, first_turn), events))
             })
             .await
             .inspect_err(|_| delivery.undo())
@@ -894,15 +951,30 @@ impl Sessions {
                 })
                 .await
                 .map_err(internal)?;
-            let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
-            return Ok((session_view(&session), prompt_bytes));
+            return Ok(session);
         }
-        {
+        if starts {
             let mut live = self.live.lock().expect("live lock");
             self.start_agent(&mut live, &session, None, first_turn);
         }
-        let prompt_bytes = prompt.map(|p| p.len()).unwrap_or(0);
-        Ok((session_view(&session), prompt_bytes))
+        Ok(session)
+    }
+
+    /// The model to start a session without a project with: `model` where
+    /// the agent offers it (its default for an empty one).
+    pub(crate) async fn offered_model(
+        &self,
+        harness: Harness,
+        model: Option<String>,
+    ) -> Result<String, ApiError> {
+        let input = SettingsInput {
+            model,
+            approval_mode: None,
+            plan_mode: None,
+        };
+        let catalog = self.agent_catalog(harness.id()).await?;
+        let wanted = settings::resolve(harness, &input, "", &catalog)?;
+        Ok(wanted.model.unwrap_or_default())
     }
 
     /// Prepares a new chat's worktree, then starts its agent with the first
@@ -1024,7 +1096,12 @@ impl Sessions {
             .read(move |c| sessions::list(c, project.as_deref().filter(|p| !p.is_empty())))
             .await
             .map_err(internal)?;
-        Ok(rows.iter().map(session_view).collect())
+        // Bots have a list of their own ([`crate::bots`]).
+        Ok(rows
+            .iter()
+            .filter(|s| !is_bot(s) && !is_bot_task(s))
+            .map(session_view)
+            .collect())
     }
 
     pub async fn get(&self, id: &str) -> Result<Value, ApiError> {
@@ -1261,7 +1338,7 @@ impl Sessions {
             .ok_or_else(not_found)?;
         let path = PathBuf::from(&session.workspace_path);
         // Without its own `.git`, git would answer for a repository around the folder.
-        if is_chat(&session) || path.as_os_str().is_empty() || !path.join(".git").exists() {
+        if !in_project(&session) || path.as_os_str().is_empty() || !path.join(".git").exists() {
             return Err(ApiError::conflict(
                 "WORKTREE_MISSING",
                 "This chat has no worktree.",
@@ -1349,7 +1426,18 @@ impl Sessions {
         Ok(json!({ "mimeType": mime_type, "data": data }))
     }
 
-    pub async fn send(&self, id: &str, mut input: SendInput) -> Result<Value, ApiError> {
+    pub async fn send(&self, id: &str, input: SendInput) -> Result<Value, ApiError> {
+        self.send_from("human", id, input).await
+    }
+
+    /// Sends a message that `origin` wrote: the user (`human`), or the
+    /// daemon for a bot's task (`task`).
+    pub(crate) async fn send_from(
+        &self,
+        origin: &'static str,
+        id: &str,
+        mut input: SendInput,
+    ) -> Result<Value, ApiError> {
         if input.text.trim().is_empty() && input.attachments.is_empty() && input.files.is_empty() {
             return Err(ApiError::bad_request(
                 "CHAT_MESSAGE_EMPTY",
@@ -1413,7 +1501,8 @@ impl Sessions {
             text: input.text,
             images,
             files,
-            context: is_chat(&session).then(|| {
+            origin,
+            context: (!in_project(&session) && origin == "human").then(|| {
                 sent::note(
                     Utc::now(),
                     input.time_zone.as_deref(),
@@ -1479,6 +1568,56 @@ impl Sessions {
             );
         }
         Ok(json!({ "duplicate": false, "turnId": turn_id, "state": "queued" }))
+    }
+
+    /// Whether `id` is a bot's own chat.
+    pub(crate) async fn is_bot(&self, id: &str) -> Result<bool, ApiError> {
+        Ok(is_bot(&self.load(id).await?))
+    }
+
+    /// Stops an idle session's agent. The session stays as it is: its next
+    /// message starts the agent again, which reopens the conversation. Only
+    /// for a session no one else can be sending to.
+    pub(crate) fn park(&self, id: &str) {
+        // A chat task with no command senders left kills its agent and ends.
+        self.live.lock().expect("live lock").remove(id);
+    }
+
+    /// Has a running agent started again, between turns, with the session as
+    /// it is stored now (its instructions changed). Nothing to do for one
+    /// that is not running.
+    pub(crate) async fn relaunch(&self, id: &str) -> Result<(), ApiError> {
+        let session = self.load(id).await?;
+        if let Some(sender) = self.sender(id) {
+            let agent = self.agent_launch(&session, &session.permission_mode);
+            let _ = sender.send(Command::Relaunch { agent });
+        }
+        Ok(())
+    }
+
+    /// Refuses a request that ends or files away a bot or its task: they are managed
+    /// through `/bots` ([`crate::bots`]).
+    async fn refuse_bot(&self, id: &str) -> Result<(), ApiError> {
+        let session = self.load(id).await?;
+        if is_bot(&session) || is_bot_task(&session) {
+            return Err(ApiError::conflict(
+                "BOT_SESSION",
+                "This is a bot. Manage it under /bots.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses a request that would talk to a bot's background task: its bot
+    /// does that.
+    async fn refuse_task(&self, id: &str) -> Result<(), ApiError> {
+        if is_bot_task(&self.load(id).await?) {
+            return Err(ApiError::conflict(
+                "BOT_TASK",
+                "This is a bot's background task. Talk to the bot instead.",
+            ));
+        }
+        Ok(())
     }
 
     async fn ask(
@@ -1656,6 +1795,13 @@ impl Sessions {
         if session.is_terminated {
             return Err(terminated());
         }
+        // What a bot may do is fixed: there is no mode to pick.
+        if is_bot(&session) && (input.approval_mode.is_some() || input.plan_mode.is_some()) {
+            return Err(ApiError::bad_request(
+                "PERMISSION_MODE_NOT_OFFERED",
+                "Bots have no permission modes.",
+            ));
+        }
         let harness = Harness::of_record(&session.harness);
         let (catalog, own) = self.chat_catalog(&session).await?;
         let current_mode = if session.permission_mode.is_empty() && own {
@@ -1747,7 +1893,7 @@ impl Sessions {
     /// worktrees keep using the project folder.
     async fn prepare_workspace(&self, session: &SessionRecord) -> Result<(), ApiError> {
         let path = PathBuf::from(&session.workspace_path);
-        if is_chat(session) && !path.as_os_str().is_empty() {
+        if !in_project(session) && !path.as_os_str().is_empty() {
             // One small folder: quick enough to make on the runtime thread.
             return std::fs::create_dir_all(&path).map_err(|err| {
                 ApiError::conflict(
@@ -1798,8 +1944,12 @@ impl Sessions {
         let (attachments, id) = (self.attachments.clone(), session.id.clone());
         let _ = tokio::task::spawn_blocking(move || attachments.remove_session(&id)).await;
         let path = PathBuf::from(&session.workspace_path);
-        if is_chat(session) {
+        if is_chat(session) || is_bot(session) {
             return self.retire_chat_folder(session, path).await;
+        }
+        // It worked in its bot's folder, which stays.
+        if is_bot_task(session) {
+            return;
         }
         if !self.worktrees.manages(&path) {
             return;
@@ -1866,10 +2016,15 @@ impl Sessions {
 }
 
 impl Sessions {
-    /// Removes an ended plain chat's folder (only ever one under
-    /// `<data>/chats`), and records that it is gone.
+    /// Removes an ended plain chat's or bot's folder (only ever one under
+    /// `<data>/chats` or `<data>/bots`), and records that it is gone.
     async fn retire_chat_folder(&self, session: &SessionRecord, path: PathBuf) {
-        if path.as_os_str().is_empty() || path.parent() != Some(self.chats_root.as_path()) {
+        let root = if is_bot(session) {
+            &self.bots_root
+        } else {
+            &self.chats_root
+        };
+        if path.as_os_str().is_empty() || path.parent() != Some(root.as_path()) {
             return;
         }
         let removing = path.clone();
@@ -1929,12 +2084,65 @@ impl Sessions {
 
 /// What `kind` asks for a plain chat in a create request.
 const KIND_CHAT_INPUT: &str = "chat";
-/// Plain chats' ids: `chat-<number>`.
-const CHAT_PREFIX: &str = "chat";
+
+/// The sessions without a project ([`Sessions::open`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Chat,
+    Bot,
+    BotTask,
+}
+
+impl Kind {
+    /// Their ids are `<prefix>-<number>`.
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Kind::Chat => "chat",
+            Kind::Bot => "bot",
+            Kind::BotTask => "task",
+        }
+    }
+
+    fn workspace(self) -> &'static str {
+        match self {
+            Kind::Chat => workspace::KIND_CHAT,
+            Kind::Bot => workspace::KIND_BOT,
+            Kind::BotTask => workspace::KIND_BOT_TASK,
+        }
+    }
+}
+
+/// What [`Sessions::open`] opens.
+pub(crate) struct NewSession {
+    pub kind: Kind,
+    /// Where it works; a new folder named by its id otherwise.
+    pub folder: Option<PathBuf>,
+    /// None: the agent names it.
+    pub display_name: Option<String>,
+    pub harness: Harness,
+    pub model: String,
+    pub instructions: String,
+    pub first: Option<(String, Outgoing)>,
+}
 
 /// Whether the session is a plain chat (no project, no coding tools).
 pub fn is_chat(s: &SessionRecord) -> bool {
     s.workspace_kind == workspace::KIND_CHAT
+}
+
+/// Whether the session is a bot's own chat.
+pub fn is_bot(s: &SessionRecord) -> bool {
+    s.workspace_kind == workspace::KIND_BOT
+}
+
+/// Whether the session is a bot's background task.
+pub fn is_bot_task(s: &SessionRecord) -> bool {
+    s.workspace_kind == workspace::KIND_BOT_TASK
+}
+
+/// Whether the session is a coding chat, in a project.
+fn in_project(s: &SessionRecord) -> bool {
+    !is_chat(s) && !is_bot(s) && !is_bot_task(s)
 }
 
 /// The Rust-only `workspace` object: kind, path, base, state and note.
@@ -1980,15 +2188,18 @@ fn first_message(
         text: prompt.clone().unwrap_or_default(),
         images,
         files,
+        origin: "human",
         context: None,
     };
     Some((new_id("turn"), message))
 }
 
-/// A queued turn and the user's message that asked for it, with its images.
+/// A queued turn and the message that asked for it (the user's, or one
+/// `origin` wrote for them), with its images.
 /// Returns the message's id.
 pub(crate) fn add_user_turn(
     c: &rusqlite::Connection,
+    origin: &str,
     session: &str,
     turn: &str,
     text: &str,
@@ -2009,7 +2220,7 @@ pub(crate) fn add_user_turn(
             session_id: session,
             turn_id: Some(turn),
             role: "user",
-            origin: "human",
+            origin,
             text,
             client_message_id,
             streaming: false,
@@ -2171,7 +2382,7 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
             let mut v = json!({
                 "kind": "message", "id": m.id, "sequence": m.sequence, "revision": m.revision,
                 "role": m.role, "origin": m.origin, "text": m.text, "editAvailable": false,
-                "streaming": m.streaming, "createdAt": m.created_at, "authoredByUser": m.role == "user",
+                "streaming": m.streaming, "createdAt": m.created_at, "authoredByUser": m.role == "user" && m.origin == "human",
             });
             if let Some(t) = &m.turn_id { v["turnId"] = json!(t); }
             if let Some(c) = some(&m.client_message_id) { v["clientMessageId"] = json!(c); }
@@ -2294,6 +2505,7 @@ pub async fn delete_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
+    s.refuse_bot(&id).await?;
     s.terminate(&id).await?;
     Ok(Json(json!({ "ok": true, "sessionId": id })))
 }
@@ -2303,6 +2515,7 @@ pub async fn mark_done_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
+    s.refuse_bot(&id).await?;
     Ok(Json(json!({ "session": s.set_done(&id, true).await? })))
 }
 
@@ -2320,6 +2533,7 @@ pub async fn finish_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
+    s.refuse_bot(&id).await?;
     let at = Utc::now() + END_DELAY;
     Ok(Json(
         json!({ "session": s.schedule_end(&id, Some(at)).await? }),
@@ -2425,6 +2639,7 @@ pub async fn send_handler(
     UrlPath(id): UrlPath<String>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    s.refuse_task(&id).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(s.send(&id, parse(&body)?).await?),
@@ -2442,6 +2657,7 @@ pub async fn interrupt_handler(
     State(s): State<Arc<Sessions>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<StatusCode, ApiError> {
+    s.refuse_task(&id).await?;
     s.interrupt(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2489,6 +2705,7 @@ pub async fn settings_handler(
     UrlPath(id): UrlPath<String>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    s.refuse_task(&id).await?;
     Ok(Json(s.set_settings(&id, parse(&body)?).await?))
 }
 
@@ -2549,6 +2766,7 @@ mod tests {
             permission_mode: String::new(),
             config_options: String::new(),
             commands: String::new(),
+            instructions: String::new(),
             context_used: 0,
             context_window: 0,
         }

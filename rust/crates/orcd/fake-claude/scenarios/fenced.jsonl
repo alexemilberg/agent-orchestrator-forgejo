@@ -1,0 +1,16 @@
+{"fake":"ask","hook":"orc-file","tool_name":"Write","input":{"file_path":"{{cwd}}/notes/new.md","content":"x"},"tool_use_id":"toolu_f"}
+{"fake_if":"allow","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"Yes. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake_if":"deny","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"No. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake":"ask","hook":"orc-file","tool_name":"Write","input":{"file_path":"{{cwd}}/../new.md","content":"x"},"tool_use_id":"toolu_f"}
+{"fake_if":"allow","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"Yes. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake_if":"deny","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"No. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake":"ask","hook":"orc-file","tool_name":"Grep","input":{"pattern":"x","path":"/etc"},"tool_use_id":"toolu_f"}
+{"fake_if":"allow","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"Yes. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake_if":"deny","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"No. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake":"ask","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_f"}
+{"fake_if":"allow","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"Yes. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake_if":"deny","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"No. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake":"ask","tool_name":"Write","input":{"file_path":"/etc/new.md","content":"x"},"tool_use_id":"toolu_f"}
+{"fake_if":"allow","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"Yes. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"fake_if":"deny","type":"assistant","message":{"id":"msg_f","role":"assistant","content":[{"type":"text","text":"No. "}]},"parent_tool_use_id":null,"session_id":"{{session}}","uuid":"{{uuid}}"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":10,"duration_api_ms":5,"num_turns":1,"result":"","stop_reason":"end_turn","session_id":"{{session}}","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}

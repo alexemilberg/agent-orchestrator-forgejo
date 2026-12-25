@@ -7,6 +7,7 @@
 //! stream in `seq` order, which the SSE endpoint relies on to drop
 //! duplicates between replay and live delivery.
 
+pub mod bots;
 pub mod conversation;
 pub mod device_tokens;
 mod migrations;

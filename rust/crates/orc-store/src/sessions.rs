@@ -77,6 +77,9 @@ pub struct SessionRecord {
     /// The slash commands the agent offers (normalized ACP
     /// `availableCommands`, JSON), as last reported; empty until it has.
     pub commands: String,
+    /// Who the agent is and how it should work (a bot's and its tasks');
+    /// empty for a chat.
+    pub instructions: String,
 }
 
 /// Fields to change; `None` leaves a field as it is.
@@ -107,6 +110,7 @@ pub struct SessionPatch {
     pub config_options: Option<String>,
     pub context_used: Option<i64>,
     pub context_window: Option<i64>,
+    pub instructions: Option<String>,
 }
 
 pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
@@ -115,10 +119,10 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
              workspace_path, branch, base_ref, base_sha, workspace_kind, workspace_state,
              workspace_note, activity_state, is_terminated, provider_session_id, provision_error,
              last_turn_error, latest_sequence, created_at, updated_at, last_activity_at,
-             model, permission_mode, config_options, context_used, context_window, commands, commands_at)
+             model, permission_mode, config_options, context_used, context_window, commands, commands_at, instructions)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
              ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
-             CASE WHEN ?28 = '' THEN '' ELSE ?21 END)",
+             CASE WHEN ?28 = '' THEN '' ELSE ?21 END, ?29)",
         params![
             s.id,
             s.project_id,
@@ -148,6 +152,7 @@ pub fn insert(conn: &Connection, s: &SessionRecord) -> Result<()> {
             s.context_used,
             s.context_window,
             s.commands,
+            s.instructions,
         ],
     )
     .context("insert session")?;
@@ -220,6 +225,7 @@ pub fn update(
              context_window      = COALESCE(?21, context_window),
              done_at             = CASE WHEN ?22 IS NULL THEN done_at WHEN ?22 THEN COALESCE(done_at, ?8) ELSE NULL END,
              ends_at             = CASE WHEN ?23 IS NULL THEN ends_at ELSE ?24 END,
+             instructions        = COALESCE(?25, instructions),
              last_activity_at    = CASE WHEN ?3 IS NOT NULL AND ?3 != activity_state THEN ?8 ELSE last_activity_at END,
              updated_at          = ?8
          WHERE id = ?1",
@@ -248,6 +254,7 @@ pub fn update(
             patch.done,
             patch.ends_at.map(|_| true),
             patch.ends_at.flatten().map(format_time),
+            patch.instructions,
         ],
     )
     .context("update session")?;
@@ -308,11 +315,11 @@ pub fn latest_commands(
 
 /// `latest_commands`' query. The harness test is an `IN` list (not an `OR`)
 /// so SQLite can look the rows up in `sessions_by_commands` (migration 11).
-/// Plain chats (`workspace_kind = 'chat'`) run without skills, so their
-/// list is never offered to a coding chat.
+/// Plain chats, bots and their tasks run without skills, so their list is
+/// never offered to a coding chat.
 pub(crate) const LATEST_COMMANDS_SQL: &str = "SELECT commands, project_id FROM sessions
      WHERE harness IN (?1, CASE WHEN ?1 = 'claude-code' THEN '' END)
-       AND commands != '' AND commands != '[]' AND workspace_kind != 'chat'
+       AND commands != '' AND commands != '[]' AND workspace_kind NOT IN ('chat', 'bot', 'bot_task')
      ORDER BY project_id = ?2 DESC, commands_at DESC LIMIT 1";
 
 /// A list `latest_commands` found, and the project of the chat that reported it.
@@ -423,5 +430,6 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         context_used: row.get("context_used")?,
         context_window: row.get("context_window")?,
         commands: row.get("commands")?,
+        instructions: row.get("instructions")?,
     })
 }

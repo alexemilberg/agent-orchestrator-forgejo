@@ -79,6 +79,11 @@ pub enum Command {
         change: Change,
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
+    /// Restarts the agent with `agent` as soon as no turn runs, before what
+    /// waits, and reopens the conversation.
+    Relaunch {
+        agent: AgentLaunch,
+    },
     Terminate {
         reply: oneshot::Sender<()>,
     },
@@ -159,6 +164,7 @@ pub fn task(
         running: None,
         approvals: HashMap::new(),
         catalog: Vec::new(),
+        relaunch: None,
         dirty: false,
     };
     actor.run(launch, commands, on_exit)
@@ -202,6 +208,8 @@ struct Actor {
     approvals: HashMap<String, Approval>,
     /// The agent's settings catalog, as it last reported it.
     catalog: Vec<ConfigOption>,
+    /// The agent to go on with once the running turn has ended.
+    relaunch: Option<AgentLaunch>,
     /// Written but not yet announced.
     dirty: bool,
 }
@@ -416,6 +424,15 @@ impl Actor {
         let mut flush = tokio::time::interval(FLUSH_INTERVAL);
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            if self.running.is_none()
+                && let Some(agent) = self.relaunch.take()
+            {
+                if let Err(message) = self.restart(process, agent, Change::default()).await {
+                    self.fail_start(&message).await;
+                    return;
+                }
+                stderr = process.stderr_handle();
+            }
             self.start_next_turn().await;
             // Biased. Commands come first: each stored update is a write, so
             // a fast agent on a slow disk can run ahead of this loop, and a
@@ -465,6 +482,7 @@ impl Actor {
                         }
                     }
                 }
+                Next::Command(Some(Command::Relaunch { agent })) => self.relaunch = Some(agent),
                 Next::Command(Some(command)) => self.command(command).await,
                 Next::Command(None) => {
                     process.kill().await;
@@ -641,6 +659,8 @@ impl Actor {
             | Command::Restart { reply, .. } => {
                 let _ = reply.send(Err(driver_unavailable()));
             }
+            // The next message starts it anew anyway.
+            Command::Relaunch { .. } => {}
             Command::Terminate { reply } => {
                 let id = self.session_id.clone();
                 self.commit(move |c| {
@@ -862,6 +882,8 @@ impl Actor {
                 // Handled in `serve`, which owns the process.
                 let _ = reply.send(Err(driver_unavailable()));
             }
+            // Handled in `serve`, which owns the process.
+            Command::Relaunch { .. } => {}
             Command::Terminate { reply } => {
                 // Handled in `serve`, which owns the process.
                 let _ = reply.send(());
