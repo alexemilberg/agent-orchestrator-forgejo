@@ -34,6 +34,7 @@ import {
 	type Lane,
 } from "../lib/ideas";
 import { archiveChat, setChatFinished, unarchiveChat } from "./EndChat";
+import { HostIcon } from "./HostIcon";
 import { openNewChat } from "./NewChatDialog";
 import { Page } from "./PageLayout";
 import { SessionGlyph, sessionTitle, statusText } from "./SessionStatus";
@@ -119,6 +120,18 @@ export function BoardPage({
 		if (!project) return null;
 		const where = daemonLabels?.get(daemonOf(project.id));
 		return where ? `${project.name} on ${where}` : project.name;
+	};
+	/** A chat card's project: its name, and with several hosts an icon for the one the chat is on. */
+	const chatPlace = (id: string): ReactNode => {
+		const project = projects.find((p) => p.id === id);
+		if (!project) return null;
+		const host = daemonLabels?.get(daemonOf(id));
+		return (
+			<>
+				<span className="truncate">{project.name}</span>
+				{host ? <HostIcon id={id} name={host} /> : null}
+			</>
+		);
 	};
 	const projectOptions: SelectOption[] = useMemo(
 		() => [
@@ -239,14 +252,14 @@ export function BoardPage({
 				key={card.key}
 				title={cardTitle(card)}
 				session={card.session}
-				projectName={projectName(card.session.projectId)}
+				place={chatPlace(card.session.projectId)}
 				dragging={dragKey === card.key}
 				drag={dragHandlers(card)}
 				onOpen={() => openChat(card.session)}
 				onDone={() => void setChatFinished(card.session, true)}
 			/>
 		) : (
-			<ChatCard key={card.key} title={cardTitle(card)} projectName={projectName(card.idea.projectId)} dragging={false} drag={dragHandlers(card)} />
+			<ChatCard key={card.key} title={cardTitle(card)} place={projectName(card.idea.projectId)} dragging={false} drag={dragHandlers(card)} />
 		);
 	/** Done and Won't do. */
 	const closedCard = (card: BoardCard) => {
@@ -278,14 +291,23 @@ export function BoardPage({
 			);
 		}
 		const s = card.session;
-		const where = projectName(s.projectId);
+		const place = chatPlace(s.projectId);
 		const state = s.isTerminated ? "Ended" : s.endsAt ? `Ends ${endsAtLabel(s.endsAt)}` : "Archived";
 		return (
 			<ClosedCard
 				key={card.key}
 				title={title}
 				struck={false}
-				caption={where ? `${state} · ${where}` : state}
+				caption={
+					place ? (
+						<>
+							<span className="shrink-0">{state} ·</span>
+							{place}
+						</>
+					) : (
+						state
+					)
+				}
 				dragging={dragKey === card.key}
 				drag={dragHandlers(card)}
 				onOpen={() => openChat(s)}
@@ -621,7 +643,7 @@ function IdeaCard({
 function ChatCard({
 	title,
 	session,
-	projectName,
+	place,
 	dragging,
 	drag,
 	onOpen,
@@ -629,7 +651,8 @@ function ChatCard({
 }: {
 	title: string;
 	session?: SessionView;
-	projectName: string | null;
+	/** Its project and, with several hosts, where it runs. */
+	place: ReactNode;
 	dragging: boolean;
 	drag: DragHandlers;
 	onOpen?: () => void;
@@ -648,7 +671,12 @@ function ChatCard({
 					) : (
 						<span className="shrink-0 text-passive">Chat not loaded</span>
 					)}
-					{projectName ? <span className="truncate text-passive">· {projectName}</span> : null}
+					{place ? (
+						<span className="flex min-w-0 items-center gap-1 text-passive">
+							<span className="shrink-0">·</span>
+							{typeof place === "string" ? <span className="truncate">{place}</span> : place}
+						</span>
+					) : null}
 				</span>
 			</Pressable>
 			{onDone ? (
@@ -675,7 +703,7 @@ function ClosedCard({
 	title: string;
 	/** Won't do ideas are struck through. */
 	struck: boolean;
-	caption: string | null;
+	caption: ReactNode;
 	dragging: boolean;
 	drag: DragHandlers;
 	onOpen: () => void;
@@ -685,7 +713,7 @@ function ClosedCard({
 		<div {...drag} className={cn(CARD, drag.draggable && DRAGGABLE, dragging && "opacity-50")}>
 			<Pressable aria-label={title} onClick={onOpen} className="flex flex-col gap-1 rounded-lg px-3 py-2 focus-visible:ring-inset">
 				<span className={cn("line-clamp-2 text-control text-muted-foreground", actions && "pr-14", struck && "line-through decoration-passive")}>{title}</span>
-				{caption ? <span className="truncate text-caption text-passive">{caption}</span> : null}
+				{caption ? <span className="flex min-w-0 items-center gap-1 text-caption text-passive">{typeof caption === "string" ? <span className="truncate">{caption}</span> : caption}</span> : null}
 			</Pressable>
 			{actions ? <div className={ACTIONS}>{actions}</div> : null}
 		</div>
