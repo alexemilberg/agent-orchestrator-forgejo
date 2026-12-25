@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.35.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.34.0...orc-v0.35.0) (2026-12-25)
+
+
+### Features
+
+* **desktop:** show a chat's host as an icon ([7f7a7b2](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/7f7a7b22330b15eea7628c1e28850852833d2c0b))
+* **desktop:** show a chat's host as an icon ([718a5aa](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/718a5aa2e0c7c57201d5ca41a1c9ed839ccde370))
+
 ## [0.34.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.33.0...orc-v0.34.0) (2026-12-24)
 
 
