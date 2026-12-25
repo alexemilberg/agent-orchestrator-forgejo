@@ -1,8 +1,7 @@
 /**
- * The tabs of a chat's center column: the conversation, always first, then a
- * tab per file diff opened from a "Files changed" list, or per commit opened
- * from the Changes view. Pure, so the rules
- * are testable; `ChatPage` keeps one state per chat.
+ * The tabs of a chat's center column: the conversation, always first, then one
+ * tab for file diffs and one for commits, each showing what was last clicked.
+ * Pure, so the rules are testable; `ChatPage` keeps one state per chat.
  */
 
 export const CHAT_TAB = "chat";
@@ -39,23 +38,20 @@ export function diffTabKey(display: string, turnId?: string, uncommitted = false
 	return `${uncommitted ? "git" : (turnId ?? "*")}\u0000${display}`;
 }
 
-/** Opens a file's diff, or selects its tab when it is already open. */
+/** Shows a tab in place of the open one of its kind (file diff or commit), or at the end. */
+function showTab(state: ChatTabs, tab: DiffTab | CommitTab): ChatTabs {
+	const at = state.tabs.findIndex((t) => "commit" in t === "commit" in tab);
+	return { tabs: at < 0 ? [...state.tabs, tab] : state.tabs.map((t, i) => (i === at ? tab : t)), active: tab.key };
+}
+
+/** Shows a file's diff in the one file diff tab, in place of the file it had. */
 export function openDiff(state: ChatTabs, file: Omit<DiffTab, "key">): ChatTabs {
-	const key = diffTabKey(file.display, file.turnId, file.uncommitted);
-	if (state.tabs.some((t) => t.key === key)) return { ...state, active: key };
-	return { tabs: [...state.tabs, { ...file, key }], active: key };
+	return showTab(state, { ...file, key: diffTabKey(file.display, file.turnId, file.uncommitted) });
 }
 
-/** Opens a commit's diff, or selects its tab when it is already open. */
+/** Shows a commit's diff in the one commit tab, in place of the commit it had. */
 export function openCommit(state: ChatTabs, { sha, subject }: CommitTab["commit"]): ChatTabs {
-	const key = `commit\u0000${sha}`;
-	if (state.tabs.some((t) => t.key === key)) return { ...state, active: key };
-	return { tabs: [...state.tabs, { key, commit: { sha, subject } }], active: key };
-}
-
-/** Another open tab shows a file of the same name, so this one has to say which it is. */
-export function isAmbiguous(state: ChatTabs, tab: DiffTab): boolean {
-	return state.tabs.some((other) => other.key !== tab.key && "display" in other && fileName(other.display) === fileName(tab.display));
+	return showTab(state, { key: `commit\u0000${sha}`, commit: { sha, subject } });
 }
 
 /** Closes a tab. Closing the selected one selects its left neighbour (the chat for the first). */

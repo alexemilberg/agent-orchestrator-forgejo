@@ -50,7 +50,7 @@ import { unsentText } from "../lib/attachments";
 import { worktreeOutcome } from "../lib/workspace";
 import { isPlainChat } from "../lib/app-mode";
 import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
-import { CHAT_TAB, NO_TABS, closeTab, fileName, isAmbiguous, openCommit, openDiff, scopeLabel, selectTab, type ChatTabs, type CommitTab, type DiffTab } from "../lib/chat-tabs";
+import { CHAT_TAB, NO_TABS, closeTab, fileName, openCommit, openDiff, scopeLabel, selectTab, type ChatTabs, type CommitTab, type DiffTab } from "../lib/chat-tabs";
 import { displayPath } from "../lib/inspector";
 import { shortSha } from "../lib/workspace-git";
 import { CommitPanel } from "./CommitDiffView";
@@ -194,15 +194,14 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 							<Tab
 								active={tabs.active === CHAT_TAB}
 								onSelect={() => setTabs((s) => selectTab(s, CHAT_TAB))}
-								title={[sessionTitle(session), session.branch, statusText(session)].filter(Boolean).join(" · ")}
+								title={["Chat", sessionTitle(session), session.branch, statusText(session)].filter(Boolean).join(" · ")}
 								pinned
-								// Gives way to the diff tabs, down to a floor; then the strip scrolls under it.
-								className="min-w-40 max-w-[min(26rem,60%)] shrink"
+								// Gives way to the other tabs, down to a floor; then the strip scrolls under it.
+								className="min-w-28 max-w-60 shrink"
 							>
 								<SessionGlyph session={session} />
-								<span className="min-w-12 shrink truncate text-control font-medium">{sessionTitle(session)}</span>
-								{session.branch ? <span className="min-w-0 max-w-[45%] shrink-[40] truncate font-mono text-caption text-muted-foreground">{session.branch}</span> : null}
-								<span className="min-w-0 shrink-[200] truncate text-caption text-muted-foreground">{statusText(session)}</span>
+								<span className="shrink-0 text-label">Chat</span>
+								<span className="min-w-0 truncate text-caption text-muted-foreground">{sessionTitle(session)}</span>
 							</Tab>
 							{tabs.tabs.map((tab) => {
 								const button = {
@@ -210,7 +209,7 @@ export function ChatPage({ session, daemon }: { session: SessionView; daemon: Da
 									onSelect: () => setTabs((s) => selectTab(s, tab.key)),
 									onClose: () => setTabs((s) => closeTab(s, tab.key)),
 								};
-								return "commit" in tab ? <CommitTabButton key={tab.key} tab={tab} {...button} /> : <DiffTabButton key={tab.key} tab={tab} ambiguous={isAmbiguous(tabs, tab)} {...button} />;
+								return "commit" in tab ? <CommitTabButton key={tab.key} tab={tab} {...button} /> : <DiffTabButton key={tab.key} tab={tab} {...button} />;
 							})}
 						</TabStrip>
 					</div>
@@ -410,23 +409,20 @@ function useChatTabs(sessionId: string): [ChatTabs, (change: (state: ChatTabs) =
 function DiffTabButton({
 	tab,
 	active,
-	ambiguous,
 	onSelect,
 	onClose,
 }: {
 	tab: DiffTab;
 	active: boolean;
-	/** Another open tab has the same file name: say which folder or turn this one is. */
-	ambiguous: boolean;
 	onSelect: () => void;
 	onClose: () => void;
 }) {
 	const name = fileName(tab.display);
 	return (
-		<Tab active={active} onSelect={onSelect} onClose={onClose} closeLabel={`Close ${name}`} title={`${tab.display} · ${scopeLabel(tab)}`} className="max-w-60">
+		<Tab active={active} onSelect={onSelect} onClose={onClose} closeLabel="Close diff" title={`Diff · ${tab.display} · ${scopeLabel(tab)}`} className="max-w-60">
 			<FileDiff aria-hidden size={14} className="shrink-0" />
-			<span className="min-w-0 truncate font-mono text-caption">{name}</span>
-			{ambiguous ? <span className="shrink-0 text-caption text-passive">{scopeLabel(tab)}</span> : null}
+			<span className="shrink-0 text-label">Diff</span>
+			<span className="min-w-0 truncate font-mono text-caption text-muted-foreground">{name}</span>
 		</Tab>
 	);
 }
@@ -434,9 +430,10 @@ function DiffTabButton({
 function CommitTabButton({ tab, active, onSelect, onClose }: { tab: CommitTab; active: boolean; onSelect: () => void; onClose: () => void }) {
 	const { sha, subject } = tab.commit;
 	return (
-		<Tab active={active} onSelect={onSelect} onClose={onClose} closeLabel={`Close commit ${shortSha(sha)}`} title={`${shortSha(sha)} · ${subject}`} className="max-w-60">
+		<Tab active={active} onSelect={onSelect} onClose={onClose} closeLabel="Close commit" title={`Commit · ${shortSha(sha)} · ${subject}`} className="max-w-60">
 			<GitCommitHorizontal aria-hidden size={14} className="shrink-0" />
-			<span className="min-w-0 truncate text-label">{subject}</span>
+			<span className="shrink-0 text-label">Commit</span>
+			<span className="min-w-0 truncate text-caption text-muted-foreground">{subject}</span>
 		</Tab>
 	);
 }
