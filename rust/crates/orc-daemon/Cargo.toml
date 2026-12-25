@@ -29,6 +29,8 @@ unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
+rrule = "0.14"
+roxmltree = "0.21"
 
 [dev-dependencies]
 tempfile.workspace = true

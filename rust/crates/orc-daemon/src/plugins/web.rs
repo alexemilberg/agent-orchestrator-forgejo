@@ -8,6 +8,7 @@ use std::error::Error as _;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use reqwest::{Client, RequestBuilder, StatusCode, redirect};
 use url::Url;
 
@@ -17,6 +18,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct Answered {
     pub status: StatusCode,
+    pub headers: HeaderMap,
     pub body: Vec<u8>,
 }
 
@@ -58,7 +60,7 @@ pub fn address(text: &str) -> Result<Url, String> {
 /// Sends a request and reads the whole answer.
 pub async fn send(request: RequestBuilder) -> Result<Answered, String> {
     let mut response = request.send().await.map_err(why)?;
-    let status = response.status();
+    let (status, headers) = (response.status(), response.headers().clone());
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(why)? {
         if body.len() + chunk.len() > MAX_BYTES {
@@ -66,7 +68,11 @@ pub async fn send(request: RequestBuilder) -> Result<Answered, String> {
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(Answered { status, body })
+    Ok(Answered {
+        status,
+        headers,
+        body,
+    })
 }
 
 fn why(error: reqwest::Error) -> String {

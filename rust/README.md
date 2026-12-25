@@ -525,6 +525,12 @@ send (`detail.preview`).
   limited to some repositories, which the daemon checks on every call.
 - **Forgejo** (and Gitea) uses a server's address and an access token made there, with the
   same tools and limit. The settings are tried on the server before they are saved.
+- **Calendar** is a CalDAV account (user name and app password), optionally kept to some
+  of its calendars. An event is changed or deleted by its id with its title and start: what
+  the user was shown, so the daemon refuses if they are not the event's. Events that repeat
+  or have guests can only be read.
+- **Calendar link** reads calendars through their secret iCal links, for Google Calendar
+  and Outlook, which take no password over CalDAV.
 
 A plugin's tokens are kept in orc's database, which only the user can read on Linux and
 macOS, and are not encrypted. The API never answers them (a field with `secret`); saving a

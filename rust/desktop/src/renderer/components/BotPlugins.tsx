@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { CircleAlert, CodeXml, GitBranch, Plug, type LucideIcon } from "lucide-react";
+import { CalendarDays, CalendarSearch, CircleAlert, CodeXml, GitBranch, Plug, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { BotPluginsState } from "../hooks";
@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import type { Bot, BotPlugin } from "../lib/bots";
 import { cn } from "../lib/utils";
 
-const ICONS: Record<string, LucideIcon> = { github: CodeXml, forgejo: GitBranch };
+const ICONS: Record<string, LucideIcon> = { github: CodeXml, forgejo: GitBranch, calendar: CalendarDays, calendarlink: CalendarSearch };
 
 /** What a bot can use besides the web and its files, to add, set up and remove. */
 export function BotPlugins({ bot, state }: { bot: Bot; state: BotPluginsState }) {

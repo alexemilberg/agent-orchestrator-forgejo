@@ -13,8 +13,10 @@
 //! To add one, implement the trait and list it in [`all`]; storage, the API
 //! and the desktop need no change.
 
+pub mod calendar;
 pub mod forgejo;
 pub mod github;
+mod ical;
 mod repos;
 mod web;
 
@@ -93,7 +95,12 @@ pub trait Plugin: Send + Sync {
 
 /// Every plugin there is.
 pub fn all() -> &'static [&'static dyn Plugin] {
-    &[&github::GitHubPlugin, &forgejo::ForgejoPlugin]
+    &[
+        &github::GitHubPlugin,
+        &forgejo::ForgejoPlugin,
+        &calendar::CalendarPlugin,
+        &calendar::CalendarLinkPlugin,
+    ]
 }
 
 pub fn find(id: &str) -> Option<&'static dyn Plugin> {
