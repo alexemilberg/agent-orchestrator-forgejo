@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.36.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.35.0...orc-v0.36.0) (2026-12-25)
+
+
+### Features
+
+* tell plain chats the time, and fill gaps in their prompt ([17bbc9e](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/17bbc9ed4b4427d70ca67fd123f7add990ecd53c))
+* tell plain chats the time, and fill gaps in their prompt ([8a99ce0](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/8a99ce0ded2c15066dceb73951092c4e919c011c))
+
 ## [0.35.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.34.0...orc-v0.35.0) (2026-12-25)
 
 
