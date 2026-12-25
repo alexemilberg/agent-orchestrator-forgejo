@@ -181,6 +181,9 @@ struct Turn {
     /// The prompt's uuid, which Claude Code echoes and names in its result.
     uuid: String,
     done: oneshot::Sender<Answer>,
+    /// The client's note beside the prompt (`_meta.orc.context`), until the
+    /// prompt hook takes it.
+    context: Option<String>,
     cancelled: bool,
     /// Claude Code took the prompt (echoed it back).
     echoed: bool,
@@ -275,11 +278,13 @@ impl Session {
 
     /// The hooks Claude Code calls us for. A plain chat's every Read comes by:
     /// the user's own settings can allow Read everywhere, and then no
-    /// permission is asked.
+    /// permission is asked. So does every prompt, to be given its note: in the
+    /// prompt itself it would show up in titles and in commands' arguments.
     fn hooks(&self) -> Value {
         match self.profile {
             cli::Profile::Chat => json!({
                 "PreToolUse": [{ "matcher": "Read", "hookCallbackIds": [READ_HOOK] }],
+                "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
             }),
             cli::Profile::Code => json!({}),
         }
@@ -861,6 +866,22 @@ impl Session {
             tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
             return;
         }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == PROMPT_HOOK {
+            let context = self
+                .state()
+                .turn
+                .as_mut()
+                .and_then(|turn| turn.context.take());
+            let answer = match context {
+                Some(context) => json!({ "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": context,
+                } }),
+                None => json!({}),
+            };
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
         if request["subtype"] != "can_use_tool" {
             tokio::spawn(async move {
                 let subtype = request["subtype"].as_str().unwrap_or("?").to_string();
@@ -1080,7 +1101,7 @@ impl Session {
         }))
     }
 
-    async fn prompt(self: &Arc<Self>, content: Vec<Value>) -> Answer {
+    async fn prompt(self: &Arc<Self>, content: Vec<Value>, context: Option<String>) -> Answer {
         let _one_at_a_time = self.prompting.lock().await;
         let claude = self.ensure_running().await?;
         let seq = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1093,6 +1114,7 @@ impl Session {
                 seq,
                 uuid: uuid.clone(),
                 done,
+                context,
                 cancelled: false,
                 echoed: false,
                 running: false,
@@ -1352,6 +1374,8 @@ fn prompt_content(blocks: &Value) -> Vec<Value> {
 
 /// Our id for the hook that sees a plain chat's Reads.
 const READ_HOOK: &str = "orc-read";
+/// ... and for the one that adds a prompt's note.
+const PROMPT_HOOK: &str = "orc-prompt";
 const READ_REFUSED: &str = "Only files the user attached to this chat can be read.";
 
 /// Whether `path` is a file in `dir`, also once links are followed. The names
@@ -1490,7 +1514,12 @@ impl Agent {
             }
             "session/prompt" => {
                 let session = self.session(&params)?;
-                session.prompt(prompt_content(&params["prompt"])).await
+                let context = params["_meta"]["orc"]["context"]
+                    .as_str()
+                    .map(str::to_string);
+                session
+                    .prompt(prompt_content(&params["prompt"]), context)
+                    .await
             }
             "_ao/session/background_tasks" => {
                 let session = self.live_session(&params)?;

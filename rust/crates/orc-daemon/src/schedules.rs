@@ -984,6 +984,7 @@ impl Schedules {
                     SendInput {
                         text: s.prompt.clone(),
                         client_message_id: Some(format!("schedule-{}-{}", s.id, run.id)),
+                        time_zone: Some(s.timezone.clone()),
                         ..Default::default()
                     },
                 )
@@ -1003,6 +1004,7 @@ impl Schedules {
                     model: Some(s.model.clone()).filter(|m| !m.is_empty()),
                     permission_mode: Some(s.permission_mode.clone()).filter(|m| !m.is_empty()),
                     plan_mode: s.plan_mode.then_some(true),
+                    time_zone: Some(s.timezone.clone()),
                     ..Default::default()
                 })
                 .await

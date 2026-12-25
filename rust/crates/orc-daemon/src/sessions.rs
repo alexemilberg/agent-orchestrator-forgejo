@@ -51,6 +51,7 @@ use crate::chat::{self, Command, driver_unavailable, new_id, updated_event};
 use crate::commands;
 use crate::envelope::ApiError;
 use crate::projects::{self, MAX_DISPLAY_NAME_LEN, Projects};
+use crate::sent;
 use crate::settings::{self, SettingsInput};
 use crate::workspace_git;
 use crate::worktree::{Removal, Worktrees};
@@ -131,6 +132,12 @@ pub struct SpawnInput {
     pub attachments: Vec<ImageInput>,
     #[serde(default)]
     pub files: Vec<String>,
+    /// Rust-only: the sender's IANA timezone and region (`sv-SE`), told to a
+    /// plain chat's agent with the time (see [`crate::sent`]).
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 /// `SendConversationMessageRequest`, the parts this port uses.
@@ -148,6 +155,12 @@ pub struct SendInput {
     /// [`crate::attachments`]).
     #[serde(default)]
     pub files: Vec<String>,
+    /// Rust-only: the sender's IANA timezone and region (`sv-SE`), told to a
+    /// plain chat's agent with the time (see [`crate::sent`]).
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 /// One image: its MIME type and base64 data.
@@ -770,7 +783,14 @@ impl Sessions {
         let explicit = display_name.is_some();
         let name = display_name.unwrap_or_default();
         let chats_root = self.chats_root.clone();
-        let first = first_message(&prompt, images, files);
+        let mut first = first_message(&prompt, images, files);
+        if let Some((_, message)) = &mut first {
+            message.context = Some(sent::note(
+                Utc::now(),
+                input.time_zone.as_deref(),
+                input.locale.as_deref(),
+            ));
+        }
         let delivery = self.attachments.delivery();
         let delivering = delivery.clone();
         let ((session, first_turn), _) = self
@@ -1393,6 +1413,13 @@ impl Sessions {
             text: input.text,
             images,
             files,
+            context: is_chat(&session).then(|| {
+                sent::note(
+                    Utc::now(),
+                    input.time_zone.as_deref(),
+                    input.locale.as_deref(),
+                )
+            }),
         };
         let delivery = self.attachments.delivery();
         let delivering = delivery.clone();
@@ -1953,6 +1980,7 @@ fn first_message(
         text: prompt.clone().unwrap_or_default(),
         images,
         files,
+        context: None,
     };
     Some((new_id("turn"), message))
 }

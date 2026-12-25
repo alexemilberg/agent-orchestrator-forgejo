@@ -223,6 +223,7 @@ function previewBridge(): OrcBridge {
 		updateNotificationSettings: async (change) => (notifications = { ...notifications, ...change }),
 		setShownChat: async () => {},
 		takeChatToOpen: async () => null,
+		getSystemLocale: async () => navigator.language,
 		onChatToOpen: () => () => {},
 		getUpdateState: async () => update,
 		onUpdateState: (listener) => {

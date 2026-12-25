@@ -12,6 +12,8 @@
 //!   it." or "Refused.";
 //! - contains "hooked": the same for `{{cwd}}/note.txt`, `{{cwd}}/../note.txt`
 //!   and `/etc/passwd`, with only the PreToolUse hook asked;
+//! - contains "noted": asks the UserPromptSubmit hook twice and echoes the
+//!   context each answer adds;
 //! - contains "edit": an Edit (with Claude Code's structured patch) of
 //!   `src/lib.rs` and a TodoWrite plan;
 //! - contains "question": asks two questions (AskUserQuestion, `can_use_tool`),
@@ -63,6 +65,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 const SCENARIOS: &[(&str, &str)] = &[
     ("permission", include_str!("scenarios/permission.jsonl")),
     ("hooked", include_str!("scenarios/hooked.jsonl")),
+    ("noted", include_str!("scenarios/noted.jsonl")),
     ("elsewhere", include_str!("scenarios/elsewhere.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),
     ("question", include_str!("scenarios/question.jsonl")),
@@ -486,6 +489,19 @@ async fn run(
                     "deny"
                 };
                 answers = answer["response"]["updatedInput"]["answers"].to_string();
+            }
+            Some("prompt-hook") => {
+                let answer = fake
+                    .ask(json!({
+                        "subtype": "hook_callback",
+                        "callback_id": message["hook"],
+                        "input": { "hook_event_name": "UserPromptSubmit", "prompt": prompt },
+                    }))
+                    .await;
+                answers = answer["response"]["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
             }
             Some("ticks") => {
                 for _ in 0..200 {

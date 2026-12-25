@@ -103,7 +103,8 @@ impl Default for Settings {
 ///
 /// A prompt containing "flags" is answered with the arguments the agent was
 /// started with and whether its session had `_meta.autoMode`; one containing
-/// "profile" with the session's `_meta.orc.profile` (empty when it had none).
+/// "profile" with the session's `_meta.orc.profile` (empty when it had none);
+/// one containing "sentnote" is echoed with its own `_meta.orc.context`.
 struct Persona {
     modes: Vec<(String, String)>,
     models: Vec<(String, String)>,
@@ -769,6 +770,10 @@ async fn serve() {
                     .join("\n");
                 for image in blocks.iter().filter(|b| b["type"] == "image") {
                     prompt.push_str(&format!(" [{}]", image["mimeType"].as_str().unwrap_or("?")));
+                }
+                if prompt.contains("sentnote") {
+                    let note = &message["params"]["_meta"]["orc"]["context"];
+                    prompt.push_str(&format!(" [{}]", note.as_str().unwrap_or("none")));
                 }
                 let agent = agent.clone();
                 tokio::spawn(async move { agent.turn(id, session, prompt).await });

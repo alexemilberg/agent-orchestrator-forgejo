@@ -28,6 +28,7 @@ pub mod pull_requests;
 pub mod router;
 pub mod runfile;
 pub mod schedules;
+pub mod sent;
 pub mod server;
 pub mod sessions;
 pub mod settings;

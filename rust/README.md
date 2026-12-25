@@ -81,7 +81,7 @@ are listed in this file.
 | `DELETE /api/v1/projects/{id}` | token | Archives the registration; files are untouched. `{projectId, removedStorageDir: false}` |
 | `GET /api/v1/agents/accounts[?refresh=true]` | token | `AgentAccountsResponse` with one account, `device-claude`: Claude Code's plan and usage limits. See [Usage limits](#usage-limits) |
 | `GET /api/v1/events` | token | SSE change stream: `?after=<seq>\|latest`, `Last-Event-ID`, `cursor` and `heartbeat` frames, `X-Orc-Event-After` |
-| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}`. Rust-only `kind`: `code` (the default) or `chat` for a plain chat: no `projectId` and no worktree, id `chat-<n>`, run in `<data>/chats/<id>` (removed when the chat ends), `workspace.kind` `chat`, `projectId` `""`. Its Claude Code has web search, web fetch and Read (attached files only; the driver refuses any other) as its only tools, and a chat system prompt; only `claude-code` runs plain chats (400 `HARNESS_NOT_SUPPORTED`); another `kind` is 400 `KIND_NOT_SUPPORTED`. Rust-only `attachments` and `files` go with the first message, as in `.../conversation/messages`; `prompt` may then be left out |
+| `POST /api/v1/sessions` | token | `SpawnSessionRequest` (`projectId`, `prompt`, `displayName`, `harness`, `mode`) → 201 `{session, promptBytes, systemPromptBytes}`. Rust-only `kind`: `code` (the default) or `chat` for a plain chat: no `projectId` and no worktree, id `chat-<n>`, run in `<data>/chats/<id>` (removed when the chat ends), `workspace.kind` `chat`, `projectId` `""`. Its Claude Code has web search, web fetch and Read (attached files only; the driver refuses any other) as its only tools, and a chat system prompt; only `claude-code` runs plain chats (400 `HARNESS_NOT_SUPPORTED`); another `kind` is 400 `KIND_NOT_SUPPORTED`. Rust-only `attachments` and `files` go with the first message, as in `.../conversation/messages`; `prompt` may then be left out. Rust-only `timeZone` and `locale` as in `.../conversation/messages` |
 | `GET /api/v1/sessions[?project=]` | token | `{sessions: ControllersSessionView[]}`, newest first |
 | `GET /api/v1/sessions/{id}` | token | `{session}` |
 | `DELETE /api/v1/sessions/{id}` | token | Ends the chat: stops the agent, cancels open work. `{ok: true, sessionId}` |
@@ -94,7 +94,7 @@ are listed in this file.
 | `GET /api/v1/sessions/{id}/workspace/git/file?path=` | token | Rust-only: one uncommitted file at `HEAD` and now → `{path, status?, oldText?, newText?, omitted?}`. Without `status` it has no uncommitted change. `omitted`: binary, or over 1 MiB |
 | `GET /api/v1/sessions/{id}/workspace/git/commit?sha=` | token | Rust-only: one commit against its first parent → `{sha, subject, author, at, additions, deletions, body, merge, files, filesTotal}`, `files` as above. `sha` is a hex id of 7 characters or more, not a ref; 404 `COMMIT_NOT_FOUND` otherwise |
 | `GET /api/v1/sessions/{id}/workspace/git/commit/file?sha=&path=` | token | Rust-only: one file before and after a commit, shaped as `.../git/file` |
-| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?, files?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]`. Rust-only `files` are ids of uploaded files (100 MB together, and at most 10 with the images); the snapshot lists them as `files: [{id, name, size}]` |
+| `POST /api/v1/sessions/{id}/conversation/messages` | token | `{text, clientMessageId, attachments?, files?}` → 202 `{duplicate, turnId, state}`; a repeated `clientMessageId` is not sent twice. `attachments` are images (`[{mimeType, data}]`, base64; PNG, JPEG, GIF or WebP; up to 10, 5 MiB each), sent to the agent ahead of the text; a message may be images alone. The snapshot lists a message's images as `content: [{type: "image", mimeType}]`. Rust-only `files` are ids of uploaded files (100 MB together, and at most 10 with the images); the snapshot lists them as `files: [{id, name, size}]`. Rust-only `timeZone` (IANA) and `locale` (`sv-SE`) are the sender's; see [When a message was sent](#when-a-message-was-sent) |
 | `POST /api/v1/attachments?name=` | token | Rust-only: uploads a file of any type, its bytes as the body (50 MB at most) → 201 `{file: {id, name, size}}`. A message then names it by id. See [Attached files](#attached-files) |
 | `GET /api/v1/sessions/{id}/conversation/messages/{messageId}/images/{index}` | token | Rust-only: one image of a message → `{mimeType, data}` |
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
@@ -104,6 +104,17 @@ are listed in this file.
 | `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
 | `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
 | `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
+
+### When a message was sent
+
+Claude Code tells its agent the date, not the time, and the daemon can be in
+another country than the user. So a plain chat's agent gets a note with each
+message: `Sent: Friday 2026-12-25 14:32 (Europe/Stockholm, UTC+01:00). Region:
+sv-SE.` The app sends its timezone and region with the message; a scheduled
+message uses its schedule's timezone, and one without a timezone the daemon's
+own clock. The note is not part of the message or stored with it: it goes
+to the driver as `_meta.orc.context` on `session/prompt`, which gives it to
+Claude Code through a `UserPromptSubmit` hook. Coding chats get none.
 
 ### Attached files
 

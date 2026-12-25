@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DaemonRequest, DaemonResponse, OrcBridge } from "../../shared/bridge";
 import { api } from "./api";
+import { localTimezone } from "./schedules";
 
 /** The bridge's `request` only: records each call and answers from `answer`. */
 function installBridge(answer: (daemonId: string, req: DaemonRequest) => DaemonResponse) {
@@ -10,6 +11,7 @@ function installBridge(answer: (daemonId: string, req: DaemonRequest) => DaemonR
 			calls.push([daemonId, req]);
 			return answer(daemonId, req);
 		},
+		getSystemLocale: async () => "sv-SE",
 	} as unknown as OrcBridge;
 	(globalThis as { window?: unknown }).window = { orc: bridge };
 	return calls;
@@ -43,7 +45,7 @@ describe("api across daemons", () => {
 		await api.listSessions("box:my project");
 		const created = await api.createSession("box:orc", "do it");
 		expect(calls).toEqual([
-			["srv", { method: "POST", path: "/api/v1/sessions/orc-1/conversation/messages", body: { text: "hi", clientMessageId: "c1" } }],
+			["srv", { method: "POST", path: "/api/v1/sessions/orc-1/conversation/messages", body: { text: "hi", clientMessageId: "c1", timeZone: localTimezone(), locale: "sv-SE" } }],
 			["box", { method: "GET", path: "/api/v1/sessions?project=my%20project", body: undefined }],
 			["box", { method: "POST", path: "/api/v1/sessions", body: { projectId: "orc", prompt: "do it", harness: "claude-code", mode: "chat" } }],
 		]);
