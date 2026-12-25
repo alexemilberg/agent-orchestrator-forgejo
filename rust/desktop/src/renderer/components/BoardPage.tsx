@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import { Ban, CircleCheck, Folder, LoaderCircle, Play, Plus, RotateCcw, Trash2, Undo2, ArchiveArrowUp } from "lucide-react";
+import { ArchiveArrowUp, Ban, ChevronDown, CircleCheck, CirclePlay, Folder, Lightbulb, LoaderCircle, Play, Plus, RotateCcw, Trash2, Undo2, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import type { ProjectSummary, SessionView } from "../../shared/bridge";
 import { daemonOf } from "../../shared/daemon-ids";
 import { api, type StartSettings } from "../lib/api";
 import { boardLanes, canDrop, type BoardCard } from "../lib/board";
+import { readWontDoOpen, saveWontDoOpen } from "../lib/board-view";
 import { defaultSettingsFor, readChatDefaults } from "../lib/chat-defaults";
 import { startSettings } from "../lib/composer-settings";
 import { endsAtLabel } from "../lib/ended-chats";
@@ -99,6 +100,7 @@ export function BoardPage({
 	const ideas = useIdeas();
 	const lanes = useMemo(() => boardLanes(ideas, sessions), [ideas, sessions]);
 	const waiting = lanes.ideas;
+	const [wontDoOpen, setWontDoOpen] = useState(readWontDoOpen);
 	const [dragKey, setDragKey] = useState<string | null>(null);
 	const [drop, setDrop] = useState<DropTarget | null>(null);
 	const [starting, setStarting] = useState<ReadonlySet<string>>(new Set());
@@ -240,10 +242,10 @@ export function BoardPage({
 
 	const dropLine = <div aria-hidden className="-my-[5px] h-0.5 shrink-0 rounded-full bg-ring" />;
 	const dropHint = (text: string) => (
-		<div className="flex h-14 shrink-0 items-center justify-center rounded-lg border border-border-strong text-label text-muted-foreground">{text}</div>
+		<div className="flex h-14 shrink-0 items-center justify-center rounded-lg border border-dashed border-ring text-label text-muted-foreground">{text}</div>
 	);
 	const isChat = dragged?.kind === "chat";
-	const empty = (text: string) => <p className="m-0 px-1 text-caption text-passive">{text}</p>;
+	const empty = (text: string) => <p className="m-0 px-6 py-8 text-center text-label text-muted-foreground">{text}</p>;
 
 	/** Started: open chats, and ideas whose chat is not loaded. */
 	const startedCard = (card: BoardCard) =>
@@ -271,7 +273,7 @@ export function BoardPage({
 					key={card.key}
 					title={title}
 					struck={idea.closed === "wont_do"}
-					caption={projectName(idea.projectId)}
+					place={projectName(idea.projectId)}
 					dragging={dragKey === card.key}
 					drag={dragHandlers(card)}
 					onOpen={() => (idea.sessionId ? undefined : openDialog({ mode: "edit", idea }))}
@@ -298,16 +300,8 @@ export function BoardPage({
 				key={card.key}
 				title={title}
 				struck={false}
-				caption={
-					place ? (
-						<>
-							<span className="shrink-0">{state} ·</span>
-							{place}
-						</>
-					) : (
-						state
-					)
-				}
+				status={state}
+				place={place}
 				dragging={dragKey === card.key}
 				drag={dragHandlers(card)}
 				onOpen={() => openChat(s)}
@@ -328,9 +322,9 @@ export function BoardPage({
 
 	return (
 		<Page title="Board" fill>
-			{/* Fixed-width lanes from the left, one continuous grid with shared dividers; it scrolls sideways when narrow. */}
+			{/* Three equal columns that fill the page up to a readable card width; it scrolls sideways when narrow. */}
 			<div className="flex min-h-0 flex-1 overflow-x-auto">
-				<div className="grid min-h-0 grid-cols-[repeat(3,minmax(280px,360px))] divide-x divide-border border-r border-border">
+				<div className="grid min-h-0 flex-1 grid-cols-[repeat(3,minmax(280px,480px))] gap-2.5 p-2.5">
 					<LaneColumn
 						lane="ideas"
 						count={waiting.length}
@@ -385,13 +379,25 @@ export function BoardPage({
 						{lanes.started.map(startedCard)}
 					</LaneColumn>
 
-					{/* One column, split: Done above Won't do. */}
-					<div className="grid min-h-0 min-w-0 grid-rows-2 divide-y divide-border">
+					{/* One column: Done, with Won't do folded to its header at the bottom until opened. */}
+					<div className="flex min-h-0 min-w-0 flex-col gap-2.5">
 						<LaneColumn lane="done" count={lanes.done.length} {...laneDrop("done")}>
 							{drop?.lane === "done" ? dropHint(isChat ? "Drop to mark done (ends in 12 h)" : "Drop to mark done") : lanes.done.length === 0 ? empty("Nothing done yet.") : null}
 							{lanes.done.map(closedCard)}
 						</LaneColumn>
-						<LaneColumn lane="wont_do" count={lanes.wont_do.length} {...laneDrop("wont_do")}>
+						<LaneColumn
+							lane="wont_do"
+							count={lanes.wont_do.length}
+							fold={{
+								open: wontDoOpen,
+								hint: isChat ? "Drop to archive" : "Drop to set aside",
+								onToggle: () => {
+									setWontDoOpen(!wontDoOpen);
+									saveWontDoOpen(!wontDoOpen);
+								},
+							}}
+							{...laneDrop("wont_do")}
+						>
 							{drop?.lane === "wont_do"
 								? dropHint(isChat ? "Drop to archive (keeps the worktree)" : "Drop to set aside")
 								: lanes.wont_do.length === 0
@@ -417,19 +423,22 @@ function sameTarget(a: DropTarget | null, b: DropTarget): boolean {
 	return a.lane !== "ideas" || (b.lane === "ideas" && a.beforeId === b.beforeId);
 }
 
-const LANE_DOT: Record<Lane, string> = {
-	ideas: "bg-status-idle",
-	started: "bg-status-working",
-	done: "bg-status-ready",
-	wont_do: "bg-passive",
+const LANE_ICON: Record<Lane, LucideIcon> = { ideas: Lightbulb, started: CirclePlay, done: CircleCheck, wont_do: Ban };
+
+const LANE_TONE: Record<Lane, string> = {
+	ideas: "text-status-in-review",
+	started: "text-status-working",
+	done: "text-status-ready",
+	wont_do: "text-muted-foreground",
 };
 
-/** One lane: a compact header (dot, name, count) over its cards; lanes share the dividers between them. */
+/** One lane: a sunken tray with a header (icon, name, count) over its cards. With `fold` the header opens and closes it, and still takes drops while closed. */
 function LaneColumn({
 	lane,
 	count,
 	targeted,
 	action,
+	fold,
 	onDragOver,
 	onDragLeave,
 	onDrop,
@@ -441,28 +450,62 @@ function LaneColumn({
 	targeted: boolean;
 	/** A button at the header's end (Ideas: New idea). */
 	action?: ReactNode;
+	/** The lane can be folded down to its header; `hint` says what a drop on the closed header does. */
+	fold?: { open: boolean; hint: string; onToggle: () => void };
 	onDragOver: (e: DragEvent<HTMLElement>) => void;
 	onDragLeave: (e: DragEvent<HTMLElement>) => void;
 	onDrop: (e: DragEvent<HTMLElement>) => void;
 	children: ReactNode;
 }) {
 	const name = LANES.find((l) => l.id === lane)?.name ?? lane;
+	const Icon = LANE_ICON[lane];
+	const closed = fold !== undefined && !fold.open;
+	const listId = useId();
+	const label = (
+		<>
+			<Icon aria-hidden size={14} className={cn("shrink-0", LANE_TONE[lane])} />
+			<span className="truncate text-control font-semibold">{name}</span>
+			<span className="text-label font-normal text-muted-foreground tabular-nums">{count}</span>
+		</>
+	);
 	return (
 		<section
 			aria-label={name}
 			onDragOver={onDragOver}
 			onDragLeave={onDragLeave}
 			onDrop={onDrop}
-			className={cn("flex min-h-0 min-w-0 flex-col", targeted && "bg-interactive-hover")}
+			className={cn(
+				"flex min-h-0 min-w-0 basis-11 flex-col overflow-hidden rounded-lg bg-sidebar transition-[flex-grow] duration-panel ease-drawer motion-reduce:transition-none",
+				closed ? "shrink-0 grow-0" : "grow",
+				targeted && "bg-interactive-active",
+				targeted && closed && "ring-1 ring-ring ring-inset",
+			)}
 		>
-			<header className="flex h-10 shrink-0 items-center gap-2 pr-2 pl-4">
-				<span aria-hidden className={cn("size-2 shrink-0 rounded-full", LANE_DOT[lane])} />
-				<h2 className="m-0 text-control font-medium">{name}</h2>
-				<span className="flex-1 text-caption text-muted-foreground tabular-nums">{count}</span>
+			<header className="flex h-11 shrink-0 items-center gap-2 pr-2">
+				<h2 className="m-0 flex min-w-0 flex-1 self-stretch">
+					{fold ? (
+						<Pressable
+							aria-expanded={fold.open}
+							aria-controls={listId}
+							onClick={fold.onToggle}
+							className="flex min-w-0 flex-1 items-center gap-2 rounded-lg pr-1.5 pl-3.5 focus-visible:ring-inset"
+						>
+							{label}
+							<span className="ml-auto truncate text-label font-normal text-muted-foreground">{targeted && closed ? fold.hint : null}</span>
+							<ChevronDown
+								aria-hidden
+								size={14}
+								className={cn("shrink-0 text-muted-foreground transition-transform duration-panel ease-drawer motion-reduce:transition-none", closed && "rotate-180")}
+							/>
+						</Pressable>
+					) : (
+						<span className="flex min-w-0 flex-1 items-center gap-2 pl-3.5">{label}</span>
+					)}
+				</h2>
 				{action}
 			</header>
-			<ScrollArea className="min-h-0 flex-1">
-				<div className="flex flex-col gap-2 px-3 pb-3">{children}</div>
+			<ScrollArea id={listId} inert={closed} className="min-h-0 flex-1">
+				<div className="flex flex-col gap-2 px-2 pb-2">{children}</div>
 			</ScrollArea>
 		</section>
 	);
@@ -564,10 +607,82 @@ function IdeaDialog({ state, open, projectOptions, onClose }: { state: DialogSta
 	);
 }
 
-const CARD = "group/card relative flex shrink-0 flex-col rounded-lg border border-border bg-card hover:bg-interactive-hover";
 const DRAGGABLE = "cursor-grab active:cursor-grabbing";
 /** The card's action slot, shown under the pointer or keyboard focus. */
 const ACTIONS = "absolute top-1.5 right-1.5 flex items-center opacity-0 group-hover/card:opacity-100 group-has-[:focus-visible]/card:opacity-100";
+
+/** The frame every card shares: its title and optional body, one line of facts, an error, and the action slot. */
+function CardFrame({
+	label,
+	title,
+	titleClassName,
+	body,
+	status,
+	place,
+	error,
+	dragging,
+	drag,
+	disabled,
+	onOpen,
+	onDragOver,
+	actions,
+}: {
+	/** The card's accessible name. */
+	label: string;
+	title: string;
+	titleClassName?: string;
+	body?: string;
+	/** Its state: a glyph and words. */
+	status?: ReactNode;
+	/** Its project and, with several hosts, where it runs. */
+	place?: ReactNode;
+	error?: string | null;
+	dragging: boolean;
+	drag: DragHandlers;
+	disabled?: boolean;
+	onOpen?: () => void;
+	onDragOver?: (e: DragEvent<HTMLElement>) => void;
+	actions?: ReactNode;
+}) {
+	const where = place ? (
+		<span className="flex min-w-0 items-center gap-1.5">
+			<Folder aria-hidden size={12} className="shrink-0" />
+			{typeof place === "string" ? <span className="truncate">{place}</span> : place}
+		</span>
+	) : null;
+	const state = status ? <span className="flex shrink-0 items-center gap-1.5">{status}</span> : null;
+	const heading = <span className={cn("line-clamp-2 text-control leading-snug font-medium text-foreground", titleClassName)}>{title}</span>;
+	const text = body ? <span className="line-clamp-2 text-label leading-snug whitespace-pre-line text-muted-foreground">{body}</span> : null;
+	return (
+		<div
+			{...drag}
+			onDragOver={onDragOver}
+			className={cn("group/card relative flex shrink-0 flex-col rounded-md bg-card hover:bg-raised", drag.draggable && DRAGGABLE, dragging && "opacity-50")}
+		>
+			<Pressable
+				aria-label={label}
+				disabled={disabled}
+				onClick={onOpen}
+				className="flex flex-col gap-1.5 rounded-[inherit] p-3 focus-visible:ring-inset disabled:opacity-100"
+			>
+				{heading}
+				{text}
+				{where || state ? (
+					<span className="mt-1 flex min-w-0 items-center justify-between gap-3 text-label text-muted-foreground">
+						{where}
+						{state}
+					</span>
+				) : null}
+			</Pressable>
+			{error ? (
+				<p role="alert" className="m-0 px-3 pb-2.5 text-label text-destructive">
+					{error}
+				</p>
+			) : null}
+			{actions ? <div className={cn(ACTIONS, "rounded-md bg-raised")}>{actions}</div> : null}
+		</div>
+	);
+}
 
 /** An idea waiting to start: drag it, start it, set it aside, or press it to edit. */
 function IdeaCard({
@@ -594,48 +709,39 @@ function IdeaCard({
 	onDragOver: (e: DragEvent<HTMLElement>) => void;
 }) {
 	const title = ideaTitle(idea.text);
-	const body = ideaBody(idea.text);
 	return (
-		<div {...drag} onDragOver={onDragOver} className={cn(CARD, DRAGGABLE, dragging && "opacity-50")}>
-			<Pressable
-				aria-label={`Edit idea: ${title}`}
-				title="Edit"
-				disabled={starting}
-				onClick={onEdit}
-				className="flex flex-col gap-1 rounded-lg px-3 py-2.5 focus-visible:ring-inset"
-			>
-				<span className="line-clamp-2 pr-14 text-control font-medium text-foreground">{title}</span>
-				{body ? <span className="line-clamp-3 text-label whitespace-pre-line text-muted-foreground">{body}</span> : null}
-				<span className="mt-1 flex min-w-0 items-center gap-1.5 text-caption text-passive">
-					{starting ? (
-						<>
-							<LoaderCircle aria-hidden size={12} className="shrink-0 animate-spin motion-reduce:animate-none" />
-							Starting the chat…
-						</>
-					) : (
-						<>
-							<Folder aria-hidden size={12} className="shrink-0" />
-							<span className="truncate">{projectName ?? "No project yet"}</span>
-						</>
-					)}
-				</span>
-			</Pressable>
-			{error ? (
-				<p role="alert" className="m-0 px-3 pb-2.5 text-label text-destructive">
-					{error}
-				</p>
-			) : null}
-			{!starting ? (
-				<div className={ACTIONS}>
-					<Button variant="quiet" size="icon-xs" aria-label={`Start a chat: ${title}`} title={projectName ? `Start a chat in ${projectName}` : "Start a chat"} onClick={onStart}>
-						<Play />
-					</Button>
-					<Button variant="quiet" size="icon-xs" aria-label={`Won't do: ${title}`} title="Won't do" onClick={onWontDo}>
-						<Ban />
-					</Button>
-				</div>
-			) : null}
-		</div>
+		<CardFrame
+			label={`Edit idea: ${title}`}
+			title={title}
+			body={ideaBody(idea.text)}
+			status={
+				starting ? (
+					<>
+						<LoaderCircle aria-hidden size={12} className="shrink-0 animate-spin motion-reduce:animate-none" />
+						Starting the chat…
+					</>
+				) : null
+			}
+			place={projectName ?? "No project yet"}
+			error={error}
+			dragging={dragging}
+			drag={drag}
+			disabled={starting}
+			onOpen={onEdit}
+			onDragOver={onDragOver}
+			actions={
+				starting ? null : (
+					<>
+						<Button variant="quiet" size="icon-xs" aria-label={`Start a chat: ${title}`} title={projectName ? `Start a chat in ${projectName}` : "Start a chat"} onClick={onStart}>
+							<Play />
+						</Button>
+						<Button variant="quiet" size="icon-xs" aria-label={`Won't do: ${title}`} title="Won't do" onClick={onWontDo}>
+							<Ban />
+						</Button>
+					</>
+				)
+			}
+		/>
 	);
 }
 
@@ -651,7 +757,6 @@ function ChatCard({
 }: {
 	title: string;
 	session?: SessionView;
-	/** Its project and, with several hosts, where it runs. */
 	place: ReactNode;
 	dragging: boolean;
 	drag: DragHandlers;
@@ -659,42 +764,41 @@ function ChatCard({
 	onDone?: () => void;
 }) {
 	return (
-		<div {...drag} className={cn(CARD, drag.draggable && DRAGGABLE, dragging && "opacity-50")}>
-			<Pressable aria-label={`Open chat: ${title}`} disabled={!onOpen} onClick={onOpen} className="flex flex-col gap-1 rounded-lg px-3 py-2.5 focus-visible:ring-inset disabled:opacity-100">
-				<span className="line-clamp-2 pr-8 text-control font-medium text-foreground">{title}</span>
-				<span className="mt-1 flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
-					{session ? (
-						<>
-							<SessionGlyph session={session} />
-							<span className="shrink-0">{statusText(session)}</span>
-						</>
-					) : (
-						<span className="shrink-0 text-passive">Chat not loaded</span>
-					)}
-					{place ? (
-						<span className="flex min-w-0 items-center gap-1 text-passive">
-							<span className="shrink-0">·</span>
-							{typeof place === "string" ? <span className="truncate">{place}</span> : place}
-						</span>
-					) : null}
-				</span>
-			</Pressable>
-			{onDone ? (
-				<div className={ACTIONS}>
+		<CardFrame
+			label={`Open chat: ${title}`}
+			title={title}
+			status={
+				session ? (
+					<>
+						<SessionGlyph session={session} />
+						{statusText(session)}
+					</>
+				) : (
+					"Chat not loaded"
+				)
+			}
+			place={place}
+			dragging={dragging}
+			drag={drag}
+			disabled={!onOpen}
+			onOpen={onOpen}
+			actions={
+				onDone ? (
 					<Button variant="quiet" size="icon-xs" aria-label={`Mark done: ${title}`} title="Done (ends the chat and removes the worktree in 12 hours)" onClick={onDone}>
 						<CircleCheck />
 					</Button>
-				</div>
-			) : null}
-		</div>
+				) : null
+			}
+		/>
 	);
 }
 
-/** A card in Done or Won't do: muted, one line of state; press it to open its chat (or edit an idea that never started). */
+/** A card in Done or Won't do: muted; press it to open its chat (or edit an idea that never started). */
 function ClosedCard({
 	title,
 	struck,
-	caption,
+	status,
+	place,
 	dragging,
 	drag,
 	onOpen,
@@ -703,19 +807,24 @@ function ClosedCard({
 	title: string;
 	/** Won't do ideas are struck through. */
 	struck: boolean;
-	caption: ReactNode;
+	status?: string;
+	place: ReactNode;
 	dragging: boolean;
 	drag: DragHandlers;
 	onOpen: () => void;
 	actions: ReactNode;
 }) {
 	return (
-		<div {...drag} className={cn(CARD, drag.draggable && DRAGGABLE, dragging && "opacity-50")}>
-			<Pressable aria-label={title} onClick={onOpen} className="flex flex-col gap-1 rounded-lg px-3 py-2 focus-visible:ring-inset">
-				<span className={cn("line-clamp-2 text-control text-muted-foreground", actions && "pr-14", struck && "line-through decoration-passive")}>{title}</span>
-				{caption ? <span className="flex min-w-0 items-center gap-1 text-caption text-passive">{typeof caption === "string" ? <span className="truncate">{caption}</span> : caption}</span> : null}
-			</Pressable>
-			{actions ? <div className={ACTIONS}>{actions}</div> : null}
-		</div>
+		<CardFrame
+			label={title}
+			title={title}
+			titleClassName={cn("font-normal text-muted-foreground", struck && "line-through decoration-passive")}
+			status={status}
+			place={place}
+			dragging={dragging}
+			drag={drag}
+			onOpen={onOpen}
+			actions={actions}
+		/>
 	);
 }
