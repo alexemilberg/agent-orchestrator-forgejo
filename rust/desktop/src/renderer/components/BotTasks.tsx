@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CircleAlert, CircleCheck, CircleSlash, LoaderCircle, Square } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleHelp, CircleSlash, LoaderCircle, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { api } from "../lib/api";
@@ -12,13 +12,14 @@ const TASK_STATES = {
 	stopped: { Icon: CircleSlash, className: "text-muted-foreground", label: "Stopped" },
 } as const;
 
-export function TaskIcon({ state }: { state: BotTask["state"] }) {
-	const { Icon, className } = TASK_STATES[state];
+export function TaskIcon({ task }: { task: BotTask }) {
+	const { Icon, className } = task.approvals?.length ? { Icon: CircleHelp, className: "text-status-in-review" } : TASK_STATES[task.state];
 	return <Icon aria-hidden size={16} className={cn("shrink-0", className)} />;
 }
 
 /** What a task is up to, on one line: its step while it works, else how it ended. */
 export function taskLine(task: BotTask): string {
+	if (task.approvals?.length) return "Needs your OK";
 	if (task.state === "running") return task.step ?? "Getting started";
 	return `${TASK_STATES[task.state].label} ${task.state === "completed" ? "in" : "after"} ${taskTime(task)}`;
 }

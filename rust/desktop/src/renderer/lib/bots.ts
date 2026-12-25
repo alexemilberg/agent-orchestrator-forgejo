@@ -37,6 +37,8 @@ export interface Bot extends BotFields {
 	/** It said something the user has not seen. */
 	unread: boolean;
 	runningTasks: number;
+	/** How many of those wait for the user to say yes or no. */
+	waitingTasks: number;
 	/** The newest thing the user or the bot said; its text may be cut. */
 	lastMessage?: { role: "user" | "assistant"; text: string; createdAt: string };
 	session: SessionView;
@@ -55,8 +57,23 @@ export interface BotTask {
 	result?: string;
 	/** What it does right now. */
 	step?: string;
+	/** What it waits for the user to say yes or no to. */
+	approvals?: ConversationActivity[];
 	createdAt: string;
 	finishedAt?: string;
+}
+
+/** A plugin's tool in words: `mcp__github__create_issue` is "Github: create issue". */
+export function toolLabel(tool: string): string {
+	const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? [];
+	if (!server || !name) return tool;
+	return `${server[0]!.toUpperCase()}${server.slice(1)}: ${name.replaceAll("_", " ")}`;
+}
+
+/** A tool the user lets a bot use without asking. */
+export interface BotGrant {
+	tool: string;
+	createdAt: string;
 }
 
 /** One thing a bot remembers. */
@@ -112,7 +129,8 @@ export function botLook(bot: Pick<Bot, "color" | "shape">): BotLook {
 	};
 }
 
-export function botStatus(bot: Pick<Bot, "session">): BotStatus {
+export function botStatus(bot: Pick<Bot, "session" | "waitingTasks">): BotStatus {
+	if (bot.waitingTasks > 0) return "waiting";
 	return bot.session.status === "working" ? "working" : bot.session.status === "needs_input" ? "waiting" : "idle";
 }
 
@@ -166,7 +184,9 @@ export function botSections(bots: Bot[], query = ""): { title: string; bots: Bot
 
 /** The second line of a bot's row: what it is doing, or its last message as plain text. */
 export function botPreview(bot: Bot): string {
-	if (botStatus(bot) === "working") return "Working…";
+	const status = botStatus(bot);
+	if (status === "waiting") return "Needs your OK";
+	if (status === "working") return "Working…";
 	const last = bot.lastMessage;
 	if (!last) return "No messages yet";
 	const text = last.text

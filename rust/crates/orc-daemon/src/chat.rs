@@ -34,6 +34,7 @@ use orc_acp::{
     PermissionOutcome, PermissionResponder, Prompt, SessionUpdate, StopReason, ToolCall,
     ToolCallUpdate,
 };
+use orc_store::bots;
 use orc_store::conversation::{self, ActivityPatch, NewActivity, NewMessage};
 use orc_store::sessions::{self, SessionPatch, activity};
 use orc_store::{NewEvent, Store};
@@ -186,6 +187,8 @@ struct Approval {
     /// Set when the agent asks the user questions (Claude Code's
     /// `AskUserQuestion`): an `allow` choice then needs answers.
     questions: Option<Value>,
+    /// A bot's plugin tool: "always" is remembered for the bot.
+    tool: Option<String>,
     responder: PermissionResponder,
 }
 
@@ -935,6 +938,11 @@ impl Actor {
             }
             None => None,
         };
+        let always = approval
+            .options
+            .iter()
+            .any(|(id, kind)| id == option_id && kind == "allow_always");
+        let grant = approval.tool.filter(|_| always);
         approval.responder.respond(match &answers {
             Some(answers) => PermissionOutcome::Answered {
                 option_id: option_id.to_string(),
@@ -954,6 +962,11 @@ impl Actor {
             detail["decision"] = json!(option);
             if let Some(answers) = answers {
                 detail["answers"] = answers;
+            }
+            if let Some(tool) = grant
+                && let Some(bot) = bots::owner(c, &id)?
+            {
+                bots::grant(c, &bot, &tool, now)?;
             }
             conversation::update_activity(
                 c,
@@ -1408,6 +1421,18 @@ impl Actor {
         }
     }
 
+    /// Whether the user said the bot this session belongs to may always use `tool`.
+    async fn is_granted(&self, tool: String) -> bool {
+        let id = self.session_id.clone();
+        self.store
+            .read(move |c| match bots::owner(c, &id)? {
+                Some(bot) => bots::is_granted(c, &bot, &tool),
+                None => Ok(false),
+            })
+            .await
+            .unwrap_or(false)
+    }
+
     async fn permission(&mut self, request: orc_acp::PermissionRequest) {
         let (facts, responder) = request.into_parts();
         // Questions are never answered for the user, whatever the mode.
@@ -1415,6 +1440,13 @@ impl Actor {
             && let Some(option) = self.auto_approval(&facts)
         {
             responder.respond(PermissionOutcome::Selected(option));
+            return;
+        }
+        if let Some(tool) = facts.tool.clone()
+            && self.is_granted(tool).await
+            && let Some(option) = facts.options.iter().find(|o| o.kind == "allow_once")
+        {
+            responder.respond(PermissionOutcome::Selected(option.option_id.clone()));
             return;
         }
         let request_id = new_id("req");
@@ -1455,6 +1487,7 @@ impl Actor {
                     .map(|o| (o.option_id.clone(), o.kind.clone()))
                     .collect(),
                 questions: facts.questions.clone(),
+                tool: facts.tool.clone(),
                 responder,
             },
         );

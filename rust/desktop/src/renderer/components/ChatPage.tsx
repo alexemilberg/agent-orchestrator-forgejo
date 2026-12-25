@@ -698,7 +698,8 @@ function PlanItem({ activity }: { activity: ConversationActivity }) {
 	);
 }
 
-function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
+/** What an agent asks the user to allow or answer, or what became of it. */
+export function ApprovalItem({ activity, sessionId }: { activity: ConversationActivity; sessionId: string }) {
 	const agentName = useContext(AgentName);
 	const questions = approvalQuestions(activity.detail);
 	if (questions) return <AgentQuestions activity={activity} questions={questions} sessionId={sessionId} agentName={agentName} />;

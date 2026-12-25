@@ -107,7 +107,9 @@ are listed in this file.
 | `GET /api/v1/bots` | token | Rust-only: `{bots: Bot[]}`. See [Bots](#bots) |
 | `POST /api/v1/bots` | token | Rust-only: `{name, role?, instructions?, color?, shape?}` → 201 `{bot}` |
 | `GET /api/v1/bots/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{bot}`; `PATCH` takes the same fields, `pinned` and `readSequence` (how far the user has read; it only moves forward) → `{bot}`; `DELETE` ends the bot and its tasks and removes its folder |
-| `GET /api/v1/bots/{id}/tasks` | token | Rust-only: `{tasks: [{id, botId, title, instructions, state, createdAt, finishedAt?, result?, step?}]}`, newest first; `state` is `running`, `completed`, `failed` or `stopped` |
+| `GET /api/v1/bots/{id}/tasks` | token | Rust-only: `{tasks: [{id, botId, title, instructions, state, createdAt, finishedAt?, result?, step?, approvals?}]}`, newest first; `state` is `running`, `completed`, `failed` or `stopped` |
+| `GET /api/v1/bots/{id}/grants` | token | Rust-only: `{grants: [{tool, createdAt}]}`: what the bot may use without asking |
+| `DELETE /api/v1/bots/{id}/grants/{tool}` | token | Rust-only: has it ask again |
 | `GET /api/v1/bots/{id}/memories`, `POST` | token | Rust-only: `{memories: [{id, text, createdAt, updatedAt}]}`, oldest first; `POST` takes `{text}` → 201 `{memory}` |
 | `PATCH /api/v1/bots/{id}/memories/{memoryId}`, `DELETE` | token | Rust-only: `{text}` → `{memory}`; `DELETE` forgets it |
 | `POST /api/v1/bots/{id}/tasks/{taskId}/stop` | token | Rust-only: stops a task for good; the bot is not told |
@@ -508,8 +510,14 @@ the user starts it again, between turns. A full memory answers `MEMORY_FULL`.
 Bots run Claude Code only, with web search, web fetch and its file tools
 (`Read`, `Write`, `Edit`, `Glob`, `Grep`) and no terminal. A `PreToolUse` hook
 (`orc-claude/src/fence.rs`) keeps the file tools in the bot's folder; files the
-user attached can be read. Nothing a bot does asks for approval: it is either
-allowed or refused.
+user attached can be read. Whatever else of Claude Code's own asks is refused, never put to the user.
+
+Tools of any MCP server but orc's own (plugins) **ask first**. The driver names the
+tool in the request (`_meta.orc.tool`), whatever the user's Claude Code settings
+allow. A task's open questions are in its `approvals` (activities, answered at
+`/sessions/{taskId}/conversation/approvals/…`), and the bot's `waitingTasks` counts
+the tasks that have any; the app shows them in the bot's chat. "Always allow" is
+remembered for that bot and its tasks (`GET /bots/{id}/grants`) until it is taken back.
 
 Changes are on the event stream as `bot_created`, `bot_updated` and
 `bot_deleted`, with `projectId` `""` and the bot's id as `sessionId`.

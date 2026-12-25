@@ -317,6 +317,15 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX bot_memories_by_bot ON bot_memories (bot_id, id);
     "#,
+    // 21: the tools the user lets a bot (and its tasks) use without asking.
+    r#"
+    CREATE TABLE bot_grants (
+        bot_id      TEXT NOT NULL,
+        tool        TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (bot_id, tool)
+    );
+    "#,
 ];
 
 /// The schema version this build writes.

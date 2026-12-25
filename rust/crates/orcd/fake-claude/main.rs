@@ -15,6 +15,8 @@
 //! - contains "fenced": a bot's Write in its folder, one beside it and a Grep
 //!   of `/etc` with the PreToolUse hook asked, then a Bash and a Write that ask
 //!   for permission: "Yes." or "No." for each;
+//! - contains "plugged": asks for permission for a tool of the server `notes`
+//!   and one of a server `other`: "Yes." or "No." for each;
 //! - contains "noted": asks the UserPromptSubmit hook twice and echoes the
 //!   context each answer adds;
 //! - contains "edit": an Edit (with Claude Code's structured patch) of
@@ -69,6 +71,7 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("permission", include_str!("scenarios/permission.jsonl")),
     ("hooked", include_str!("scenarios/hooked.jsonl")),
     ("fenced", include_str!("scenarios/fenced.jsonl")),
+    ("plugged", include_str!("scenarios/plugged.jsonl")),
     ("noted", include_str!("scenarios/noted.jsonl")),
     ("elsewhere", include_str!("scenarios/elsewhere.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),

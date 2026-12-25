@@ -502,6 +502,22 @@ impl Agent {
             let tool = format!("tool-{}", self.next());
             self.update(&session, json!({ "sessionUpdate": "tool_call", "toolCallId": tool, "title": "Edit README.md", "kind": "edit", "status": "pending" }))
                 .await;
+            // A bot's own: a plugin's tool, which can be allowed for good.
+            let bot = self
+                .with_settings(&session, |s| s.profile.starts_with("bot"))
+                .await;
+            let mut options = json!([
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+            ]);
+            let mut meta = json!({});
+            if bot {
+                options.as_array_mut().unwrap().insert(
+                    1,
+                    json!({ "optionId": "allow_always", "name": "Always allow", "kind": "allow_always" }),
+                );
+                meta = json!({ "orc": { "tool": "mcp__notes__edit_note" } });
+            }
             let request_id = format!("perm-{}", self.next());
             let (tx, rx) = oneshot::channel();
             self.waiting.lock().await.insert(request_id.clone(), tx);
@@ -510,10 +526,8 @@ impl Agent {
                 "params": {
                     "sessionId": session,
                     "toolCall": { "toolCallId": tool, "title": "Edit README.md", "kind": "edit" },
-                    "options": [
-                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-                        { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
-                    ]
+                    "options": options,
+                    "_meta": meta
                 }
             }))
             .await;
@@ -525,7 +539,7 @@ impl Agent {
                 self.answer(&id, json!({ "stopReason": "cancelled" })).await;
                 return;
             }
-            if outcome["optionId"] == "allow" {
+            if outcome["optionId"] == "allow" || outcome["optionId"] == "allow_always" {
                 self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
                     .await;
                 self.text(&session, "agent_message_chunk", "Edited README.md.")

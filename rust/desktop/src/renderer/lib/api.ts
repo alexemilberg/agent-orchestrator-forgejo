@@ -20,7 +20,7 @@ import type {
 } from "../../shared/bridge";
 import { LOCAL_DAEMON, qualify, splitQualified } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
-import type { Bot, BotFields, BotMemory, BotTask } from "./bots";
+import type { Bot, BotFields, BotGrant, BotMemory, BotTask } from "./bots";
 import { localTimezone, type Schedule, type ScheduleFields, type ScheduleRun } from "./schedules";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -255,6 +255,15 @@ export const api = {
 	stopBotTask: (bot: string, task: string) => {
 		const { daemonId, id } = target(bot);
 		return call<unknown>(daemonId, "POST", `${botPath(id)}/tasks/${encodeURIComponent(target(task).id)}/stop`);
+	},
+	/** What the bot and its tasks may do without asking. */
+	listBotGrants: (qualified: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<{ grants: BotGrant[] }>(daemonId, "GET", `${botPath(id)}/grants`);
+	},
+	revokeBotGrant: (qualified: string, tool: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<unknown>(daemonId, "DELETE", `${botPath(id)}/grants/${encodeURIComponent(tool)}`);
 	},
 	/** What the bot remembers, oldest first. */
 	listBotMemories: (qualified: string) => {

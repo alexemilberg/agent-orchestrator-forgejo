@@ -222,6 +222,8 @@ export interface SessionView {
 		base?: { ref: string; sha: string };
 		state: string;
 		note?: string;
+		/** On a bot's background task: the bot's id. */
+		botId?: string;
 	};
 	createdAt: string;
 	updatedAt: string;

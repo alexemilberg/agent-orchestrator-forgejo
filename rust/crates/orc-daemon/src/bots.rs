@@ -17,6 +17,7 @@
 //! What it remembers is in [`crate::bot_memory`], its routines in
 //! [`crate::schedules`] and [`crate::bot_routines`].
 
+use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
 use axum::Json;
@@ -38,7 +39,7 @@ use crate::chat::new_id;
 use crate::envelope::ApiError;
 use crate::projects::MAX_DISPLAY_NAME_LEN;
 use crate::sent;
-use crate::sessions::{Kind, NewSession, SendInput, Sessions, session_view};
+use crate::sessions::{Kind, NewSession, SendInput, Sessions, activity_view, session_view};
 
 /// How many tasks a bot can have under way at once.
 pub const MAX_RUNNING_TASKS: i64 = 3;
@@ -242,6 +243,7 @@ fn bot_view(
         "createdAt": bot.created_at,
         "unread": unread,
         "runningTasks": store::running_tasks(c, &bot.id)?,
+        "waitingTasks": store::waiting_tasks(c, &bot.id)?,
         "session": session_view(session),
     });
     if let Some(last) = last {
@@ -270,12 +272,26 @@ fn task_view(c: &rusqlite::Connection, task: &TaskRecord) -> anyhow::Result<Valu
     if !task.result.is_empty() {
         view["result"] = json!(cut(&task.result, MAX_GLIMPSE));
     }
-    if task.state == task_state::RUNNING
-        && let Some(step) = current_step(&conversation::load(c, &task.id)?)
-    {
-        view["step"] = json!(step);
+    if task.state == task_state::RUNNING {
+        let conv = conversation::load(c, &task.id)?;
+        if let Some(step) = current_step(&conv) {
+            view["step"] = json!(step);
+        }
+        let asks: Vec<Value> = questions(&conv).map(activity_view).collect();
+        if !asks.is_empty() {
+            view["approvals"] = json!(asks);
+        }
     }
     Ok(view)
+}
+
+/// What a task waits for the user to say yes or no to.
+fn questions(
+    conv: &conversation::Conversation,
+) -> impl Iterator<Item = &conversation::ActivityRecord> {
+    conv.activities
+        .iter()
+        .filter(|a| a.activity_kind == "approval" && a.status == "pending")
 }
 
 /// What a task did last, in a few words.
@@ -788,6 +804,53 @@ impl Bots {
         }
     }
 
+    /// Has the apps look at a task's bot again.
+    async fn tell_of_task(&self, id: &str) {
+        let id = id.to_string();
+        let told = self
+            .store
+            .write(move |c| {
+                let bot = store::owner(c, &id)?;
+                Ok(((), bot.iter().map(|b| event("bot_updated", b)).collect()))
+            })
+            .await;
+        if let Err(err) = told {
+            tracing::warn!(error = %format!("{err:#}"), "could not tell of a bot's task");
+        }
+    }
+
+    // ── What it may do without asking ───────────────────────────────────────
+
+    /// The tools the user lets the bot and its tasks use without asking.
+    pub async fn grants(&self, id: &str) -> Result<Vec<Value>, ApiError> {
+        self.load(id).await?;
+        let id = id.to_string();
+        let grants = self
+            .store
+            .read(move |c| store::grants(c, &id))
+            .await
+            .map_err(internal)?;
+        Ok(grants
+            .iter()
+            .map(|(tool, at)| json!({ "tool": tool, "createdAt": at }))
+            .collect())
+    }
+
+    /// Has the bot ask again before it uses `tool`.
+    pub async fn revoke(&self, id: &str, tool: &str) -> Result<(), ApiError> {
+        self.load(id).await?;
+        let (id, tool) = (id.to_string(), tool.to_string());
+        self.store
+            .write(move |c| {
+                let gone = store::revoke(c, &id, &tool)?;
+                let events = gone.then(|| event("bot_updated", &id));
+                Ok(((), events.into_iter().collect()))
+            })
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
     /// Follows the tasks from here on, and takes up those left by the last
     /// daemon. Call once the sessions have their tools.
     pub fn spawn_watcher(&self) {
@@ -798,6 +861,8 @@ impl Bots {
         let sessions = self.sessions.clone();
         sessions.spawn_task(async move {
             me.settle_all().await;
+            // The tasks that wait for the user, as the bots were last told.
+            let mut waiting = HashSet::new();
             loop {
                 let change = tokio::select! {
                     change = changes.recv() => change,
@@ -811,9 +876,19 @@ impl Bots {
                             && change.event_type == "session_updated"
                             && change.project_id.is_empty()
                             && id.starts_with(Kind::BotTask.prefix())
-                            && rests
                         {
-                            me.settle_logged(&id).await;
+                            let asks = activity == activity::WAITING_INPUT;
+                            let changed = if asks {
+                                waiting.insert(id.clone())
+                            } else {
+                                waiting.remove(&id)
+                            };
+                            if changed {
+                                me.tell_of_task(&id).await;
+                            }
+                            if rests {
+                                me.settle_logged(&id).await;
+                            }
                         }
                     }
                     Err(RecvError::Lagged(_)) => me.settle_all().await,
@@ -902,6 +977,12 @@ impl Bots {
                 .read(move |c| conversation::load(c, &sid))
                 .await
                 .map_err(internal)?;
+            for asked in questions(&conv) {
+                out.push_str(&format!(
+                    "\nWaits for the user to say yes or no, with the buttons shown in your chat: {}",
+                    asked.summary
+                ));
+            }
             if let Some(step) = current_step(&conv) {
                 out.push_str(&format!("\nLatest step: {step}"));
             }
@@ -1071,6 +1152,21 @@ pub async fn tasks_handler(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({ "tasks": s.tasks(&id).await? })))
+}
+
+pub async fn grants_handler(
+    State(s): State<Arc<Bots>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({ "grants": s.grants(&id).await? })))
+}
+
+pub async fn revoke_handler(
+    State(s): State<Arc<Bots>>,
+    UrlPath((id, tool)): UrlPath<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    s.revoke(&id, &tool).await?;
+    Ok(Json(json!({ "ok": true, "tool": tool })))
 }
 
 pub async fn stop_task_handler(

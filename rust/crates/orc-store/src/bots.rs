@@ -132,11 +132,65 @@ pub fn update(conn: &Connection, bot: &BotRecord) -> Result<()> {
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM bot_memories WHERE bot_id = ?1", [id])
         .context("delete the bot's memory")?;
+    conn.execute("DELETE FROM bot_grants WHERE bot_id = ?1", [id])
+        .context("delete the bot's grants")?;
     conn.execute("DELETE FROM bot_tasks WHERE bot_id = ?1", [id])
         .context("delete the bot's tasks")?;
     conn.execute("DELETE FROM bots WHERE id = ?1", [id])
         .context("delete bot")?;
     Ok(())
+}
+
+/// The bot a session belongs to: a bot's own chat, or one of its tasks.
+pub fn owner(conn: &Connection, session_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT id FROM bots WHERE id = ?1
+         UNION ALL SELECT bot_id FROM bot_tasks WHERE id = ?1 LIMIT 1",
+        [session_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("the bot a session belongs to")
+}
+
+/// The tools a bot may use without asking, by name.
+pub fn grants(conn: &Connection, bot_id: &str) -> Result<Vec<(String, DateTime<Utc>)>> {
+    let mut stmt =
+        conn.prepare("SELECT tool, created_at FROM bot_grants WHERE bot_id = ?1 ORDER BY tool")?;
+    let rows = stmt.query_map([bot_id], |r| {
+        Ok((r.get(0)?, parse_time(&r.get::<_, String>(1)?)?))
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list a bot's grants")
+}
+
+pub fn is_granted(conn: &Connection, bot_id: &str, tool: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM bot_grants WHERE bot_id = ?1 AND tool = ?2)",
+        [bot_id, tool],
+        |r| r.get(0),
+    )
+    .context("whether a bot has a grant")
+}
+
+pub fn grant(conn: &Connection, bot_id: &str, tool: &str, now: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO bot_grants (bot_id, tool, created_at) VALUES (?1, ?2, ?3)",
+        params![bot_id, tool, format_time(now)],
+    )
+    .context("grant a bot a tool")?;
+    Ok(())
+}
+
+/// Whether there was such a grant, now gone.
+pub fn revoke(conn: &Connection, bot_id: &str, tool: &str) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "DELETE FROM bot_grants WHERE bot_id = ?1 AND tool = ?2",
+            [bot_id, tool],
+        )
+        .context("revoke a bot's grant")?;
+    Ok(changed > 0)
 }
 
 /// What a bot remembers, oldest first.
@@ -304,6 +358,17 @@ pub fn running_tasks(conn: &Connection, bot_id: &str) -> Result<i64> {
         |r| r.get(0),
     )
     .context("count running tasks")
+}
+
+/// How many of a bot's tasks wait for the user to say yes or no.
+pub fn waiting_tasks(conn: &Connection, bot_id: &str) -> Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM bot_tasks t JOIN sessions s ON s.id = t.id
+         WHERE t.bot_id = ?1 AND t.state = 'running' AND s.activity_state = 'waiting_input'",
+        [bot_id],
+        |r| r.get(0),
+    )
+    .context("count waiting tasks")
 }
 
 /// Tasks still under way, of every bot, and those that ended without their

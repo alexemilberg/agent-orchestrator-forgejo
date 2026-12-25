@@ -5191,3 +5191,91 @@ async fn a_bot_makes_its_own_routines() {
     assert!(schedules().await.is_empty());
     d.stop().await;
 }
+
+/// A task that has to ask shows its question to the bot's user; "always" is
+/// remembered for the bot, until it is taken back.
+#[tokio::test]
+async fn a_bots_task_asks_the_user() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let start = json!({ "title": "Note it", "instructions": "permission" });
+    let start = format!("tool start_task {start}");
+    let grants = || async {
+        let (status, body) = d
+            .json(reqwest::Method::GET, format!("/bots/{id}/grants"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["grants"].as_array().unwrap().clone()
+    };
+    // Starts a task and answers its question; the answer names the choice.
+    let asked = |decision: &'static str| {
+        let (d, id, start) = (&d, &id, &start);
+        async move {
+            send(d, id, start).await;
+            for _ in 0..200 {
+                let task = bot_tasks(d, id).await.into_iter().next();
+                if let Some(task) = task
+                    && let Some(asks) = task["approvals"].as_array()
+                {
+                    let seen = bot(d, id).await;
+                    assert_eq!(seen["waitingTasks"], 1, "{seen}");
+                    assert_eq!(asks[0]["summary"], "Edit README.md");
+                    let task = task["id"].as_str().unwrap();
+                    let (_, view) = d
+                        .json(reqwest::Method::GET, format!("/sessions/{task}"), None)
+                        .await;
+                    assert_eq!(view["session"]["workspace"]["botId"], *id, "{view}");
+                    let request = asks[0]["requestId"].as_str().unwrap();
+                    let (status, body) = d
+                        .json(
+                            reqwest::Method::POST,
+                            format!("/sessions/{task}/conversation/approvals/{request}/resolve"),
+                            Some(json!({ "decisionId": decision })),
+                        )
+                        .await;
+                    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("the task did not ask");
+        }
+    };
+    let result = |n: usize, text: &'static str| {
+        let (d, id) = (&d, &id);
+        async move {
+            let conv = wait_for(d, id, "the task's result", |c| results(c).len() == n).await;
+            let last = results(&conv).pop().unwrap();
+            assert!(last.contains(text), "{last}");
+        }
+    };
+
+    asked("reject").await;
+    result(1, "Skipped the edit.").await;
+    asked("allow").await;
+    result(2, "Edited README.md.").await;
+    assert!(grants().await.is_empty());
+    asked("allow_always").await;
+    result(3, "Edited README.md.").await;
+    assert_eq!(grants().await[0]["tool"], "mcp__notes__edit_note");
+    assert_eq!(bot(&d, &id).await["waitingTasks"], 0);
+
+    // Now without asking, until it is taken back.
+    send(&d, &id, &start).await;
+    result(4, "Edited README.md.").await;
+    let (status, _) = d
+        .json(
+            reqwest::Method::DELETE,
+            format!("/bots/{id}/grants/mcp__notes__edit_note"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    asked("reject").await;
+    result(5, "Skipped the edit.").await;
+    d.stop().await;
+}

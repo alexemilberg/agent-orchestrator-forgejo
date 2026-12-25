@@ -20,7 +20,7 @@ import { MessageImages } from "./ChatImages";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { useEdgePeek } from "./EdgePeek";
 import { EditBotDialog, type BotDialogView } from "./EditBotDialog";
-import { AgentName, Banner, Composer, QueuedMessages, TimelineItem, ToolGroupRow, WorkBundle } from "./ChatPage";
+import { AgentName, ApprovalItem, Banner, Composer, QueuedMessages, TimelineItem, ToolGroupRow, WorkBundle } from "./ChatPage";
 import { NewBotPage } from "./NewBotPage";
 import { Page } from "./PageLayout";
 import { SidebarToggle } from "./SidebarToggle";
@@ -168,6 +168,7 @@ function BotChat({ bot, daemon, schedules, visible, railOpen, onRail }: { bot: B
 									<span className="min-w-0 truncate">{running ? botStep(steps) : "Waking up"}</span>
 								</div>
 							) : null}
+							{tasks.map((task) => (task.approvals?.length ? <TaskAsks key={task.id} task={task} onOpen={() => showTask(task.id)} /> : null))}
 							{queued.length > 0 ? <QueuedMessages messages={queued} behindTurn={running !== undefined} /> : null}
 						</div>
 					</AgentName.Provider>
@@ -251,7 +252,7 @@ function TaskCard({ task, onOpen }: { task: BotTask; onOpen: () => void }) {
 	return (
 		<div className="my-1 flex w-80 max-w-[85%] items-center gap-1 self-start rounded-lg bg-card pr-2 hover:bg-secondary">
 			<Pressable onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 pl-3" title={`${task.title}: show its steps`}>
-				<TaskIcon state={task.state} />
+				<TaskIcon task={task} />
 				<span className="flex min-w-0 flex-1 flex-col">
 					<span className="truncate text-control font-medium">{task.title}</span>
 					<span className="truncate text-label text-muted-foreground">{taskLine(task)}</span>
@@ -260,6 +261,20 @@ function TaskCard({ task, onOpen }: { task: BotTask; onOpen: () => void }) {
 			</Pressable>
 			{task.state === "running" ? <StopTask task={task} /> : null}
 		</div>
+	);
+}
+
+/** What a background task waits for: answered here, where the user is, not in the task. */
+function TaskAsks({ task, onOpen }: { task: BotTask; onOpen: () => void }) {
+	return (
+		<section aria-label={`${task.title} needs your OK`} className="flex flex-col gap-1.5 pt-3">
+			<Pressable onClick={onOpen} title="Show its steps" className="self-start rounded-sm text-label text-muted-foreground hover:text-foreground hover:underline">
+				{task.title}
+			</Pressable>
+			{task.approvals?.map((activity) => (
+				<ApprovalItem key={activity.id} activity={activity} sessionId={task.id} />
+			))}
+		</section>
 	);
 }
 

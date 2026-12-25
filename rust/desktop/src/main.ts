@@ -210,14 +210,14 @@ function dismissNotification(sessionId: string): void {
 	shown?.close();
 }
 
-function showNotification({ chat, title, body, silent }: ChatNotice): void {
+function showNotification({ chat, open = chat, title, body, silent }: ChatNotice): void {
 	dismissNotification(chat.sessionId);
 	if (!Notification.isSupported()) return;
 	const notification = new Notification({ title, body, silent, icon: process.platform === "linux" ? windowIconPath() : undefined });
 	notifications.set(chat.sessionId, notification);
 	notification.on("click", () => {
 		notifier.seen(chat.sessionId);
-		showChat(chat);
+		showChat(open);
 	});
 	notification.on("failed", (_event, error) => console.error("[notifications] could not show", error));
 	notification.show();

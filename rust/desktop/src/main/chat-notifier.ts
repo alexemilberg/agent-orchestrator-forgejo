@@ -13,7 +13,10 @@ import { qualify } from "../shared/daemon-ids";
 import type { ChatToOpen, NotificationSettings } from "../shared/notifications";
 
 export interface ChatNotice {
+	/** Whom it is about: a chat has one notification at a time. */
 	chat: ChatToOpen;
+	/** What a click opens, when not that chat: a bot's task is answered in the bot's. */
+	open?: ChatToOpen;
 	title: string;
 	body: string;
 	/** Shown without a sound: the user was told of it before. */
@@ -226,7 +229,9 @@ export class ChatNotifier {
 	}
 
 	private show(target: Target, session: SessionView, body: string, silent = false): void {
+		const { botId } = session.workspace ?? {};
 		this.deps.show({
+			...(botId ? { open: { sessionId: qualify(target.daemonId, botId), projectId: "" } } : {}),
 			chat: { sessionId: qualify(target.daemonId, target.id), projectId: target.projectId ? qualify(target.daemonId, target.projectId) : "" },
 			title: oneLine(session.displayName) || "Chat",
 			body: oneLine(body),

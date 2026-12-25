@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationActivity, ConversationMessage, SessionView } from "../../shared/bridge";
-import { botLook, botPreview, botRows, botRowTime, botSections, botStep, isBotSession, resultOf, shownBot, startsRun, taskTime, type Bot, type BotTask } from "./bots";
+import { botLook, botPreview, botRows, botRowTime, botSections, botStep, isBotSession, resultOf, shownBot, startsRun, taskTime, toolLabel, type Bot, type BotTask } from "./bots";
 import type { TimelineEntry } from "./timeline";
 
 const time = (minute: number) => new Date(Date.UTC(2026, 11, 25, 12, minute)).toISOString();
@@ -16,6 +16,7 @@ const bot = (id: string, change: Partial<Bot> = {}, status = "idle"): Bot => ({
 	createdAt: time(0),
 	unread: false,
 	runningTasks: 0,
+	waitingTasks: 0,
 	session: { id, status } as SessionView,
 	...change,
 });
@@ -56,6 +57,7 @@ describe("the list", () => {
 		expect(botPreview(bot("a", { lastMessage: said(1, "Found **one**:\n\n- `atlas`: [full](https://x.y)\n- rest: fine") }))).toBe("Found one: atlas: full rest: fine");
 		expect(botPreview(bot("a", { lastMessage: said(1, "go", "user") }))).toBe("You: go");
 		expect(botPreview(bot("a", { lastMessage: said(1) }, "working"))).toBe("Working…");
+		expect(botPreview(bot("a", { lastMessage: said(1), waitingTasks: 1 }, "working"))).toBe("Needs your OK");
 		expect(botPreview(bot("a"))).toBe("No messages yet");
 	});
 
@@ -127,6 +129,11 @@ describe("the chat", () => {
 	it("starts a new run at the first row and after an hour", () => {
 		const rows = [0, 10, 70, 129].map((m) => ({ at: Date.parse(time(m)) }));
 		expect(rows.map((_, i) => startsRun(rows, i))).toEqual([true, false, true, false]);
+	});
+
+	it("puts a plugin's tool in words", () => {
+		expect(toolLabel("mcp__github__create_issue")).toBe("Github: create issue");
+		expect(toolLabel("Bash")).toBe("Bash");
 	});
 
 	it("names what a bot does", () => {

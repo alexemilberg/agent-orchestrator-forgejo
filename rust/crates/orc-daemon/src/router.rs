@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, FromRef, State};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
 use orc_store::Store;
@@ -293,6 +293,8 @@ pub fn build(
                 .delete(bots::delete_handler),
         )
         .route("/bots/{id}/tasks", get(bots::tasks_handler))
+        .route("/bots/{id}/grants", get(bots::grants_handler))
+        .route("/bots/{id}/grants/{tool}", delete(bots::revoke_handler))
         .route(
             "/bots/{id}/memories",
             get(bot_memory::list_handler).post(bot_memory::create_handler),

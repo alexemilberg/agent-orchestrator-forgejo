@@ -132,7 +132,7 @@ function TaskList({ bot, tasks, onTask }: { bot: Bot; tasks: BotTask[]; onTask: 
 					{[...tasks].reverse().map((task) => (
 						<li key={task.id} className="flex items-center gap-1 rounded-md pr-1 hover:bg-interactive-hover">
 							<Pressable onClick={() => onTask(task.id)} className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5">
-								<TaskIcon state={task.state} />
+								<TaskIcon task={task} />
 								<span className="flex min-w-0 flex-1 flex-col">
 									<span className="truncate text-label">{task.title}</span>
 									<span className="truncate text-caption text-muted-foreground">{taskLine(task)}</span>
@@ -157,7 +157,7 @@ function TaskWork({ task, daemon }: { task: BotTask; daemon: DaemonState }) {
 		<div className="flex flex-col gap-3 p-4">
 			<div className="flex items-start gap-2">
 				<span className="mt-0.5 flex">
-					<TaskIcon state={task.state} />
+					<TaskIcon task={task} />
 				</span>
 				<div className="flex min-w-0 flex-1 flex-col">
 					<h2 className="m-0 text-control font-medium">{task.title}</h2>
@@ -179,7 +179,7 @@ function TaskWork({ task, daemon }: { task: BotTask; daemon: DaemonState }) {
 					<TimelineItem key={entry.key} item={entry} sessionId={task.id} />
 				),
 			)}
-			{task.state === "running" && conversation && !streaming ? <WorkingRow label="Working" /> : null}
+			{task.state === "running" && !task.approvals?.length && conversation && !streaming ? <WorkingRow label="Working" /> : null}
 		</div>
 	);
 }

@@ -68,6 +68,22 @@ describe("ChatNotifier", () => {
 		expect(await reply("bot_task")).toEqual([]);
 	});
 
+	it("tells what a bot's task asks, and opens the bot", async () => {
+		const t = setup();
+		t.state.session = { displayName: "Compare prices", workspace: { kind: "bot_task", state: "ready", botId: "bot-1" } };
+		t.state.activities = [approval("a", "Create an issue")];
+		t.send("waiting_input", 0, { sessionId: "task-2", projectId: "" });
+		await settle();
+		expect(t.shown).toEqual([
+			{
+				chat: { projectId: "", sessionId: "local:task-2" },
+				open: { projectId: "", sessionId: "local:bot-1" },
+				title: "Compare prices",
+				body: "Needs your approval: Create an issue",
+			},
+		]);
+	});
+
 	it("tells why a turn failed, also when the agent exited", async () => {
 		const t = setup();
 		t.send("active", 0);

@@ -454,8 +454,7 @@ impl Sessions {
         // There before the agent starts, which is when it is given access to
         // it: files can come with any later message.
         // A bot's task reads the files the user gave the bot, whose folder it works in.
-        let owner = Path::new(&session.workspace_path).file_name();
-        let files = match owner.and_then(|name| name.to_str()) {
+        let files = match task_owner(session) {
             Some(bot) if is_bot_task(session) => self.attachments.session_dir(bot),
             _ => self.attachments.session_dir(&session.id),
         };
@@ -2148,6 +2147,11 @@ pub fn is_bot_task(s: &SessionRecord) -> bool {
     s.workspace_kind == workspace::KIND_BOT_TASK
 }
 
+/// The bot a task works for, whose folder (named by its id) it works in.
+fn task_owner(task: &SessionRecord) -> Option<&str> {
+    Path::new(&task.workspace_path).file_name()?.to_str()
+}
+
 /// Whether the session is a coding chat, in a project.
 fn in_project(s: &SessionRecord) -> bool {
     !is_chat(s) && !is_bot(s) && !is_bot_task(s)
@@ -2173,6 +2177,11 @@ fn workspace_view(s: &SessionRecord) -> Option<Value> {
     let mut view = json!({ "kind": kind, "state": state });
     if !s.workspace_path.is_empty() {
         view["path"] = json!(s.workspace_path);
+    }
+    if is_bot_task(s)
+        && let Some(bot) = task_owner(s)
+    {
+        view["botId"] = json!(bot);
     }
     if !s.base_ref.is_empty() || !s.base_sha.is_empty() {
         view["base"] = json!({ "ref": s.base_ref, "sha": s.base_sha });
@@ -2332,6 +2341,25 @@ pub fn session_view(s: &SessionRecord) -> Value {
     view
 }
 
+/// One of a conversation's steps.
+pub(crate) fn activity_view(a: &conversation::ActivityRecord) -> Value {
+    let mut v = json!({
+        "kind": "activity", "id": a.id, "sequence": a.sequence, "revision": a.revision,
+        "activityKind": a.activity_kind, "status": a.status, "summary": a.summary,
+        "createdAt": a.created_at, "detail": crate::file_diff::without_edit_text(&a.detail),
+    });
+    if let Some(t) = &a.turn_id {
+        v["turnId"] = json!(t);
+    }
+    if let Some(r) = Some(&a.request_id).filter(|r| !r.is_empty()) {
+        v["requestId"] = json!(r);
+    }
+    if let Some(p) = Some(&a.provider_item_id).filter(|p| !p.is_empty()) {
+        v["providerItemId"] = json!(p);
+    }
+    v
+}
+
 /// `ConversationSnapshotResponse`: the whole conversation (no paging yet).
 /// `live`: an agent task is running for the chat. Without one, a chat that
 /// has not ended is `hibernated` when its conversation can be resumed and
@@ -2412,27 +2440,7 @@ pub fn snapshot_view(s: &SessionRecord, conv: &conversation::Conversation, live:
             v
         })
         .collect();
-    let activities: Vec<Value> = conv
-        .activities
-        .iter()
-        .map(|a| {
-            let mut v = json!({
-                "kind": "activity", "id": a.id, "sequence": a.sequence, "revision": a.revision,
-                "activityKind": a.activity_kind, "status": a.status, "summary": a.summary,
-                "createdAt": a.created_at, "detail": crate::file_diff::without_edit_text(&a.detail),
-            });
-            if let Some(t) = &a.turn_id {
-                v["turnId"] = json!(t);
-            }
-            if let Some(r) = some(&a.request_id) {
-                v["requestId"] = json!(r);
-            }
-            if let Some(p) = some(&a.provider_item_id) {
-                v["providerItemId"] = json!(p);
-            }
-            v
-        })
-        .collect();
+    let activities: Vec<Value> = conv.activities.iter().map(activity_view).collect();
     json!({
         "conversationId": s.id,
         "sessionId": s.id,

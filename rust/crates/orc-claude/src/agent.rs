@@ -295,7 +295,10 @@ impl Session {
                 "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
             }),
             cli::Profile::Bot | cli::Profile::BotTask => json!({
-                "PreToolUse": [{ "matcher": fence::FILE_TOOLS, "hookCallbackIds": [FILE_HOOK] }],
+                "PreToolUse": [
+                    { "matcher": fence::FILE_TOOLS, "hookCallbackIds": [FILE_HOOK] },
+                    { "matcher": "mcp__.*", "hookCallbackIds": [PLUGIN_HOOK] },
+                ],
                 "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
             }),
             cli::Profile::Code => json!({}),
@@ -317,6 +320,19 @@ impl Session {
     /// Whether a bot's tool call is a file tool that keeps to its folder.
     fn in_bot_folder(&self, tool: &str, input: &Value) -> bool {
         self.profile.is_bot() && fence::allows(tool, input, &self.cwd, self.files_dir.as_deref())
+    }
+
+    /// Whether a bot's tool is one of a plugin's: a tool server of the session
+    /// other than orc's own. Those act on the world outside, so the user is asked.
+    fn is_plugin_tool(&self, tool: &str) -> bool {
+        self.profile.is_bot()
+            && self.mcp_servers.iter().any(|server| {
+                server.name != cli::ORC_SERVER
+                    && tool
+                        .strip_prefix("mcp__")
+                        .and_then(|rest| rest.strip_prefix(server.name.as_str()))
+                        .is_some_and(|rest| rest.starts_with("__"))
+            })
     }
 
     fn running(&self) -> Option<Claude> {
@@ -884,6 +900,21 @@ impl Session {
             tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
             return;
         }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == PLUGIN_HOOK {
+            // Asked for whatever the user's own rules and permission mode say:
+            // those were made for coding.
+            let tool = request["input"]["tool_name"].as_str().unwrap_or("");
+            let answer = if self.is_plugin_tool(tool) {
+                json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "ask",
+                } })
+            } else {
+                json!({})
+            };
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
         if request["subtype"] == "hook_callback" && request["callback_id"] == FILE_HOOK {
             let input = &request["input"];
             let tool = input["tool_name"].as_str().unwrap_or("");
@@ -950,8 +981,11 @@ impl Session {
                 "toolUseID": tool_use_id,
             }));
         }
-        // What a bot may do is settled up front: anything that still asks (a
-        // rule of the user's own, say) is refused, never put to the user.
+        // What a bot may do is settled up front, but for what its plugins do:
+        // anything else that asks (a rule of the user's own, say) is refused.
+        if self.is_plugin_tool(name) {
+            return self.ask_plugin(name, input, &tool_use_id).await;
+        }
         if self.profile.is_bot() && !self.in_bot_folder(name, &input) {
             let message = if fence::is_file_tool(name) {
                 FILE_REFUSED
@@ -1033,6 +1067,51 @@ impl Session {
         };
         result["toolUseID"] = json!(tool_use_id);
         Ok(result)
+    }
+
+    /// A bot's plugin tool. The client is told which tool it is
+    /// (`_meta.orc.tool`), and remembers what is always allowed: here every
+    /// yes is for this once.
+    async fn ask_plugin(
+        &self,
+        name: &str,
+        input: Value,
+        tool_use_id: &str,
+    ) -> Result<Value, String> {
+        let (announce, tool_call) =
+            self.state()
+                .converter
+                .permission_tool_call(tool_use_id, name, &input);
+        if let Some(announce) = announce {
+            self.conn.update(&self.id, announce);
+        }
+        let answer = self
+            .conn
+            .request(
+                "session/request_permission",
+                json!({
+                    "sessionId": self.id,
+                    "toolCall": tool_call,
+                    "options": [
+                        { "kind": "allow_once", "name": "Allow", "optionId": "allow" },
+                        { "kind": "allow_always", "name": "Always allow", "optionId": "allow_always" },
+                        { "kind": "reject_once", "name": "Deny", "optionId": "reject" },
+                    ],
+                    "_meta": { "orc": { "tool": name } },
+                }),
+            )
+            .await
+            .map_err(|e| format!("Tool use aborted: {}", e.message))?;
+        let outcome = &answer["outcome"];
+        if outcome["outcome"] != "selected" {
+            return Err("Tool use aborted".into());
+        }
+        Ok(match outcome["optionId"].as_str() {
+            Some("allow" | "allow_always") => {
+                json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id })
+            }
+            _ => json!({ "behavior": "deny", "message": PLUGIN_DENIED, "toolUseID": tool_use_id }),
+        })
     }
 
     /// `AskUserQuestion`: the questions go to the client in the permission
@@ -1426,6 +1505,9 @@ const READ_HOOK: &str = "orc-read";
 const PROMPT_HOOK: &str = "orc-prompt";
 /// The hook that judges a bot's file tools.
 const FILE_HOOK: &str = "orc-file";
+/// ... and the one that has its plugins' tools ask.
+const PLUGIN_HOOK: &str = "orc-plugin";
+const PLUGIN_DENIED: &str = "The user said no to this. Don't try it again in another way; go on without it, and say it was not done.";
 const FILE_REFUSED: &str = "Files can only be used in this bot's own folder (the working directory); files the user attached can be read too.";
 const BOT_REFUSED: &str = "Bots are not allowed to use this.";
 const READ_REFUSED: &str = "Only files the user attached to this chat can be read.";

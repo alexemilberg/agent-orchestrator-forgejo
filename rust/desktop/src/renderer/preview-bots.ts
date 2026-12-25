@@ -7,7 +7,7 @@ import { BOT_SUGGESTIONS, type Bot, type BotMemory, type BotTask } from "./lib/b
 import type { Chat, createPreviewChats } from "./preview-chats";
 
 type Emit = (type: string, sessionId: string) => void;
-type Kept = Omit<Bot, "unread" | "runningTasks" | "lastMessage" | "session"> & { read: number; chat: Chat };
+type Kept = Omit<Bot, "unread" | "runningTasks" | "waitingTasks" | "lastMessage" | "session"> & { read: number; chat: Chat };
 
 const reply = (status: number, body: unknown): DaemonResponse => ({ status, ok: status < 400, body });
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -15,6 +15,7 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOSt
 export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPreviewChats>, seeded: boolean) {
 	const bots = new Map<string, Kept>();
 	const tasks: BotTask[] = [];
+	const grants = new Set(seeded ? ["mcp__github__add_comment"] : []);
 	const memories = new Map<string, BotMemory[]>();
 	let n = 0;
 
@@ -70,6 +71,7 @@ export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPre
 			...bot,
 			unread: c.messages.some((m) => m.role === "assistant" && m.sequence > read),
 			runningTasks: tasks.filter((t) => t.botId === bot.id && t.state === "running").length,
+			waitingTasks: tasks.filter((t) => t.botId === bot.id && t.state === "running" && t.approvals?.length).length,
 			...(said ? { lastMessage: { role: said.role as "user" | "assistant", text: said.text.slice(0, 300), createdAt: said.createdAt } } : {}),
 			session: chat.view,
 		};
@@ -88,6 +90,10 @@ export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPre
 			const bot = bots.get(id);
 			if (!bot) return reply(404, { error: "not_found", code: "BOT_NOT_FOUND", message: "Unknown bot" });
 			if (sub === "tasks" && req.method === "GET") return reply(200, { tasks: tasks.filter((t) => t.botId === id).reverse() });
+			if (sub === "grants") {
+				if (req.method === "DELETE") grants.delete(taskId!);
+				return reply(200, { grants: [...grants].map((tool) => ({ tool, createdAt: ago(0) })) });
+			}
 			if (sub === "memories") {
 				const kept = memories.get(id) ?? [];
 				const text = (req.body as { text?: string } | undefined)?.text ?? "";

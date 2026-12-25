@@ -2,7 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonInfo, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../shared/daemon-ids";
 import { api } from "./lib/api";
-import { isBotSession, type Bot, type BotMemory, type BotTask } from "./lib/bots";
+import { isBotSession, type Bot, type BotGrant, type BotMemory, type BotTask } from "./lib/bots";
 import type { Schedule, ScheduleRun } from "./lib/schedules";
 import { getBridge } from "./bridge";
 
@@ -632,6 +632,24 @@ export function useBotMemories(botId: string): BotMemoriesState {
 	useDaemonEvents((event) => {
 		if (event.sessionId === botId && event.type === "bot_updated") refresh();
 	});
+	return { ...state, refresh };
+}
+
+export interface BotGrantsState {
+	/** Null until they are here. */
+	grants: BotGrant[] | null;
+	error: string | null;
+	refresh: () => void;
+}
+
+/** What a bot may do without asking. */
+export function useBotGrants(botId: string): BotGrantsState {
+	const [state, setState] = useState<Omit<BotGrantsState, "refresh">>({ grants: null, error: null });
+	const refresh = useCoalescedLoader(async () => {
+		const res = await api.listBotGrants(botId);
+		setState((s) => (res.ok ? { grants: res.data.grants, error: null } : { ...s, error: res.error.message }));
+	}, 100);
+	useEffect(() => refresh(), [botId, refresh]);
 	return { ...state, refresh };
 }
 
