@@ -64,7 +64,7 @@ export interface BotTask {
 }
 
 /** Plugins whose name is not their id with a capital. */
-const PLUGIN_NAMES: Record<string, string> = { github: "GitHub", calendarlink: "Calendar link" };
+const PLUGIN_NAMES: Record<string, string> = { github: "GitHub", calendarlink: "Calendar link", ssh: "Servers" };
 
 /** A plugin's tool in words: `mcp__github__create_issue` is "GitHub: create issue". */
 export function toolLabel(tool: string): string {

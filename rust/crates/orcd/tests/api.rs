@@ -5341,5 +5341,38 @@ async fn a_bots_task_asks_the_user() {
     assert_eq!(status, StatusCode::OK);
     asked("reject").await;
     result(5, "Skipped the edit.").await;
+
+    // A command on a server is shown whole, and never allowed for good.
+    let command = json!({ "server": "nas", "command": "df -h" });
+    send(
+        &d,
+        &id,
+        &format!("permission mcp__ssh__run_command {command}"),
+    )
+    .await;
+    let pending = |c: &Value| {
+        let asks = activities(c, "approval");
+        asks.into_iter().find(|a| a["status"] == "pending").cloned()
+    };
+    let conv = wait_for(&d, &id, "the question", |c| pending(c).is_some()).await;
+    let ask = pending(&conv).unwrap();
+    assert_eq!(ask["summary"], "run a command on nas");
+    assert_eq!(ask["detail"]["preview"], "df -h");
+    assert_eq!(ask["detail"]["options"].as_array().unwrap().len(), 2);
+    let request = ask["requestId"].as_str().unwrap();
+    for (decision, expected) in [
+        ("allow_always", StatusCode::BAD_REQUEST),
+        ("allow", StatusCode::NO_CONTENT),
+    ] {
+        let (status, body) = d
+            .json(
+                reqwest::Method::POST,
+                format!("/sessions/{id}/conversation/approvals/{request}/resolve"),
+                Some(json!({ "decisionId": decision })),
+            )
+            .await;
+        assert_eq!(status, expected, "{decision}: {body}");
+    }
+    assert!(grants().await.is_empty());
     d.stop().await;
 }

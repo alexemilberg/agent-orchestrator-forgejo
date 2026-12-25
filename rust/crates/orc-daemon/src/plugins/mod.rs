@@ -19,6 +19,7 @@ pub mod forgejo;
 pub mod github;
 mod ical;
 mod repos;
+pub mod ssh;
 mod web;
 
 use std::future::Future;
@@ -83,6 +84,11 @@ pub trait Plugin: Send + Sync {
     }
     fn tools(&self) -> &'static [Tool];
     fn describe(&self, tool: &str, args: &Value) -> Option<Described>;
+    /// Whether a tool that writes is one the user cannot allow for good: they
+    /// have to see each call.
+    fn asks_every_time(&self, _tool: &str) -> bool {
+        false
+    }
     /// Why it cannot work on this computer now, and what to do about it.
     fn problem(&self) -> Answer<'_, Option<String>>;
     /// Runs one of [`Self::tools`]: what the agent reads, or what went wrong.
@@ -102,6 +108,7 @@ pub fn all() -> &'static [&'static dyn Plugin] {
         &calendar::CalendarPlugin,
         &calendar::CalendarLinkPlugin,
         &email::EmailPlugin,
+        &ssh::SshPlugin,
     ]
 }
 
@@ -119,6 +126,11 @@ fn split(name: &str) -> Option<(&'static dyn Plugin, &str)> {
 pub fn describe(name: &str, args: &Value) -> Option<Described> {
     let (plugin, tool) = split(name)?;
     plugin.describe(tool, args)
+}
+
+/// Whether `name` is a tool that can never be allowed for good.
+pub fn asks_every_time(name: &str) -> bool {
+    split(name).is_some_and(|(plugin, tool)| plugin.asks_every_time(tool))
 }
 
 /// `GitHub: read issue`, for a step that called `name`.

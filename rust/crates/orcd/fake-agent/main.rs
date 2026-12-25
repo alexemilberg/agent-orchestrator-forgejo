@@ -5,7 +5,8 @@
 //! - contains "edits": reports that many edits (the first number in the
 //!   prompt, else 7) to `src/module_<n>.rs` as `diff` content, without
 //!   writing them; the first file is new;
-//! - contains "permission": asks before an edit, then reports the outcome;
+//! - contains "permission": asks before an edit, then reports the outcome; as
+//!   "permission <tool> <json>" before that call of a plugin's tool;
 //! - contains "slow": streams "tick" every 50 ms until cancelled (10 s max);
 //! - contains "fail": answers the prompt with a JSON-RPC error;
 //! - contains "exit": exits mid-turn, as a crashed agent would;
@@ -522,12 +523,18 @@ impl Agent {
                 { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
             ]);
             let mut meta = json!({});
+            let mut input_of = Value::Null;
             if bot {
                 options.as_array_mut().unwrap().insert(
                     1,
                     json!({ "optionId": "allow_always", "name": "Always allow", "kind": "allow_always" }),
                 );
-                meta = json!({ "orc": { "tool": "mcp__notes__edit_note" } });
+                let asked = prompt.strip_prefix("permission ");
+                let (name, input) = asked
+                    .and_then(|a| a.split_once(' '))
+                    .unwrap_or(("mcp__notes__edit_note", "null"));
+                input_of = serde_json::from_str(input).unwrap_or(Value::Null);
+                meta = json!({ "orc": { "tool": name } });
             }
             let request_id = format!("perm-{}", self.next());
             let (tx, rx) = oneshot::channel();
@@ -536,7 +543,7 @@ impl Agent {
                 "jsonrpc": "2.0", "id": request_id, "method": "session/request_permission",
                 "params": {
                     "sessionId": session,
-                    "toolCall": { "toolCallId": tool, "title": "Edit README.md", "kind": "edit" },
+                    "toolCall": { "toolCallId": tool, "title": "Edit README.md", "kind": "edit", "rawInput": input_of },
                     "options": options,
                     "_meta": meta
                 }

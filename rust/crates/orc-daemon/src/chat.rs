@@ -1434,7 +1434,11 @@ impl Actor {
     }
 
     async fn permission(&mut self, request: orc_acp::PermissionRequest) {
-        let (facts, responder) = request.into_parts();
+        let (mut facts, responder) = request.into_parts();
+        let every_time = facts.tool.as_deref().is_some_and(plugins::asks_every_time);
+        if every_time {
+            facts.options.retain(|o| o.kind != "allow_always");
+        }
         // Questions are never answered for the user, whatever the mode.
         if facts.questions.is_none()
             && let Some(option) = self.auto_approval(&facts)
@@ -1443,6 +1447,7 @@ impl Actor {
             return;
         }
         if let Some(tool) = facts.tool.clone()
+            && !every_time
             && self.is_granted(tool).await
             && let Some(option) = facts.options.iter().find(|o| o.kind == "allow_once")
         {

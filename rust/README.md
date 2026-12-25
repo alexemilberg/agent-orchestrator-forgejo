@@ -535,6 +535,9 @@ send (`detail.preview`).
   password. The servers of the large providers are known. A mail is moved by its number with
   its subject, compared as for the calendar. Connections are encrypted, save to a server on
   the daemon's own computer.
+- **Servers** runs the `ssh` of the daemon's computer, with the keys and names set up there,
+  on the servers the user lists. Status and logs are read with fixed commands. Any other
+  command asks every time: a plugin can say that a tool cannot be allowed for good.
 
 A plugin's tokens are kept in orc's database, which only the user can read on Linux and
 macOS, and are not encrypted. The API never answers them (a field with `secret`); saving a
