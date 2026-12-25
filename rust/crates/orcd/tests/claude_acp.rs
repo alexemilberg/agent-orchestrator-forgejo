@@ -537,10 +537,12 @@ async fn a_plain_chat_reads_nothing_but_its_files() {
 async fn a_bots_plugin_asks() {
     let config = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    for (choice, said) in [
-        ("allow", "Yes. No. "),
-        ("allow_always", "Yes. No. "),
-        ("reject", "No. No. "),
+    for (choice, said, reads) in [
+        ("allow", "Yes. No. ", json!([])),
+        ("allow_always", "Yes. No. ", json!([])),
+        ("reject", "No. No. ", json!([])),
+        // It only reads: nobody is asked.
+        ("reject", "Yes. No. ", json!(["mcp__notes__add"])),
     ] {
         let mut agent = Agent::start(config.path());
         agent
@@ -555,7 +557,7 @@ async fn a_bots_plugin_asks() {
                 json!({
                     "cwd": work.path().to_string_lossy(),
                     "mcpServers": [{ "name": "notes", "command": "notes", "args": [], "env": [] }],
-                    "_meta": { "orc": { "profile": "botTask" } },
+                    "_meta": { "orc": { "profile": "botTask", "allowedTools": reads } },
                 }),
             )
             .await;
@@ -585,7 +587,11 @@ async fn a_bots_plugin_asks() {
                 agent.seen.push(message);
             }
         }
-        assert_eq!(asked, [json!("mcp__notes__add")]);
+        if reads == json!([]) {
+            assert_eq!(asked, [json!("mcp__notes__add")]);
+        } else {
+            assert!(asked.is_empty(), "{asked:?}");
+        }
         let text: String = agent
             .take_updates()
             .iter()

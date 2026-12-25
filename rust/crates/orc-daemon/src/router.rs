@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, FromRef, State};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
 use orc_store::Store;
@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use crate::accounts::{self, Accounts};
 use crate::attachments;
 use crate::auth::{self, Auth};
-use crate::bot_memory;
 use crate::bots::{self, Bots};
 use crate::envelope::ApiError;
 use crate::events;
@@ -29,6 +28,7 @@ use crate::pull_requests::{self, PullRequests};
 use crate::schedules::{self, Schedules};
 use crate::sessions::{self, Sessions};
 use crate::{agent_tools, clone, fs_dirs};
+use crate::{bot_memory, bot_plugins};
 
 /// Service name reported by the probes; the Go daemon reports its own.
 pub const SERVICE_NAME: &str = "orcd";
@@ -293,6 +293,11 @@ pub fn build(
                 .delete(bots::delete_handler),
         )
         .route("/bots/{id}/tasks", get(bots::tasks_handler))
+        .route("/bots/{id}/plugins", get(bot_plugins::list_handler))
+        .route(
+            "/bots/{id}/plugins/{plugin}",
+            put(bot_plugins::put_handler).delete(bot_plugins::delete_handler),
+        )
         .route("/bots/{id}/grants", get(bots::grants_handler))
         .route("/bots/{id}/grants/{tool}", delete(bots::revoke_handler))
         .route(

@@ -14,6 +14,7 @@
 //! - starts with "tool ": calls a tool of the session's first MCP server
 //!   (`tool <name> [<pull_request argument>]`, or its arguments as a JSON
 //!   object) and replies with its answer;
+//! - starts with "plugin ": the same with the session's last MCP server;
 //! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
 //!   and `config_option_update` to `default`), as Claude Code does;
 //! - anything else: a thought, a file read, then streamed text echoing the
@@ -350,6 +351,16 @@ impl Agent {
         self.cancelled.store(false, Ordering::SeqCst);
         if persona().saves_on_prompt {
             remember(&session);
+        }
+        if let Some(call) = prompt.strip_prefix("plugin ") {
+            let servers = self
+                .with_settings(&session, |s| s.mcp_servers.clone())
+                .await;
+            let last = servers.as_array().and_then(|s| s.last()).cloned();
+            let reply = call_tool(&last.unwrap_or_default(), call).await;
+            self.text(&session, "agent_message_chunk", &reply).await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
         }
         if let Some(call) = prompt.strip_prefix("tool ") {
             let servers = self

@@ -248,15 +248,22 @@ pub fn chat_session_meta(harness: Harness, files: &Path) -> Option<Value> {
 
 /// The same for a bot (`profile` is `bot`) or its background task
 /// (`botTask`): the web, and files in its own folder. `instructions` say who
-/// it is and how it should work.
+/// it is and how it should work; `reading` are the plugins' tools it may use
+/// without asking the user.
 pub fn bot_session_meta(
     harness: Harness,
     profile: &str,
     files: &Path,
     instructions: &str,
+    reading: &[String],
 ) -> Option<Value> {
     supports_chat(harness).then(|| {
-        json!({ "orc": { "profile": profile, "filesDir": files, "instructions": instructions } })
+        json!({ "orc": {
+            "profile": profile,
+            "filesDir": files,
+            "instructions": instructions,
+            "allowedTools": reading,
+        } })
     })
 }
 

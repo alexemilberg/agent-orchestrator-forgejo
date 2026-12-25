@@ -140,7 +140,8 @@ Bots mode sits beside Code and Chat. Its rows are two lines (48px): the bot's av
 - The user's bubble takes the primary fill and the bot's takes the card surface; events such as a finished task are centred muted lines.
 - A background task is a card in the chat where the bot started it: status icon, title, and one line that says its current step, then how it ended. Clicking it opens its work in the right rail, which holds only the bot's routines and tasks and peeks from the edge like a chat's. The bot's face, name, job and instructions are edited in a dialog, opened from its name in the header or its row's menu. The bot's own steps fold away as in chats, and steps that only handled tasks are left out, since the card shows them. A routine's run has no card: only its result shows, as the finished-task line and what the bot says of it. When the bot changes its own memory or routines, one centred muted line says so and opens them.
 - What a background task asks is answered in the bot's chat: the approval card stands at the end of the conversation, under the task's title. Until then the task has an amber question mark and "Needs your OK", and so does the bot's row, with its amber dot.
-- The bot's dialog has three tabs: Profile, Memory and Permissions (what was answered with Always allow). Profile has Cancel and Save; the others save each change at once, so they have only the ✕.
+- An approval that would send a text shows all of it, in a scrolling block under what it asks, so nothing is allowed unseen.
+- The bot's dialog has four tabs: Profile, Plugins, Memory and Permissions (what was answered with Always allow). Profile has Cancel and Save; the others save each change at once, so they have only the ✕.
 
 ## 5. Operational state and color
 

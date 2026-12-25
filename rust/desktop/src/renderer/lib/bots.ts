@@ -63,11 +63,28 @@ export interface BotTask {
 	finishedAt?: string;
 }
 
-/** A plugin's tool in words: `mcp__github__create_issue` is "Github: create issue". */
+/** Plugins whose name is not their id with a capital. */
+const PLUGIN_NAMES: Record<string, string> = { github: "GitHub" };
+
+/** A plugin's tool in words: `mcp__github__create_issue` is "GitHub: create issue". */
 export function toolLabel(tool: string): string {
 	const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? [];
 	if (!server || !name) return tool;
-	return `${server[0]!.toUpperCase()}${server.slice(1)}: ${name.replaceAll("_", " ")}`;
+	return `${PLUGIN_NAMES[server] ?? server[0]!.toUpperCase() + server.slice(1)}: ${name.replaceAll("_", " ")}`;
+}
+
+/** A set of tools a bot can be given, and what this bot has of it. */
+export interface BotPlugin {
+	id: string;
+	name: string;
+	about: string;
+	/** What the user fills in for it. */
+	fields: { id: string; label: string; placeholder: string; help: string }[];
+	added: boolean;
+	/** By field id, on one the bot has. */
+	settings?: Record<string, string>;
+	/** Why it does not work on the bot's computer now. */
+	problem?: string;
 }
 
 /** A tool the user lets a bot use without asking. */

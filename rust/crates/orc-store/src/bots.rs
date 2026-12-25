@@ -132,6 +132,8 @@ pub fn update(conn: &Connection, bot: &BotRecord) -> Result<()> {
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM bot_memories WHERE bot_id = ?1", [id])
         .context("delete the bot's memory")?;
+    conn.execute("DELETE FROM bot_plugins WHERE bot_id = ?1", [id])
+        .context("delete the bot's plugins")?;
     conn.execute("DELETE FROM bot_grants WHERE bot_id = ?1", [id])
         .context("delete the bot's grants")?;
     conn.execute("DELETE FROM bot_tasks WHERE bot_id = ?1", [id])
@@ -358,6 +360,51 @@ pub fn running_tasks(conn: &Connection, bot_id: &str) -> Result<i64> {
         |r| r.get(0),
     )
     .context("count running tasks")
+}
+
+/// Every bot's plugins: the bot, the plugin and its settings.
+pub fn all_plugins(conn: &Connection) -> Result<Vec<(String, String, String)>> {
+    let mut stmt =
+        conn.prepare("SELECT bot_id, plugin, settings FROM bot_plugins ORDER BY bot_id, plugin")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list the bots' plugins")
+}
+
+/// The settings of a bot's plugin, if it has it.
+pub fn plugin(conn: &Connection, bot_id: &str, plugin: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT settings FROM bot_plugins WHERE bot_id = ?1 AND plugin = ?2",
+        [bot_id, plugin],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("a bot's plugin")
+}
+
+pub fn put_plugin(
+    conn: &Connection,
+    bot_id: &str,
+    plugin: &str,
+    settings: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO bot_plugins (bot_id, plugin, settings, created_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (bot_id, plugin) DO UPDATE SET settings = excluded.settings",
+        params![bot_id, plugin, settings, format_time(now)],
+    )
+    .context("give a bot a plugin")?;
+    Ok(())
+}
+
+pub fn delete_plugin(conn: &Connection, bot_id: &str, plugin: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM bot_plugins WHERE bot_id = ?1 AND plugin = ?2",
+        [bot_id, plugin],
+    )
+    .context("take a plugin from a bot")?;
+    Ok(())
 }
 
 /// How many of a bot's tasks wait for the user to say yes or no.

@@ -132,7 +132,8 @@ describe("the chat", () => {
 	});
 
 	it("puts a plugin's tool in words", () => {
-		expect(toolLabel("mcp__github__create_issue")).toBe("Github: create issue");
+		expect(toolLabel("mcp__github__create_issue")).toBe("GitHub: create issue");
+		expect(toolLabel("mcp__notes__add")).toBe("Notes: add");
 		expect(toolLabel("Bash")).toBe("Bash");
 	});
 

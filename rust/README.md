@@ -108,6 +108,8 @@ are listed in this file.
 | `POST /api/v1/bots` | token | Rust-only: `{name, role?, instructions?, color?, shape?}` → 201 `{bot}` |
 | `GET /api/v1/bots/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{bot}`; `PATCH` takes the same fields, `pinned` and `readSequence` (how far the user has read; it only moves forward) → `{bot}`; `DELETE` ends the bot and its tasks and removes its folder |
 | `GET /api/v1/bots/{id}/tasks` | token | Rust-only: `{tasks: [{id, botId, title, instructions, state, createdAt, finishedAt?, result?, step?, approvals?}]}`, newest first; `state` is `running`, `completed`, `failed` or `stopped` |
+| `GET /api/v1/bots/{id}/plugins` | token | Rust-only: `{plugins: [{id, name, about, fields, added, settings?, problem?}]}`: every plugin there is, with the bot's `settings` if it has it, and why it cannot work here (`problem`) |
+| `PUT /api/v1/bots/{id}/plugins/{plugin}`, `DELETE` | token | Rust-only: `{settings}` gives the bot the plugin or changes it; `DELETE` takes it away with its grants |
 | `GET /api/v1/bots/{id}/grants` | token | Rust-only: `{grants: [{tool, createdAt}]}`: what the bot may use without asking |
 | `DELETE /api/v1/bots/{id}/grants/{tool}` | token | Rust-only: has it ask again |
 | `GET /api/v1/bots/{id}/memories`, `POST` | token | Rust-only: `{memories: [{id, text, createdAt, updatedAt}]}`, oldest first; `POST` takes `{text}` → 201 `{memory}` |
@@ -512,9 +514,17 @@ Bots run Claude Code only, with web search, web fetch and its file tools
 (`orc-claude/src/fence.rs`) keeps the file tools in the bot's folder; files the
 user attached can be read. Whatever else of Claude Code's own asks is refused, never put to the user.
 
-Tools of any MCP server but orc's own (plugins) **ask first**. The driver names the
-tool in the request (`_meta.orc.tool`), whatever the user's Claude Code settings
-allow. A task's open questions are in its `approvals` (activities, answered at
+**Plugins** (`orc-daemon/src/plugins`) are sets of tools the user gives one bot. Each
+is an MCP server of its agents', named by the plugin's id and answered by the
+daemon. A tool that only reads runs at once (`_meta.orc.allowedTools` tells the
+driver which do); any other **asks first**, whatever the user's Claude Code settings
+allow, and the request says in words what it would do, with the whole text it would
+send (`detail.preview`).
+
+- **GitHub** uses the `gh` login of the daemon's computer, on github.com only. It can be
+  limited to some repositories, which the daemon checks on every call.
+
+A task's open questions are in its `approvals` (activities, answered at
 `/sessions/{taskId}/conversation/approvals/…`), and the bot's `waitingTasks` counts
 the tasks that have any; the app shows them in the bot's chat. "Always allow" is
 remembered for that bot and its tasks (`GET /bots/{id}/grants`) until it is taken back.

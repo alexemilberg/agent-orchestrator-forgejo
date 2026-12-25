@@ -101,6 +101,8 @@ pub struct Sessions {
     end_lock: tokio::sync::Mutex<()>,
     /// Set once the daemon listens: agents started before get no tools.
     agent_tools: OnceLock<AgentTools>,
+    /// See [`Self::set_bot_plugins`].
+    bot_plugins: Mutex<HashMap<String, Vec<String>>>,
     me: Weak<Sessions>,
 }
 
@@ -330,6 +332,7 @@ impl Sessions {
             stop: watch::channel(false).0,
             end_lock: tokio::sync::Mutex::new(()),
             agent_tools: OnceLock::new(),
+            bot_plugins: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -350,6 +353,11 @@ impl Sessions {
     /// Gives the agents of coding chats started from now on orc's own tools.
     pub fn set_agent_tools(&self, tools: AgentTools) {
         let _ = self.agent_tools.set(tools);
+    }
+
+    /// The plugins each bot has, for its agents started from now on.
+    pub(crate) fn set_bot_plugins(&self, plugins: HashMap<String, Vec<String>>) {
+        *self.bot_plugins.lock().expect("plugins lock") = plugins;
     }
 
     pub(crate) fn agent_tools(&self) -> Option<&AgentTools> {
@@ -461,6 +469,22 @@ impl Sessions {
         if let Err(err) = std::fs::create_dir_all(&files) {
             tracing::warn!(session = %session.id, error = %err, "could not create the chat's attachments folder");
         }
+        let bot = match task_owner(session) {
+            Some(bot) if is_bot_task(session) => bot,
+            _ => &session.id,
+        };
+        let plugins = self.bot_plugins.lock().expect("plugins lock");
+        let plugins = plugins.get(bot).cloned().unwrap_or_default();
+        let reading = crate::plugins::reading_tools(plugins.iter());
+        let mut mcp_servers = Vec::new();
+        if let (Some(tools), Ok(orcd)) = (self.agent_tools(), self.agents.orcd()) {
+            if !is_chat(session) && !is_bot_task(session) {
+                mcp_servers.push(tools.server(orcd.clone(), &session.id));
+            }
+            for plugin in &plugins {
+                mcp_servers.push(tools.plugin_server(orcd.clone(), &session.id, plugin));
+            }
+        }
         chat::AgentLaunch {
             harness,
             spec: self
@@ -469,18 +493,13 @@ impl Sessions {
             session_meta: if is_chat(session) {
                 agent::chat_session_meta(harness, &files)
             } else if is_bot(session) {
-                agent::bot_session_meta(harness, "bot", &files, &session.instructions)
+                agent::bot_session_meta(harness, "bot", &files, &session.instructions, &reading)
             } else if is_bot_task(session) {
-                agent::bot_session_meta(harness, "botTask", &files, &session.instructions)
+                agent::bot_session_meta(harness, "botTask", &files, &session.instructions, &reading)
             } else {
                 agent::session_meta(harness, mode, &files)
             },
-            mcp_servers: self
-                .agent_tools()
-                .filter(|_| !is_chat(session) && !is_bot_task(session))
-                .and_then(|tools| Some(tools.server(self.agents.orcd().ok()?, &session.id)))
-                .into_iter()
-                .collect(),
+            mcp_servers,
         }
     }
 

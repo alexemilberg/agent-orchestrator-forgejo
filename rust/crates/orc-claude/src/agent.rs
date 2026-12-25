@@ -222,6 +222,8 @@ struct Session {
     /// Who a bot is (`_meta.orc.instructions`).
     instructions: String,
     mcp_servers: Vec<cli::McpServer>,
+    /// The plugins' tools a bot uses without asking (`_meta.orc.allowedTools`).
+    allowed_tools: Vec<String>,
     /// The chat's attached files (`_meta.orc.filesDir`).
     files_dir: Option<PathBuf>,
     conn: Arc<Conn>,
@@ -261,6 +263,12 @@ impl Session {
             profile: cli::Profile::from_meta(meta),
             instructions: orc["instructions"].as_str().unwrap_or("").to_string(),
             mcp_servers,
+            allowed_tools: orc["allowedTools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect(),
             files_dir: orc["filesDir"]
                 .as_str()
                 .filter(|d| Path::new(d).is_absolute())
@@ -323,7 +331,8 @@ impl Session {
     }
 
     /// Whether a bot's tool is one of a plugin's: a tool server of the session
-    /// other than orc's own. Those act on the world outside, so the user is asked.
+    /// other than orc's own. Those act on the world outside, so the user is
+    /// asked, but for the ones that only read.
     fn is_plugin_tool(&self, tool: &str) -> bool {
         self.profile.is_bot()
             && self.mcp_servers.iter().any(|server| {
@@ -905,9 +914,10 @@ impl Session {
             // those were made for coding.
             let tool = request["input"]["tool_name"].as_str().unwrap_or("");
             let answer = if self.is_plugin_tool(tool) {
+                let reads = self.allowed_tools.iter().any(|t| t == tool);
                 json!({ "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
-                    "permissionDecision": "ask",
+                    "permissionDecision": if reads { "allow" } else { "ask" },
                 } })
             } else {
                 json!({})
@@ -983,10 +993,11 @@ impl Session {
         }
         // What a bot may do is settled up front, but for what its plugins do:
         // anything else that asks (a rule of the user's own, say) is refused.
-        if self.is_plugin_tool(name) {
+        if self.is_plugin_tool(name) && !self.allowed_tools.iter().any(|t| t == name) {
             return self.ask_plugin(name, input, &tool_use_id).await;
         }
-        if self.profile.is_bot() && !self.in_bot_folder(name, &input) {
+        if self.profile.is_bot() && !self.is_plugin_tool(name) && !self.in_bot_folder(name, &input)
+        {
             let message = if fence::is_file_tool(name) {
                 FILE_REFUSED
             } else {

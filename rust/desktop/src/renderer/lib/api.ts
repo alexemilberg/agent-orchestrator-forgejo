@@ -20,7 +20,7 @@ import type {
 } from "../../shared/bridge";
 import { LOCAL_DAEMON, qualify, splitQualified } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
-import type { Bot, BotFields, BotGrant, BotMemory, BotTask } from "./bots";
+import type { Bot, BotFields, BotGrant, BotMemory, BotPlugin, BotTask } from "./bots";
 import { localTimezone, type Schedule, type ScheduleFields, type ScheduleRun } from "./schedules";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -44,7 +44,7 @@ export interface Attached {
 	files?: string[];
 }
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 async function call<T>(daemonId: string, method: Method, path: string, body?: unknown): Promise<ApiResult<T>> {
 	const res = await getBridge().request<T | ApiErrorBody>(daemonId, { method, path, body });
@@ -255,6 +255,20 @@ export const api = {
 	stopBotTask: (bot: string, task: string) => {
 		const { daemonId, id } = target(bot);
 		return call<unknown>(daemonId, "POST", `${botPath(id)}/tasks/${encodeURIComponent(target(task).id)}/stop`);
+	},
+	/** Every plugin there is, and what this bot has of each. */
+	listBotPlugins: (qualified: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<{ plugins: BotPlugin[] }>(daemonId, "GET", `${botPath(id)}/plugins`);
+	},
+	/** Gives the bot a plugin, or changes the settings of one it has. */
+	putBotPlugin: (qualified: string, plugin: string, settings: Record<string, string>) => {
+		const { daemonId, id } = target(qualified);
+		return call<unknown>(daemonId, "PUT", `${botPath(id)}/plugins/${plugin}`, { settings });
+	},
+	deleteBotPlugin: (qualified: string, plugin: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<unknown>(daemonId, "DELETE", `${botPath(id)}/plugins/${plugin}`);
 	},
 	/** What the bot and its tasks may do without asking. */
 	listBotGrants: (qualified: string) => {

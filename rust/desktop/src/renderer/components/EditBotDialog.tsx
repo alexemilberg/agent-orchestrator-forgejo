@@ -3,15 +3,16 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tab, TabStrip } from "@/components/ui/tab";
-import { useBotGrants, useBotMemories } from "../hooks";
+import { useBotGrants, useBotMemories, useBotPlugins } from "../hooks";
 import { api } from "../lib/api";
 import { botLook, MAX_BOT_INSTRUCTIONS, MAX_BOT_NAME, MAX_BOT_ROLE, type Bot } from "../lib/bots";
 import { BotAvatar } from "./BotAvatar";
 import { botTextareaClass, LookPicker } from "./BotFields";
 import { BotGrants } from "./BotGrants";
 import { BotMemories } from "./BotMemory";
+import { BotPlugins } from "./BotPlugins";
 
-export type BotDialogView = "details" | "memory" | "permissions";
+export type BotDialogView = "details" | "plugins" | "memory" | "permissions";
 
 /** A bot's face, name, job and instructions, and what it remembers; open while `bot` is set. */
 export function EditBotDialog({ bot, view = "details", onClose }: { bot: Bot | null; /** What it opens on. */ view?: BotDialogView; onClose: () => void }) {
@@ -28,6 +29,8 @@ function Views({ bot, first, onClose }: { bot: Bot; first: BotDialogView; onClos
 	const [view, setView] = useState(first);
 	const memory = useBotMemories(bot.id);
 	const grants = useBotGrants(bot.id);
+	const plugins = useBotPlugins(bot.id);
+	const added = plugins.plugins?.filter((p) => p.added).length ?? 0;
 	return (
 		// The profile has Cancel, so only the others need the ✕.
 		<DialogContent className="max-h-[calc(100vh-4rem)] max-w-md overflow-y-auto" aria-describedby={undefined} showCloseButton={view !== "details"}>
@@ -39,11 +42,19 @@ function Views({ bot, first, onClose }: { bot: Bot; first: BotDialogView; onClos
 					<Tab active={view === "details"} onSelect={() => setView("details")}>
 						Profile
 					</Tab>
+					<Tab active={view === "plugins"} onSelect={() => setView("plugins")}>
+						Plugins
+						{added > 0 ? <span className="font-mono text-caption text-passive tabular-nums">{added}</span> : null}
+					</Tab>
 					<Tab active={view === "memory"} onSelect={() => setView("memory")}>
 						Memory
 						{memory.memories?.length ? <span className="font-mono text-caption text-passive tabular-nums">{memory.memories.length}</span> : null}
 					</Tab>
-					<Tab active={view === "permissions"} onSelect={() => setView("permissions")}>
+					<Tab active={view === "permissions"} onSelect={() => {
+							// Removing a plugin takes its permissions along.
+							grants.refresh();
+							setView("permissions");
+						}}>
 						Permissions
 						{grants.grants?.length ? <span className="font-mono text-caption text-passive tabular-nums">{grants.grants.length}</span> : null}
 					</Tab>
@@ -52,6 +63,11 @@ function Views({ bot, first, onClose }: { bot: Bot; first: BotDialogView; onClos
 			<div role="tabpanel" aria-label="Profile" hidden={view !== "details"}>
 				<Fields bot={bot} onClose={onClose} />
 			</div>
+			{view === "plugins" ? (
+				<div role="tabpanel" aria-label="Plugins">
+					<BotPlugins bot={bot} state={plugins} />
+				</div>
+			) : null}
 			{view === "memory" ? (
 				<div role="tabpanel" aria-label="Memory">
 					<BotMemories bot={bot} state={memory} />

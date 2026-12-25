@@ -437,6 +437,8 @@ export interface ConversationActivity {
 		text?: string;
 		options?: ApprovalOption[];
 		decision?: string;
+		/** Rust-only: on a bot's approval, the whole text it would send. */
+		preview?: string;
 		/** Rust-only: set on an approval where the agent asks the user to choose answers (Claude Code's AskUserQuestion). */
 		questions?: AgentQuestion[];
 		/** Rust-only: the answers sent with the decision, question text → answer(s). */

@@ -5192,6 +5192,70 @@ async fn a_bot_makes_its_own_routines() {
     d.stop().await;
 }
 
+/// The user gives a bot a plugin, and takes it back.
+#[tokio::test]
+async fn a_bot_gets_a_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/bots/{id}/plugins");
+    let github = || async {
+        let (status, body) = d.json(reqwest::Method::GET, path.clone(), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let all = body["plugins"].as_array().unwrap().clone();
+        all.into_iter().find(|p| p["id"] == "github").unwrap()
+    };
+    let put = |plugin: &str, repos: &str| {
+        d.json(
+            reqwest::Method::PUT,
+            format!("{path}/{plugin}"),
+            Some(json!({ "settings": { "repos": repos } })),
+        )
+    };
+    assert_eq!(github().await["added"], false);
+    let (status, body) = put("github", "not a repo").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "PLUGIN_SETTINGS_INVALID");
+    let (status, _) = put("nothing", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The bot's agent runs already, and gets the plugin all the same.
+    send(&d, &id, "hello").await;
+    wait_for(&d, &id, "the first turn", |c| all_done(c, 1)).await;
+    let (status, body) = put("github", "acme/app").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(github().await["settings"]["repos"], "acme/app");
+
+    // Refused before GitHub is asked anything.
+    let call = json!({ "repo": "acme/secret", "number": "1" });
+    let call = format!("plugin read_issue {call}");
+    send(&d, &id, &call).await;
+    let conv = wait_for(&d, &id, "the plugin's answer", |c| all_done(c, 2)).await;
+    let said = texts(&conv, "assistant").last().unwrap().clone();
+    assert!(
+        said.contains("11 tools, error true: The user has not given you acme/secret."),
+        "{said}"
+    );
+    // A task has it too.
+    let start = json!({ "title": "Look", "instructions": call });
+    send(&d, &id, &format!("tool start_task {start}")).await;
+    let conv = wait_for(&d, &id, "the task's result", |c| results(c).len() == 1).await;
+    assert!(
+        results(&conv)[0].contains("has not given you acme/secret"),
+        "{:?}",
+        results(&conv)
+    );
+
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("{path}/github"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(github().await["added"], false);
+    d.stop().await;
+}
+
 /// A task that has to ask shows its question to the bot's user; "always" is
 /// remembered for the bot, until it is taken back.
 #[tokio::test]

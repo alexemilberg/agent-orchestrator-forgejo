@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use crate::auth;
 use crate::bots::{self, Bots};
 use crate::envelope::ApiError;
+use crate::plugins::{self, Plugin};
 use crate::pull_requests::{AttachInput, PullRequests};
 use crate::schedules::Schedules;
 use crate::sessions::Sessions;
@@ -76,13 +77,22 @@ impl AgentTools {
 
     /// How the chat's agent starts its tools.
     pub fn server(&self, orcd: PathBuf, session_id: &str) -> McpServer {
+        self.named(SERVER_NAME, orcd, session_id)
+    }
+
+    /// The same for a plugin of a bot's. Its key says which plugin it opens.
+    pub fn plugin_server(&self, orcd: PathBuf, session_id: &str, plugin: &str) -> McpServer {
+        self.named(plugin, orcd, &format!("{session_id}/{plugin}"))
+    }
+
+    fn named(&self, name: &str, orcd: PathBuf, opens: &str) -> McpServer {
         McpServer {
-            name: SERVER_NAME.into(),
+            name: name.into(),
             command: orcd,
             args: vec!["mcp".into()],
             env: vec![
                 (URL_ENV.into(), self.url.clone()),
-                (KEY_ENV.into(), self.key(session_id)),
+                (KEY_ENV.into(), self.key(opens)),
             ],
         }
     }
@@ -111,6 +121,15 @@ pub async fn handler(
         Ok(message) => message,
         Err(e) => return ApiError::invalid_json(&e).into_response(),
     };
+    if let Some((session_id, plugin)) = session_id.split_once('/') {
+        let Some(plugin) = plugins::find(plugin) else {
+            return ApiError::unauthorized().into_response();
+        };
+        return match answer(Set::Plugin(&bots, plugin), session_id, &message).await {
+            Some(answer) => Json(answer).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        };
+    }
     let set = match sessions.is_bot(session_id).await {
         Ok(true) => Set::Bot(&bots, &schedules),
         Ok(false) => Set::Code(&prs),
@@ -127,6 +146,7 @@ pub async fn handler(
 enum Set<'a> {
     Code(&'a PullRequests),
     Bot(&'a Bots, &'a Schedules),
+    Plugin(&'a Bots, &'a dyn Plugin),
 }
 
 /// The answer to one JSON-RPC message; `None` for a notification.
@@ -149,9 +169,18 @@ async fn answer(set: Set<'_>, session_id: &str, message: &Value) -> Option<Value
             Set::Bot(..) => {
                 json!([bots::tools(), bot_memory::tools(), bot_routines::tools()].concat())
             }
+            Set::Plugin(_, plugin) => json!(plugins::listed(plugin)),
         } })),
         "tools/call" => match set {
             Set::Code(prs) => call(prs, session_id, params).await,
+            Set::Plugin(bots, plugin) => {
+                let name = params["name"].as_str().unwrap_or("");
+                let done = bots
+                    .call_plugin(session_id, plugin, name, &params["arguments"])
+                    .await;
+                let failed = done.is_err();
+                Ok(told(done.unwrap_or_else(|e| e), failed))
+            }
             Set::Bot(bots, schedules) => {
                 let name = params["name"].as_str().unwrap_or("");
                 let args = &params["arguments"];

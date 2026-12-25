@@ -15,6 +15,8 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOSt
 export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPreviewChats>, seeded: boolean) {
 	const bots = new Map<string, Kept>();
 	const tasks: BotTask[] = [];
+	/** The GitHub plugin's setting; null: no bot has it. */
+	let repos: string | null = seeded ? "acme/app, acme/web" : null;
 	const grants = new Set(seeded ? ["mcp__github__add_comment"] : []);
 	const memories = new Map<string, BotMemory[]>();
 	let n = 0;
@@ -59,6 +61,16 @@ export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPre
 		const running = addTask(bot, "Find installers and prices", "Find local installers and what they charge.", "running", 5, { step: "Searching the web for installation prices" });
 		talk(running.conv, 5, "Find local installers and what they charge.", null, "Searching the web for installation prices");
 		running.conv.controller = "busy";
+		// `?asks`: that task waits for a yes.
+		if (new URLSearchParams(location.search).has("asks")) {
+			const options = [
+				{ id: "allow", name: "Allow", kind: "allow_once" },
+				{ id: "allow_always", name: "Always allow", kind: "allow_always" },
+				{ id: "reject", name: "Deny", kind: "reject_once" },
+			];
+			const preview = "The installer page lists **two** prices for the same job.\n\nSteps:\n1. Open the price page\n2. Compare it with the quote";
+			tasks.at(-1)!.approvals = [{ kind: "activity", id: "ask", sequence: 1, revision: 1, activityKind: "approval", status: "pending", summary: "open an issue in acme/app: Two prices for one job", createdAt: ago(1), requestId: "ask", detail: { options, preview } }];
+		}
 		bot.read = c.latestSequence;
 		const second = add({ ...redline, ...redline!.look }, ago(1500));
 		talk(second.chat.conv, 1450, "Shorten this: we are writing to inform you that the office will be closed.", "**The office is closed.**\n\nI cut the lead-in: the reader needs only the news.");
@@ -90,6 +102,13 @@ export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPre
 			const bot = bots.get(id);
 			if (!bot) return reply(404, { error: "not_found", code: "BOT_NOT_FOUND", message: "Unknown bot" });
 			if (sub === "tasks" && req.method === "GET") return reply(200, { tasks: tasks.filter((t) => t.botId === id).reverse() });
+			if (sub === "plugins") {
+				if (req.method === "PUT") repos = (req.body as { settings: { repos: string } }).settings.repos;
+				if (req.method === "DELETE") repos = null;
+				const fields = [{ id: "repos", label: "Repositories", placeholder: "owner/name, owner/other", help: "Leave it empty for every repository your GitHub login can see." }];
+				const about = "Read issues, pull requests, code and checks. Asks before it comments, reviews or opens issues.";
+				return reply(200, { plugins: [{ id: "github", name: "GitHub", about, fields, added: repos !== null, ...(repos === null ? {} : { settings: { repos } }) }] });
+			}
 			if (sub === "grants") {
 				if (req.method === "DELETE") grants.delete(taskId!);
 				return reply(200, { grants: [...grants].map((tool) => ({ tool, createdAt: ago(0) })) });

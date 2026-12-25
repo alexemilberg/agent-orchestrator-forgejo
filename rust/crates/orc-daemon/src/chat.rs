@@ -42,7 +42,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{commands, diff_stats, file_diff};
+use crate::{commands, diff_stats, file_diff, plugins};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::agent::Harness;
@@ -1476,6 +1476,21 @@ impl Actor {
         if let Some(questions) = &facts.questions {
             detail["questions"] = questions.clone();
         }
+        // The user judges by what it does, not by the tool's name.
+        let input = facts.tool_call.raw_input.as_ref().unwrap_or(&Value::Null);
+        let described = facts
+            .tool
+            .as_deref()
+            .and_then(|t| plugins::describe(t, input));
+        let summary = match described {
+            Some(described) => {
+                if !described.text.is_empty() {
+                    detail["preview"] = json!(described.text);
+                }
+                described.summary
+            }
+            None => summary,
+        };
         self.approvals.insert(
             request_id.clone(),
             Approval {
@@ -1580,11 +1595,16 @@ fn close_thought(c: &Connection, thought: Option<String>) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// A step's title, with a plugin's tool in words.
+fn titled(title: &str) -> String {
+    plugins::label(title).unwrap_or_else(|| title.to_string())
+}
+
 fn insert_tool(c: &Connection, session: &str, turn: &str, call: &ToolCall) -> anyhow::Result<()> {
     let summary = if call.title.trim().is_empty() {
         "Tool call".to_string()
     } else {
-        call.title.clone()
+        titled(&call.title)
     };
     conversation::insert_activity(
         c,
@@ -1657,7 +1677,11 @@ fn update_tool(
                 .status
                 .as_deref()
                 .map(|s| tool_status(Some(s)).to_string()),
-            summary: change.title.clone().filter(|t| !t.trim().is_empty()),
+            summary: change
+                .title
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .map(titled),
             detail: Some(detail),
         },
         Utc::now(),

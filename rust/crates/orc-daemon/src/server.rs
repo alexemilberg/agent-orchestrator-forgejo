@@ -75,6 +75,7 @@ pub async fn serve(
     // Chats marked done end once their time comes, also those due while the daemon was down.
     sessions.spawn_end_sweeper();
     let bots = crate::bots::Bots::new(store.clone(), sessions.clone());
+    bots.load_plugins().await?;
     let schedules = crate::schedules::Schedules::new(store.clone(), sessions.clone(), bots.clone());
 
     let token = match opts.token {

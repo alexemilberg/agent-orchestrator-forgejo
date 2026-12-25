@@ -2,7 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonInfo, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../shared/daemon-ids";
 import { api } from "./lib/api";
-import { isBotSession, type Bot, type BotGrant, type BotMemory, type BotTask } from "./lib/bots";
+import { isBotSession, type Bot, type BotGrant, type BotMemory, type BotPlugin, type BotTask } from "./lib/bots";
 import type { Schedule, ScheduleRun } from "./lib/schedules";
 import { getBridge } from "./bridge";
 
@@ -648,6 +648,24 @@ export function useBotGrants(botId: string): BotGrantsState {
 	const refresh = useCoalescedLoader(async () => {
 		const res = await api.listBotGrants(botId);
 		setState((s) => (res.ok ? { grants: res.data.grants, error: null } : { ...s, error: res.error.message }));
+	}, 100);
+	useEffect(() => refresh(), [botId, refresh]);
+	return { ...state, refresh };
+}
+
+export interface BotPluginsState {
+	/** Null until they are here. */
+	plugins: BotPlugin[] | null;
+	error: string | null;
+	refresh: () => void;
+}
+
+/** The plugins there are, and which of them a bot has. */
+export function useBotPlugins(botId: string): BotPluginsState {
+	const [state, setState] = useState<Omit<BotPluginsState, "refresh">>({ plugins: null, error: null });
+	const refresh = useCoalescedLoader(async () => {
+		const res = await api.listBotPlugins(botId);
+		setState((s) => (res.ok ? { plugins: res.data.plugins, error: null } : { ...s, error: res.error.message }));
 	}, 100);
 	useEffect(() => refresh(), [botId, refresh]);
 	return { ...state, refresh };

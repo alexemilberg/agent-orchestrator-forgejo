@@ -326,6 +326,16 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (bot_id, tool)
     );
     "#,
+    // 22: the plugins a bot has, with what the user filled in for each (JSON).
+    r#"
+    CREATE TABLE bot_plugins (
+        bot_id      TEXT NOT NULL,
+        plugin      TEXT NOT NULL,
+        settings    TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (bot_id, plugin)
+    );
+    "#,
 ];
 
 /// The schema version this build writes.
