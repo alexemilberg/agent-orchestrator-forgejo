@@ -22,6 +22,7 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use chrono::{SubsecRound, Utc};
 use orc_store::bots::{self as store, BotRecord, TaskRecord, task_state};
+use orc_store::schedules::Schedule;
 use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
 use orc_store::{NewEvent, Store, conversation};
 use serde::Deserialize;
@@ -49,6 +50,10 @@ const MAX_TASK_INSTRUCTIONS: usize = 30_000;
 const MAX_RESULT: usize = 30_000;
 /// How much of a task's text `check_task` and lists of tasks show.
 const MAX_GLIMPSE: usize = 1_500;
+/// How much of its last result a routine's next run is told.
+const MAX_PREVIOUS: usize = 6_000;
+/// How many tasks the app is sent, the newest first.
+const MAX_LISTED: usize = 200;
 /// How much of the last message a list of bots shows.
 const MAX_PREVIEW: usize = 200;
 
@@ -59,6 +64,16 @@ pub struct Bots {
     /// service talks to tasks, so under it one cannot change on the way.
     lock: tokio::sync::Mutex<()>,
     me: Weak<Bots>,
+}
+
+/// A task to start.
+struct NewTask {
+    title: String,
+    instructions: String,
+    /// Said beside the instructions, unseen by the user.
+    note: String,
+    /// Empty but for a routine's run.
+    routine_id: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -230,6 +245,9 @@ fn task_view(c: &rusqlite::Connection, task: &TaskRecord) -> anyhow::Result<Valu
         "state": task.state,
         "createdAt": task.created_at,
     });
+    if !task.routine_id.is_empty() {
+        view["routineId"] = json!(task.routine_id);
+    }
     if let Some(at) = task.finished_at {
         view["finishedAt"] = json!(at);
     }
@@ -266,8 +284,13 @@ fn result_message(task: &TaskRecord) -> String {
     let title = task.title.replace(['"', '<', '>'], "'");
     // Text from the web must not be able to end the block it stands in.
     let result = cut(&task.result, MAX_RESULT).replace("task_result", "task-result");
+    let routine = if task.routine_id.is_empty() {
+        ""
+    } else {
+        " routine=\"yes\""
+    };
     format!(
-        "<task_result task=\"{}\" title=\"{title}\" status=\"{}\">\n{result}\n</task_result>",
+        "<task_result task=\"{}\" title=\"{title}\"{routine} status=\"{}\">\n{result}\n</task_result>",
         task.id, task.state
     )
 }
@@ -442,6 +465,7 @@ impl Bots {
             .read(move |c| {
                 store::tasks(c, &id)?
                     .iter()
+                    .take(MAX_LISTED)
                     .map(|t| task_view(c, t))
                     .collect()
             })
@@ -479,19 +503,14 @@ impl Bots {
         Ok(())
     }
 
-    async fn start_task(
-        &self,
-        bot_id: &str,
-        title: &str,
-        instructions: &str,
-    ) -> Result<TaskRecord, ApiError> {
+    async fn start_task(&self, bot_id: &str, new: NewTask) -> Result<TaskRecord, ApiError> {
         let _tasks = self.lock.lock().await;
         let (bot, session) = self.load(bot_id).await?;
         if session.is_terminated {
             return Err(not_found());
         }
-        let title = line(title, "title", MAX_TITLE)?;
-        let instructions = check_task_text(instructions)?;
+        let title = line(&new.title, "title", MAX_TITLE)?;
+        let instructions = check_task_text(&new.instructions)?;
         if title.is_empty() {
             return Err(ApiError::bad_request(
                 "TASK_TITLE_REQUIRED",
@@ -502,10 +521,10 @@ impl Bots {
         let first = Outgoing {
             text: instructions.clone(),
             origin: "task",
-            context: Some(sent::note(Utc::now(), None, None)),
+            context: Some(new.note),
             ..Default::default()
         };
-        let new = NewSession {
+        let session_of = NewSession {
             kind: Kind::BotTask,
             folder: Some(session.workspace_path.clone().into()),
             display_name: Some(title.clone()),
@@ -519,6 +538,7 @@ impl Bots {
             bot_id: bot.id,
             title,
             instructions,
+            routine_id: new.routine_id,
             state: task_state::RUNNING.into(),
             result: String::new(),
             delivered_at: None,
@@ -529,7 +549,7 @@ impl Bots {
         let mut row = task.clone();
         let session = self
             .sessions
-            .open(new, move |c, session| {
+            .open(session_of, move |c, session| {
                 row.id = session.id.clone();
                 store::insert_task(c, &row)?;
                 Ok(vec![event("bot_updated", &row.bot_id)])
@@ -537,6 +557,53 @@ impl Bots {
             .await?;
         task.id = session.id;
         Ok(task)
+    }
+
+    /// Why a routine of the bot's cannot run now, if anything.
+    pub async fn routine_blocked(&self, bot: &str, last_run: Option<&str>) -> Option<&'static str> {
+        let (bot, last) = (bot.to_string(), last_run.unwrap_or("").to_string());
+        self.store
+            .read(move |c| {
+                let last = store::get_task(c, &last)?;
+                Ok(if last.is_some_and(|t| t.state == task_state::RUNNING) {
+                    Some("The previous run is still working.")
+                } else if store::running_tasks(c, &bot)? >= MAX_RUNNING_TASKS {
+                    Some("The bot was already working on as many tasks as it can.")
+                } else {
+                    None
+                })
+            })
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Runs a routine once, as a background task. Returns the task's id.
+    pub async fn start_routine(&self, bot: &str, s: &Schedule) -> Result<String, ApiError> {
+        let id = s.id.clone();
+        let last = self
+            .store
+            .read(move |c| store::last_result(c, &id))
+            .await
+            .map_err(internal)?;
+        let mut note = sent::note(Utc::now(), Some(&s.timezone), None);
+        note.push_str(" This is a run of a routine: the user set it up to happen on a schedule.");
+        if let Some(last) = last {
+            let at = last.finished_at.unwrap_or(last.created_at);
+            // Text from the web must not be able to end the block it stands in.
+            let result = cut(&last.result, MAX_PREVIOUS).replace("last_result", "last-result");
+            note.push_str(&format!(
+                " What the run before this one answered, for telling what is new:\n<last_result at=\"{}\">\n{result}\n</last_result>",
+                at.format("%Y-%m-%d %H:%M UTC")
+            ));
+        }
+        let new = NewTask {
+            title: s.name.clone(),
+            instructions: s.prompt.clone(),
+            note,
+            routine_id: s.id.clone(),
+        };
+        Ok(self.start_task(bot, new).await?.id)
     }
 
     /// Gives a task more to go on. One at work drops what it is doing and
@@ -748,7 +815,15 @@ impl Bots {
         let id = text("task");
         let done = match name {
             "start_task" => self
-                .start_task(bot, text("title"), text("instructions"))
+                .start_task(
+                    bot,
+                    NewTask {
+                        title: text("title").into(),
+                        instructions: text("instructions").into(),
+                        note: sent::note(Utc::now(), None, None),
+                        routine_id: String::new(),
+                    },
+                )
                 .await
                 .map(|t| {
                     format!(
@@ -956,9 +1031,11 @@ pub async fn patch_handler(
 
 pub async fn delete_handler(
     State(s): State<Arc<Bots>>,
+    State(schedules): State<Arc<crate::schedules::Schedules>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.delete(&id).await?;
+    schedules.delete_session(&id).await;
     Ok(Json(json!({ "ok": true, "botId": id })))
 }
 

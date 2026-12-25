@@ -4909,3 +4909,107 @@ async fn a_bots_task_outlives_a_restart() {
     assert_eq!(results(&conversation(&d, &id).await).len(), 0);
     d.stop().await;
 }
+
+/// A bot's schedule: each run is a task of its own, and only what came of it
+/// reaches the bot's chat.
+#[tokio::test]
+async fn a_bots_routine_runs_as_a_task() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let routine = |change: Value| {
+        let mut body = json!({ "kind": "bot", "sessionId": id, "name": "News", "prompt": "the news",
+            "cron": "0 9 * * *", "timezone": "Europe/Stockholm" });
+        for (key, value) in change.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+
+    for (change, code) in [
+        (json!({ "sessionId": null }), "SESSION_ID_REQUIRED"),
+        (json!({ "sessionId": "bot-99" }), "SESSION_NOT_FOUND"),
+        (json!({ "kind": "chat" }), "SESSION_PROJECT_MISMATCH"),
+        (json!({ "model": "sonnet" }), "MODEL_NOT_OFFERED"),
+        (
+            json!({ "permissionMode": "auto" }),
+            "INVALID_PERMISSION_MODE",
+        ),
+    ] {
+        let (_, body) = create_schedule(&d, routine(change)).await;
+        assert_eq!(body["code"], code, "{body}");
+    }
+    let (status, body) = create_schedule(&d, routine(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["schedule"]["kind"], "bot");
+    assert_eq!(body["schedule"]["sessionId"], id);
+    let sid = body["schedule"]["id"].as_str().unwrap().to_string();
+
+    // Now: a task does it, and the bot is told.
+    let run = |sid: String| {
+        let d = &d;
+        async move {
+            let path = format!("/schedules/{sid}/run");
+            let (status, body) = d.json(reqwest::Method::POST, path, None).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            body["run"].clone()
+        }
+    };
+    let first = run(sid.clone()).await;
+    assert_eq!(first["status"], "started", "{first}");
+    let task = first["sessionId"].as_str().unwrap().to_string();
+    let conv = wait_for(&d, &id, "the first result", |c| {
+        results(c).len() == 1 && all_done(c, 1)
+    })
+    .await;
+    assert_eq!(
+        results(&conv),
+        [format!(
+            "<task_result task=\"{task}\" title=\"News\" routine=\"yes\" status=\"completed\">\n\
+             You said: the news.\n</task_result>"
+        )]
+    );
+    let tasks = bot_tasks(&d, &id).await;
+    assert_eq!(tasks[0]["id"], task);
+    assert_eq!(tasks[0]["routineId"], sid);
+
+    // A run that comes due while the last one works is skipped; a one-off
+    // that is due runs by itself.
+    let at = chrono::Utc::now() + chrono::TimeDelta::seconds(1);
+    let (status, body) = create_schedule(
+        &d,
+        routine(json!({ "name": "Once", "prompt": "go slow", "cron": null, "runAt": at })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let once = body["schedule"]["id"].as_str().unwrap().to_string();
+    let runs = wait_for_runs(&d, &once, |r| {
+        r.first().is_some_and(|r| r["sessionId"].is_string())
+    })
+    .await;
+    assert_eq!(runs[0]["status"], "started");
+    let again = chrono::Utc::now() + chrono::TimeDelta::milliseconds(300);
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            format!("/schedules/{once}"),
+            Some(json!({ "runAt": again })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runs = wait_for_runs(&d, &once, |r| r.len() == 2).await;
+    assert_eq!(runs[0]["status"], "skipped", "{runs:?}");
+    assert_eq!(runs[0]["note"], "The previous run is still working.");
+
+    // Its routines go with the bot.
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("/bots/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = d.json(reqwest::Method::GET, "/schedules", None).await;
+    assert_eq!(list["schedules"], json!([]));
+    d.stop().await;
+}

@@ -69,7 +69,7 @@ function previewBridge(): OrcBridge {
 		}
 		const chats = createPreviewChats((type, projectId, sessionId) => emit(type, projectId, sessionId));
 		const bots = createPreviewBots((type, sessionId) => emit(type, "", sessionId), chats, daemonId !== "box" && params.get("bots") !== "0");
-		const schedules = createPreviewSchedules((type, projectId) => emit(type, projectId), seeds.filter((s) => !s[3]).map(([id]) => id));
+		const schedules = createPreviewSchedules((type, projectId) => emit(type, projectId), seeds.filter((s) => !s[3]).map(([id]) => id), daemonId !== "box" && params.get("bots") !== "0");
 		return (req: DaemonRequest): DaemonResponse => {
 			const bot = bots.handle(req);
 			if (bot) return bot;

@@ -23,6 +23,7 @@ import {
 	type Timing,
 	DEFAULT_HARNESS,
 	isPlainSchedule,
+	isRoutine,
 	withRepeat,
 } from "../lib/schedules";
 import type { Daemons } from "../hooks";
@@ -38,6 +39,8 @@ interface Request {
 	projectId?: string;
 	/** A new schedule that sends to this chat, in its project (a plain chat: on its computer). */
 	session?: Pick<SessionView, "id" | "projectId" | "displayName">;
+	/** A new routine of this bot's. */
+	bot?: { id: string; name: string };
 	/** A new schedule of plain chats (chat mode): no project, on a computer. */
 	plain?: boolean;
 	seq: number;
@@ -49,7 +52,7 @@ function setRequest(next: Request) {
 	listeners.forEach((l) => l());
 }
 
-export function openScheduleDialog(options: Pick<Request, "schedule" | "projectId" | "session" | "plain"> = {}): void {
+export function openScheduleDialog(options: Pick<Request, "schedule" | "projectId" | "session" | "bot" | "plain"> = {}): void {
 	setRequest({ open: true, ...options, seq: request.seq + 1 });
 }
 
@@ -90,6 +93,8 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 		() => request,
 	);
 	const editing = req.schedule;
+	// A bot's routine is made like a schedule of plain chats: no project, agent or approvals.
+	const routine = editing ? isRoutine(editing) : req.bot !== undefined;
 	const [projectId, setProjectId] = useState<string | null>(null);
 	// A schedule of plain chats: no project; it runs on (and keeps its chats on) `plainDaemon`.
 	const [plain, setPlain] = useState(false);
@@ -110,7 +115,7 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 		setError(null);
 		setSaving(false);
 		if (s) {
-			setPlain(isPlainSchedule(s));
+			setPlain(isPlainSchedule(s) || isRoutine(s));
 			setPlainDaemon(daemonOf(s.id));
 			setProjectId(s.projectId);
 			setName(s.name);
@@ -121,11 +126,11 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 			return;
 		}
 		// A follow-up on a plain chat, or a new schedule from chat mode, is a plain-chat schedule.
-		const plainChat = req.session ? req.session.projectId === "" : req.plain === true;
+		const plainChat = req.session ? req.session.projectId === "" : req.plain === true || req.bot !== undefined;
 		setPlain(plainChat);
 		const ready = (daemons ?? []).filter((d) => d.state.phase === "ready");
 		const last = storedDaemon();
-		setPlainDaemon(req.session ? daemonOf(req.session.id) : (ready.find((d) => d.id === last)?.id ?? ready[0]?.id ?? null));
+		setPlainDaemon(req.session || req.bot ? daemonOf((req.session ?? req.bot)!.id) : (ready.find((d) => d.id === last)?.id ?? ready[0]?.id ?? null));
 		const usable = projects.filter((p) => !p.folderMissing);
 		const asked = req.session?.projectId || req.projectId;
 		setProjectId(asked && usable.some((p) => p.id === asked) ? asked : (usable[0]?.id ?? null));
@@ -138,7 +143,7 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 	}, [req.seq, req.open]);
 
 	const sessionId = editing ? editing.sessionId : req.session?.id;
-	const toChat = sessionId !== undefined;
+	const toChat = sessionId !== undefined && !routine;
 	const chatName = req.session ? sessionTitle(req.session) : null;
 	const set = (change: Partial<Timing>) => setTiming((t) => ({ ...t, ...change }));
 
@@ -153,7 +158,7 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 			return;
 		}
 		if (!prompt.trim()) {
-			setError("Write the prompt to send.");
+			setError(routine ? "Write what it should do." : "Write the prompt to send.");
 			return;
 		}
 		if (plain ? !plainDaemon : !projectId) {
@@ -174,9 +179,11 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 		setError(null);
 		const res = editing
 			? await api.updateSchedule(editing.id, scheduleChanges(editing, fields))
-			: plain
-				? await api.createPlainSchedule(plainDaemon!, fields, sessionId)
-				: await api.createSchedule(projectId!, fields, sessionId);
+			: req.bot
+				? await api.createRoutine(req.bot.id, fields)
+				: plain
+					? await api.createPlainSchedule(plainDaemon!, fields, sessionId)
+					: await api.createSchedule(projectId!, fields, sessionId);
 		setSaving(false);
 		if (res.ok) setRequest({ ...request, open: false });
 		else setError(res.error.message);
@@ -195,7 +202,7 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 		<Dialog open={req.open} onOpenChange={close}>
 			<DialogContent className="max-w-lg" showCloseButton={false}>
 				<DialogHeader>
-					<DialogTitle className="text-subtitle">{editing ? "Edit schedule" : toChat ? "Schedule a follow-up" : "New schedule"}</DialogTitle>
+					<DialogTitle className="text-subtitle">{routine ? (editing ? "Edit routine" : "New routine") : editing ? "Edit schedule" : toChat ? "Schedule a follow-up" : "New schedule"}</DialogTitle>
 					<DialogDescription className="sr-only">A prompt to send on a timetable, and what it runs with.</DialogDescription>
 				</DialogHeader>
 				<form
@@ -205,7 +212,9 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 						void save();
 					}}
 				>
-					{toChat ? (
+					{routine ? (
+						<p className="m-0 text-body text-muted-foreground">{req.bot?.name ?? "The bot"} does this in the background each time, and tells you the result in its chat.</p>
+					) : toChat ? (
 						<p className="m-0 text-body text-muted-foreground">
 							Sends to <span className="text-foreground">{chatName ?? "its chat"}</span>
 							{project ? ` in ${project.name}` : plain && computerName ? ` on ${computerName}` : null}.
@@ -245,13 +254,13 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 						</Field>
 					)}
 
-					<Field label="Prompt" htmlFor={ids.prompt}>
+					<Field label={routine ? "What to do" : "Prompt"} htmlFor={ids.prompt}>
 						<textarea
 							id={ids.prompt}
 							value={prompt}
 							disabled={saving}
 							onChange={(e) => setPrompt(e.target.value)}
-							placeholder={toChat ? "Any news on this?" : plain ? "Give me a short briefing on today's tech news" : "Triage the open pull requests and summarise what needs me"}
+							placeholder={routine ? "Look for new reviews of the dishwashers we compared, and tell me if any changes the pick" : toChat ? "Any news on this?" : plain ? "Give me a short briefing on today's tech news" : "Triage the open pull requests and summarise what needs me"}
 							className={TEXTAREA}
 							autoFocus
 						/>
@@ -357,7 +366,7 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 							value={name}
 							disabled={saving}
 							onChange={(e) => setName(e.target.value)}
-							placeholder="Named after the prompt"
+							placeholder={routine ? "Named after what it does" : "Named after the prompt"}
 							maxLength={100}
 							autoComplete="off"
 						/>
@@ -373,7 +382,7 @@ export function ScheduleDialogHost({ projects, daemons, daemonLabels }: { projec
 							Cancel
 						</Button>
 						<Button type="submit" disabled={saving || (!editing && (plain ? !plainDaemon : !projectId))}>
-							{saving ? "Saving…" : editing ? "Save" : "Schedule"}
+							{saving ? "Saving…" : editing ? "Save" : routine ? "Add routine" : "Schedule"}
 						</Button>
 					</DialogFooter>
 				</form>

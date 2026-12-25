@@ -300,6 +300,12 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX bot_tasks_by_bot ON bot_tasks (bot_id, created_at);
     "#,
+    // 19: the routine (a schedule of a bot's) a task is a run of; empty for
+    // a task the bot started.
+    r#"
+    ALTER TABLE bot_tasks ADD COLUMN routine_id TEXT NOT NULL DEFAULT '';
+    CREATE INDEX bot_tasks_by_routine ON bot_tasks (routine_id, created_at);
+    "#,
 ];
 
 /// The schema version this build writes.

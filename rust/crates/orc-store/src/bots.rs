@@ -43,6 +43,8 @@ pub struct TaskRecord {
     pub bot_id: String,
     pub title: String,
     pub instructions: String,
+    /// The routine (a schedule's id) it is a run of; empty for one the bot started.
+    pub routine_id: String,
     /// See [`task_state`].
     pub state: String,
     /// The answer, or why it failed; empty until it ended.
@@ -160,8 +162,8 @@ pub fn latest(conn: &Connection, id: &str, read: i64) -> Result<(Option<Latest>,
 pub fn insert_task(conn: &Connection, task: &TaskRecord) -> Result<()> {
     conn.execute(
         "INSERT INTO bot_tasks (id, bot_id, title, instructions, state, result, delivered_at,
-             resumes, created_at, finished_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             resumes, created_at, finished_at, routine_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             task.id,
             task.bot_id,
@@ -173,6 +175,7 @@ pub fn insert_task(conn: &Connection, task: &TaskRecord) -> Result<()> {
             task.resumes,
             format_time(task.created_at),
             task.finished_at.map(format_time),
+            task.routine_id,
         ],
     )
     .context("insert bot task")?;
@@ -211,6 +214,18 @@ pub fn tasks(conn: &Connection, bot_id: &str) -> Result<Vec<TaskRecord>> {
         "SELECT * FROM bot_tasks WHERE bot_id = ?1 ORDER BY created_at DESC, id DESC",
         [bot_id],
     )
+}
+
+/// A routine's latest run that ended with an answer.
+pub fn last_result(conn: &Connection, routine_id: &str) -> Result<Option<TaskRecord>> {
+    conn.query_row(
+        "SELECT * FROM bot_tasks WHERE routine_id = ?1 AND state = 'completed'
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+        [routine_id],
+        task_from_row,
+    )
+    .optional()
+    .context("a routine's last result")
 }
 
 pub fn running_tasks(conn: &Connection, bot_id: &str) -> Result<i64> {
@@ -270,6 +285,7 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRecord> {
         bot_id: row.get("bot_id")?,
         title: row.get("title")?,
         instructions: row.get("instructions")?,
+        routine_id: row.get("routine_id")?,
         state: row.get("state")?,
         result: row.get("result")?,
         delivered_at: time("delivered_at")?,

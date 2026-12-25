@@ -259,7 +259,7 @@ export function App() {
 			/>
 		);
 	} else if (mode === "bots") {
-		page = <BotsPage daemons={daemons} list={botList} bot={bot} visible={pageVisible} />;
+		page = <BotsPage daemons={daemons} list={botList} bot={bot} schedules={schedules} visible={pageVisible} />;
 	} else if (mode === "chat") {
 		page = <PlainChatHome daemons={daemons} onStarted={(id) => go(() => setView({ kind: "plain", id }))} />;
 	} else if (view.kind === "session" && project) {

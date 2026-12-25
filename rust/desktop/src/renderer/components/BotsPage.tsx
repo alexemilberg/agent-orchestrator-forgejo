@@ -6,9 +6,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { daemonOf } from "../../shared/daemon-ids";
 import type { ConversationMessage, DaemonState } from "../../shared/bridge";
-import { useBotTasks, useConversation, type BotsState, type Daemons } from "../hooks";
+import { useBotTasks, useConversation, type BotsState, type Daemons, type SchedulesState } from "../hooks";
 import { api } from "../lib/api";
 import { botLook, botRows, botStamp, botStatus, botStep, resultOf, startsRun, type Bot, type BotTask } from "../lib/bots";
+import { isRoutine } from "../lib/schedules";
 import { panelShortcut, shortcutLabel } from "../lib/shortcuts";
 import { buildTimeline, presentTimeline, queuedMessages, type TimelineEntry } from "../lib/timeline";
 import { MessageFiles } from "./Attachments";
@@ -27,7 +28,7 @@ import { SidebarToggle } from "./SidebarToggle";
 const STARTING: DaemonState = { phase: "starting" };
 
 /** Bots mode's page: the open bot's chat, or the page that makes a new one. */
-export function BotsPage({ daemons, list, bot, visible }: { daemons: Daemons; list: BotsState; bot: Bot | null; /** The window can be seen: what is on screen counts as read. */ visible: boolean }) {
+export function BotsPage({ daemons, list, bot, schedules, visible }: { daemons: Daemons; list: BotsState; bot: Bot | null; schedules: SchedulesState; /** The window can be seen: what is on screen counts as read. */ visible: boolean }) {
 	const [railOpen, setRailOpen] = useState(false);
 	const hasBot = bot !== null;
 	useEffect(() => {
@@ -53,14 +54,15 @@ export function BotsPage({ daemons, list, bot, visible }: { daemons: Daemons; li
 		);
 	}
 	const daemon = daemons?.find((d) => d.id === daemonOf(bot.id))?.state ?? STARTING;
-	return <BotChat key={bot.id} bot={bot} daemon={daemon} visible={visible} railOpen={railOpen} onRail={setRailOpen} />;
+	return <BotChat key={bot.id} bot={bot} daemon={daemon} schedules={schedules} visible={visible} railOpen={railOpen} onRail={setRailOpen} />;
 }
 
-function BotChat({ bot, daemon, visible, railOpen, onRail }: { bot: Bot; daemon: DaemonState; visible: boolean; railOpen: boolean; onRail: (open: boolean) => void }) {
+function BotChat({ bot, daemon, schedules, visible, railOpen, onRail }: { bot: Bot; daemon: DaemonState; schedules: SchedulesState; visible: boolean; railOpen: boolean; onRail: (open: boolean) => void }) {
 	const peek = useEdgePeek("right", !railOpen);
 	const [editing, setEditing] = useState(false);
 	const { conversation, error } = useConversation(bot.id, daemon);
 	const tasks = useBotTasks(bot.id);
+	const routines = useMemo(() => schedules.schedules.filter((s) => isRoutine(s) && s.sessionId === bot.id), [schedules.schedules, bot.id]);
 	const rows = useMemo(() => botRows(presentTimeline(buildTimeline(conversation), conversation?.turns ?? []), tasks), [conversation, tasks]);
 	// A result waiting for its turn is not the user's message.
 	const queued = useMemo(() => queuedMessages(conversation).filter((m) => !resultOf(m)), [conversation]);
@@ -82,7 +84,8 @@ function BotChat({ bot, daemon, visible, railOpen, onRail }: { bot: Bot; daemon:
 	useLayoutEffect(() => {
 		const el = viewport.current;
 		if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-	}, [conversation, tasks]);
+		// The rail opening wraps the text anew.
+	}, [conversation, tasks, railOpen]);
 
 	// What is on screen is read, once it is all there.
 	const latest = conversation?.latestSequence ?? 0;
@@ -107,7 +110,7 @@ function BotChat({ bot, daemon, visible, railOpen, onRail }: { bot: Bot; daemon:
 						</h1>
 					</div>
 					{railOpen ? null : (
-						<Button variant="quiet" size="icon-sm" aria-label="Show tasks" aria-expanded={false} title={`Show tasks (${shortcutLabel("details")})`} onClick={() => onRail(true)}>
+						<Button variant="quiet" size="icon-sm" aria-label="Show activity" aria-expanded={false} title={`Show activity (${shortcutLabel("details")})`} onClick={() => onRail(true)}>
 							<PanelRight />
 						</Button>
 					)}
@@ -179,6 +182,8 @@ function BotChat({ bot, daemon, visible, railOpen, onRail }: { bot: Bot; daemon:
 					bot={bot}
 					daemon={daemon}
 					tasks={tasks}
+					routines={routines}
+					lastRuns={schedules.lastRuns}
 					taskId={openTask}
 					onTask={setOpenTask}
 					onClose={() => onRail(false)}

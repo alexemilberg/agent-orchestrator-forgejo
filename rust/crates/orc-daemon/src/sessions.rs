@@ -2130,6 +2130,14 @@ pub fn is_chat(s: &SessionRecord) -> bool {
     s.workspace_kind == workspace::KIND_CHAT
 }
 
+/// Whether an id is one a bot gets (a project's chat may look the same: ask
+/// only of sessions without a project).
+pub fn is_bot_id(id: &str) -> bool {
+    id.strip_prefix(Kind::Bot.prefix())
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Whether the session is a bot's own chat.
 pub fn is_bot(s: &SessionRecord) -> bool {
     s.workspace_kind == workspace::KIND_BOT

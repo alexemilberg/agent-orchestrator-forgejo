@@ -19,13 +19,15 @@ describe("schedulesFor", () => {
 	const list = [
 		{ id: "local:a", kind: "code" as const, projectId: "local:app" },
 		{ id: "local:b", kind: "chat" as const, projectId: "" },
+		{ id: "local:r", kind: "bot" as const, projectId: "" },
 		// From a daemon too old to say: no project means plain chats.
 		{ id: "srv:c", projectId: "" },
 	];
 	it("keeps each mode's schedules apart", () => {
-		expect(list.map(isPlainSchedule)).toEqual([false, true, true]);
+		expect(list.map(isPlainSchedule)).toEqual([false, true, false, true]);
 		expect(schedulesFor("code", list).map((s) => s.id)).toEqual(["local:a"]);
 		expect(schedulesFor("chat", list).map((s) => s.id)).toEqual(["local:b", "srv:c"]);
+		expect(schedulesFor("bots", list).map((s) => s.id)).toEqual(["local:r"]);
 	});
 });
 

@@ -100,7 +100,7 @@ are listed in this file.
 | `POST /api/v1/sessions/{id}/conversation/interrupt` | token | Cancels the running turn → 204 |
 | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve` | token | `{decisionId}` (one of the offered option ids) → 204; Rust-only `answers` for a question request (see Questions below) |
 | `GET /api/v1/schedules[?project=]` | token | Rust-only: `{schedules: Schedule[]}`, oldest first. See [Schedules](#schedules) |
-| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}`, or `{kind: "chat", prompt, …}` without `projectId` for plain chats → 201 `{schedule}` |
+| `POST /api/v1/schedules` | token | Rust-only: `{projectId, prompt, cron \| runAt, timezone?, name?, sessionId?, harness?, model?, permissionMode?, planMode?, enabled?}`, or `{kind: "chat", prompt, …}` without `projectId` for plain chats, or `{kind: "bot", sessionId, prompt, …}` for a bot's [routine](#bots) → 201 `{schedule}` |
 | `GET /api/v1/schedules/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{schedule}`; `PATCH` takes the same fields but `projectId` and `sessionId` → `{schedule}`; `DELETE` → 204 (its runs go too) |
 | `POST /api/v1/schedules/{id}/run` | token | Rust-only: fires it now, off its timetable (`nextRunAt` is kept) → 202 `{run}` |
 | `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
@@ -485,6 +485,14 @@ and stays free to talk. A task is a second session (id `task-<n>`,
   chat. A failed task is told the same way; a stopped one is not.
 - A task cut off by a daemon restart is taken up again, three times at most.
 
+**Routines** are schedules of a bot's: `POST /schedules` with `kind` `bot` and the
+bot as `sessionId`. They follow the rules under [Schedules](#schedules), but each
+run is a task (its `routineId` is the schedule, and the run's `sessionId` the
+task), so only what came of it reaches the bot's chat. A run is told what the
+last one answered, to tell what is new. It is skipped while the previous run
+works or while the bot has three tasks running. A routine has no model, agent or
+approval mode of its own, and goes when its bot does.
+
 Bots run Claude Code only, with web search, web fetch and its file tools
 (`Read`, `Write`, `Edit`, `Glob`, `Grep`) and no terminal. A `PreToolUse` hook
 (`orc-claude/src/fence.rs`) keeps the file tools in the bot's folder; files the
@@ -511,7 +519,7 @@ run starts a plain chat on the daemon's computer (as `POST /sessions` with
 approval or plan mode and runs Claude Code only (`INVALID_PERMISSION_MODE`,
 `HARNESS_NOT_SUPPORTED`); its `sessionId` must be a plain chat, and a project's
 schedule cannot target one (`SESSION_PROJECT_MISMATCH`). Every schedule's view
-has `kind`: `chat` or `code`; a plain-chat schedule's `projectId` is `""`.
+has `kind`: `chat`, `code` or `bot` (a bot's [routine](#bots)); a plain-chat schedule's `projectId` is `""`.
 
 The daemon runs them, so they fire with no desktop connected. It sleeps until
 the earliest `nextRunAt` (a minute at most) and wakes early when a schedule

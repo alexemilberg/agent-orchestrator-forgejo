@@ -138,7 +138,7 @@ Bots mode sits beside Code and Chat. Its rows are two lines (48px): the bot's av
 
 - A bot's avatar (`BotAvatar`) is a flat shape with two eyes in one of the `--account-color-*` hues. Here colour is identity, not state, and this is the one place for a character in the UI. State is shown by motion and position: the eyes look about while it works, and an amber dot means it waits for an answer.
 - The user's bubble takes the primary fill and the bot's takes the card surface; events such as a finished task are centred muted lines.
-- A background task is a card in the chat where the bot started it: status icon, title, and one line that says its current step, then how it ended. Clicking it opens its work in the right rail, which holds only the bot's tasks and peeks from the edge like a chat's. The bot's face, name, job and instructions are edited in a dialog, opened from its name in the header or its row's menu. The bot's own steps fold away as in chats, and steps that only handled tasks are left out, since the card shows them.
+- A background task is a card in the chat where the bot started it: status icon, title, and one line that says its current step, then how it ended. Clicking it opens its work in the right rail, which holds only the bot's routines and tasks and peeks from the edge like a chat's. The bot's face, name, job and instructions are edited in a dialog, opened from its name in the header or its row's menu. The bot's own steps fold away as in chats, and steps that only handled tasks are left out, since the card shows them. A routine's run has no card: only its result shows, as the finished-task line and what the bot says of it.
 
 ## 5. Operational state and color
 

@@ -210,6 +210,21 @@ pub fn delete_for_project(conn: &Connection, project_id: &str) -> Result<Vec<Str
     Ok(ids)
 }
 
+/// Deletes the schedules that send to a chat or are a bot's. Returns their ids.
+pub fn delete_for_session(conn: &Connection, session_id: &str) -> Result<Vec<String>> {
+    let ids = list(conn, None)?
+        .into_iter()
+        .filter(|s| s.session_id.as_deref() == Some(session_id))
+        .map(|s| s.id)
+        .collect::<Vec<_>>();
+    conn.execute(
+        "DELETE FROM schedules WHERE session_id = ?1",
+        params![session_id],
+    )
+    .context("delete a session's schedules")?;
+    Ok(ids)
+}
+
 /// Records a run (its `id` is assigned here) and returns it.
 pub fn insert_run(conn: &Connection, run: &ScheduleRun) -> Result<ScheduleRun> {
     conn.execute(

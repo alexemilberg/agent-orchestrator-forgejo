@@ -48,6 +48,8 @@ export interface BotTask {
 	botId: string;
 	title: string;
 	instructions: string;
+	/** The routine (a schedule's id) it is a run of; missing for one the bot started. */
+	routineId?: string;
 	state: "running" | "completed" | "failed" | "stopped";
 	/** The start of its answer, or why it failed. */
 	result?: string;
@@ -229,12 +231,12 @@ function entryTime(entry: TimelineEntry): number | null {
 
 /**
  * The bot's chat as it is shown: what was said, the tasks where they were
- * started, and a line where a result came in. The bot's own steps are left to
+ * started (a routine's runs only once they have a result), and a line where a result came in. The bot's own steps are left to
  * the timeline's folded work; a list of changed files has no place here.
  */
 export function botRows(entries: readonly TimelineEntry[], tasks: readonly BotTask[]): BotRow[] {
 	const rows: BotRow[] = [];
-	const waiting = [...tasks].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+	const waiting = tasks.filter((t) => !t.routineId).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 	const placeTasks = (before: number) => {
 		while (waiting[0] && Date.parse(waiting[0].createdAt) < before) {
 			const task = waiting.shift()!;

@@ -370,13 +370,14 @@ mod tests {
             crate::agent::AgentSettings::default(),
             PathBuf::from("/tmp/orcd/data/worktrees"),
         );
+        let bots = Bots::new(store.clone(), sessions.clone());
         build(
             info,
             Arc::from(TOKEN),
             store.clone(),
             Services {
-                schedules: Schedules::new(store.clone(), sessions.clone()),
-                bots: Bots::new(store, sessions.clone()),
+                schedules: Schedules::new(store.clone(), sessions.clone(), bots.clone()),
+                bots,
                 accounts: Accounts::new(crate::agent::AgentSettings::default()),
                 sessions,
             },

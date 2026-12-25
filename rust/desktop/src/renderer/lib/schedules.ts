@@ -8,8 +8,8 @@ import type { AppMode } from "./app-mode";
 /** A schedule as the daemon sends it; ids (its own, project and chat) qualified by the app. */
 export interface Schedule {
 	id: string;
-	/** `chat`: it starts (or sends to) plain chats, and has no project (`projectId` is ""). */
-	kind?: "chat" | "code";
+	/** `chat`: it starts (or sends to) plain chats. `bot`: a routine of the bot `sessionId`. Neither has a project (`projectId` is ""). */
+	kind?: "chat" | "code" | "bot";
 	projectId: string;
 	name: string;
 	prompt: string;
@@ -32,13 +32,17 @@ export interface Schedule {
 
 /** A schedule of plain chats (no project). */
 export function isPlainSchedule(s: Pick<Schedule, "kind" | "projectId">): boolean {
-	return s.kind === "chat" || s.projectId === "";
+	return s.kind === "chat" || (s.projectId === "" && !isRoutine(s));
 }
 
-/** The schedules a mode lists: plain-chat ones in chat mode, the rest in code mode. Bots keep their own routines. */
+/** A bot's routine: each run is one of its background tasks. */
+export function isRoutine(s: Pick<Schedule, "kind">): boolean {
+	return s.kind === "bot";
+}
+
+/** The schedules a mode lists: plain-chat ones in chat mode, bots' routines in bots mode, the rest in code mode. */
 export function schedulesFor<S extends Pick<Schedule, "kind" | "projectId">>(mode: AppMode, schedules: S[]): S[] {
-	if (mode === "bots") return [];
-	return schedules.filter((s) => isPlainSchedule(s) === (mode === "chat"));
+	return schedules.filter((s) => (isRoutine(s) ? mode === "bots" : mode === (isPlainSchedule(s) ? "chat" : "code")));
 }
 
 export interface ScheduleRun {

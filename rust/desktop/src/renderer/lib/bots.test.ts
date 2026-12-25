@@ -99,6 +99,11 @@ describe("the chat", () => {
 		expect(rows[2]!.at).toBe(Date.parse(time(8)));
 	});
 
+	it("shows a routine's run only by its result", () => {
+		const run = { ...task("run", 1), routineId: "r" };
+		expect(botRows([message("m", 2)], [run]).map((r) => r.key)).toEqual(["m"]);
+	});
+
 	it("leaves out steps that only handled tasks", () => {
 		const step = (id: string, summary: string): TimelineEntry => ({ key: id, at: 1, kind: "activity", activity: { id, activityKind: "mcp_tool", status: "completed", summary, createdAt: time(1) } as ConversationActivity });
 		const work = (key: string, ...items: TimelineEntry[]) => ({ key, kind: "work", items }) as TimelineEntry;

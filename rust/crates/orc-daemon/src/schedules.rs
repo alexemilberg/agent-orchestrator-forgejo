@@ -17,6 +17,9 @@
 //! - A schedule that sends to a chat skips its runs while that chat is
 //!   archived or marked done, and resumes when the chat is reopened. Running
 //!   it by hand still sends, which reopens the chat like any message.
+//! - A bot's schedule is a routine: each run is a background task of the bot's,
+//!   whose result it tells in its chat. It skips a run while its previous one
+//!   works, or while the bot has as many tasks as it can.
 //! - A schedule whose project was removed, or whose chat ended, turns off.
 
 use std::collections::HashMap;
@@ -40,9 +43,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use crate::agent::{self, Harness};
+use crate::bots::Bots;
 use crate::envelope::ApiError;
 use crate::projects::MAX_DISPLAY_NAME_LEN;
-use crate::sessions::{SendInput, Sessions, SpawnInput};
+use crate::sessions::{self, SendInput, Sessions, SpawnInput};
 
 /// How late a run may be and still fire; later runs are skipped.
 pub const MISSED_RUN_GRACE: TimeDelta = TimeDelta::hours(6);
@@ -68,6 +72,7 @@ const APPROVAL_MODES: &[&str] = &["default", "accept-edits", "auto", "bypass-per
 pub struct Schedules {
     store: Store,
     sessions: Arc<Sessions>,
+    bots: Arc<Bots>,
     /// Wakes the scheduler when a schedule changes.
     wake: Notify,
     /// Held while a schedule is changed or a run recorded, so neither
@@ -120,7 +125,8 @@ pub struct CreateInput {
     #[serde(default)]
     pub project_id: String,
     /// `chat` for a schedule of plain chats: no project, and it starts (or
-    /// sends to) a plain chat. A coding schedule in a project otherwise.
+    /// sends to) a plain chat. `bot` for a routine of the bot `sessionId`. A
+    /// coding schedule in a project otherwise.
     #[serde(default)]
     pub kind: Option<String>,
     #[serde(default)]
@@ -178,7 +184,7 @@ pub struct PatchInput {
 #[serde(rename_all = "camelCase")]
 struct ScheduleView<'a> {
     id: &'a str,
-    /// `chat` (plain chats, no project) or `code`.
+    /// `chat` (plain chats, no project), `bot` (a bot's routine) or `code`.
     kind: &'static str,
     project_id: &'a str,
     name: &'a str,
@@ -209,7 +215,13 @@ struct ScheduleView<'a> {
 pub fn schedule_view(s: &Schedule) -> Value {
     serde_json::to_value(ScheduleView {
         id: &s.id,
-        kind: if is_plain(s) { KIND_CHAT } else { "code" },
+        kind: if is_routine(s) {
+            KIND_BOT
+        } else if is_plain(s) {
+            KIND_CHAT
+        } else {
+            "code"
+        },
         project_id: &s.project_id,
         name: &s.name,
         prompt: &s.prompt,
@@ -434,7 +446,15 @@ fn check_agent(harness: &str, permission_mode: &str) -> Result<(), ApiError> {
 /// `kind` for a schedule of plain chats.
 const KIND_CHAT: &str = "chat";
 
-/// A schedule of plain chats: stored without a project.
+/// `kind` for a bot's routine.
+const KIND_BOT: &str = "bot";
+
+/// A bot's routine: its `session_id` is the bot, and runs are its tasks.
+fn is_routine(s: &Schedule) -> bool {
+    s.project_id.is_empty() && s.session_id.as_deref().is_some_and(sessions::is_bot_id)
+}
+
+/// A schedule of plain chats or of a bot: stored without a project.
 fn is_plain(s: &Schedule) -> bool {
     s.project_id.is_empty()
 }
@@ -442,6 +462,12 @@ fn is_plain(s: &Schedule) -> bool {
 /// A plain chat's agent: only one that can drop its coding tools, and no
 /// permission or plan mode (its tools only read the web).
 fn check_plain_agent(s: &Schedule) -> Result<(), ApiError> {
+    if is_routine(s) && !s.model.is_empty() {
+        return Err(ApiError::bad_request(
+            "MODEL_NOT_OFFERED",
+            "A routine runs on its bot's model.",
+        ));
+    }
     let harness = Harness::parse(&s.harness).unwrap_or(Harness::ClaudeCode);
     if !s.harness.is_empty() && !agent::supports_chat(harness) {
         return Err(ApiError::bad_request(
@@ -492,15 +518,16 @@ fn arm(s: &Schedule, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, ApiErr
 fn permanent(err: &ApiError) -> bool {
     matches!(
         err.code,
-        "PROJECT_NOT_FOUND" | "SESSION_NOT_FOUND" | "SESSION_TERMINATED"
+        "PROJECT_NOT_FOUND" | "SESSION_NOT_FOUND" | "SESSION_TERMINATED" | "BOT_NOT_FOUND"
     )
 }
 
 impl Schedules {
-    pub fn new(store: Store, sessions: Arc<Sessions>) -> Arc<Self> {
+    pub fn new(store: Store, sessions: Arc<Sessions>, bots: Arc<Bots>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             store,
             sessions,
+            bots,
             wake: Notify::new(),
             lock: Mutex::new(()),
             sending: Arc::default(),
@@ -521,6 +548,7 @@ impl Schedules {
         &self,
         project_id: &str,
         session_id: Option<&str>,
+        routine: bool,
     ) -> Result<(), ApiError> {
         // No project: a schedule of plain chats, whose chat (if any) is a
         // plain chat too (it has no project either).
@@ -548,6 +576,14 @@ impl Schedules {
                 };
                 return Err(ApiError::bad_request("SESSION_PROJECT_MISMATCH", message));
             }
+            if routine != sessions::is_bot(&session) || sessions::is_bot_task(&session) {
+                let message = if routine {
+                    "A routine is for a bot."
+                } else {
+                    "This is a bot: give it a routine (kind \"bot\")."
+                };
+                return Err(ApiError::bad_request("SESSION_PROJECT_MISMATCH", message));
+            }
             if session.is_terminated {
                 return Err(ApiError::conflict(
                     "SESSION_TERMINATED",
@@ -559,17 +595,18 @@ impl Schedules {
     }
 
     pub async fn create(&self, input: CreateInput) -> Result<Value, ApiError> {
-        let plain = match input.kind.as_deref().map(str::trim) {
-            None | Some("" | "code") => false,
-            Some(KIND_CHAT) => true,
+        let (plain, routine) = match input.kind.as_deref().map(str::trim) {
+            None | Some("" | "code") => (false, false),
+            Some(KIND_CHAT) => (true, false),
+            Some(KIND_BOT) => (true, true),
             Some(other) => {
                 return Err(ApiError::bad_request(
                     "KIND_NOT_SUPPORTED",
-                    format!("Unknown schedule kind {other:?}: use \"code\" or \"chat\"."),
+                    format!("Unknown schedule kind {other:?}: use \"code\", \"chat\" or \"bot\"."),
                 ));
             }
         };
-        // Plain chats have no project: it is stored empty.
+        // Plain chats and bots have no project: it is stored empty.
         let project_id = if plain {
             String::new()
         } else {
@@ -588,6 +625,12 @@ impl Schedules {
         };
         check_name(&name)?;
         let session_id = Some(trimmed(input.session_id)).filter(|s| !s.is_empty());
+        if routine && session_id.is_none() {
+            return Err(ApiError::bad_request(
+                "SESSION_ID_REQUIRED",
+                "Say which bot the routine is for (sessionId).",
+            ));
+        }
         let now = Utc::now();
         let mut schedule = Schedule {
             id: uuid::Uuid::new_v4().to_string(),
@@ -615,8 +658,12 @@ impl Schedules {
             check_plain_agent(&schedule)?;
         }
         schedule.next_run_at = arm(&schedule, now)?;
-        self.check_target(&schedule.project_id, schedule.session_id.as_deref())
-            .await?;
+        self.check_target(
+            &schedule.project_id,
+            schedule.session_id.as_deref(),
+            routine,
+        )
+        .await?;
 
         let _guard = self.lock.lock().await;
         let saved = schedule.clone();
@@ -772,6 +819,31 @@ impl Schedules {
         }
     }
 
+    /// Deletes a removed bot's routines.
+    pub async fn delete_session(&self, session_id: &str) {
+        let _guard = self.lock.lock().await;
+        let session = session_id.to_string();
+        let result = self
+            .store
+            .write(move |c| {
+                let ids = store::delete_for_session(c, &session)?;
+                let events = ids
+                    .into_iter()
+                    .map(|id| NewEvent {
+                        project_id: String::new(),
+                        session_id: None,
+                        event_type: "schedule_deleted",
+                        payload: json!({ "scheduleId": id }),
+                    })
+                    .collect();
+                Ok(((), events))
+            })
+            .await;
+        if let Err(err) = result {
+            tracing::warn!(error = %format!("{err:#}"), "could not delete the removed bot's routines");
+        }
+    }
+
     pub async fn runs(&self, id: &str, limit: Option<usize>) -> Result<Vec<Value>, ApiError> {
         self.load(id).await?;
         let limit = limit.unwrap_or(DEFAULT_RUNS_LIMIT).clamp(1, MAX_RUNS_LIMIT);
@@ -836,6 +908,17 @@ impl Schedules {
     /// Why a due schedule should not run now: the chat it sends to is put
     /// away, or the chat it last started is still at work.
     async fn blocked(&self, s: &Schedule) -> Option<&'static str> {
+        if let Some(bot) = s.session_id.as_deref().filter(|_| is_routine(s)) {
+            let id = s.id.clone();
+            let last = self
+                .store
+                .read(move |c| store::last_started(c, &id))
+                .await
+                .ok()
+                .flatten()
+                .and_then(|run| run.session_id);
+            return self.bots.routine_blocked(bot, last.as_deref()).await;
+        }
         if let Some(sid) = s.session_id.clone() {
             // Messages to one chat queue up behind each other, so a busy one
             // is fine. An ended one is not skipped: the run fails and turns
@@ -946,7 +1029,8 @@ impl Schedules {
             id: 0,
             schedule_id: s.id.clone(),
             status: "started".into(),
-            session_id: s.session_id.clone(),
+            // A routine's run is a task, which is not there yet.
+            session_id: s.session_id.clone().filter(|_| !is_routine(&s)),
             due_at,
             fired_at: now,
             note: String::new(),
@@ -977,6 +1061,7 @@ impl Schedules {
             sending: _sending,
         } = started;
         let outcome = match &s.session_id {
+            Some(bot) if is_routine(&s) => self.bots.start_routine(bot, &s).await,
             Some(sid) => self
                 .sessions
                 .send(

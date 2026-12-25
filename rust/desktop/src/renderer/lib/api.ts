@@ -95,7 +95,7 @@ function qualifyBot(daemonId: string, bot: Bot): Bot {
 }
 
 function qualifyTask(daemonId: string, task: BotTask): BotTask {
-	return { ...task, id: qualify(daemonId, task.id), botId: qualify(daemonId, task.botId) };
+	return { ...task, id: qualify(daemonId, task.id), botId: qualify(daemonId, task.botId), routineId: task.routineId ? qualify(daemonId, task.routineId) : undefined };
 }
 
 const botPath = (id: string) => `/api/v1/bots/${encodeURIComponent(id)}`;
@@ -272,6 +272,14 @@ export const api = {
 		const session = sessionId ? target(sessionId).id : undefined;
 		const { harness: _harness, permissionMode: _mode, ...plain } = fields;
 		return map(await call<{ schedule: Schedule }>(daemonId, "POST", "/api/v1/schedules", { ...plain, kind: "chat", sessionId: session }), (d) => ({
+			schedule: qualifySchedule(daemonId, d.schedule),
+		}));
+	},
+	/** A routine of the bot's: a background task on a timetable. */
+	createRoutine: async (bot: string, fields: ScheduleFields) => {
+		const { daemonId, id } = target(bot);
+		const { harness: _harness, permissionMode: _mode, ...routine } = fields;
+		return map(await call<{ schedule: Schedule }>(daemonId, "POST", "/api/v1/schedules", { ...routine, kind: "bot", sessionId: id }), (d) => ({
 			schedule: qualifySchedule(daemonId, d.schedule),
 		}));
 	},
