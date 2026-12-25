@@ -14,6 +14,7 @@
 //! and the desktop need no change.
 
 pub mod calendar;
+pub mod email;
 pub mod forgejo;
 pub mod github;
 mod ical;
@@ -100,6 +101,7 @@ pub fn all() -> &'static [&'static dyn Plugin] {
         &forgejo::ForgejoPlugin,
         &calendar::CalendarPlugin,
         &calendar::CalendarLinkPlugin,
+        &email::EmailPlugin,
     ]
 }
 

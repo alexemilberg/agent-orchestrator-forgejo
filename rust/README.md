@@ -531,6 +531,10 @@ send (`detail.preview`).
   or have guests can only be read.
 - **Calendar link** reads calendars through their secret iCal links, for Google Calendar
   and Outlook, which take no password over CalDAV.
+- **Email** reads over IMAP, never marking a mail as read, and sends over SMTP, with an app
+  password. The servers of the large providers are known. A mail is moved by its number with
+  its subject, compared as for the calendar. Connections are encrypted, save to a server on
+  the daemon's own computer.
 
 A plugin's tokens are kept in orc's database, which only the user can read on Linux and
 macOS, and are not encrypted. The API never answers them (a field with `secret`); saving a
