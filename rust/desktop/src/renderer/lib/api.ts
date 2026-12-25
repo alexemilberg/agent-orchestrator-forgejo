@@ -20,7 +20,7 @@ import type {
 } from "../../shared/bridge";
 import { LOCAL_DAEMON, qualify, splitQualified } from "../../shared/daemon-ids";
 import { getBridge } from "../bridge";
-import type { Bot, BotFields, BotTask } from "./bots";
+import type { Bot, BotFields, BotMemory, BotTask } from "./bots";
 import { localTimezone, type Schedule, type ScheduleFields, type ScheduleRun } from "./schedules";
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; error: ApiErrorBody };
@@ -255,6 +255,23 @@ export const api = {
 	stopBotTask: (bot: string, task: string) => {
 		const { daemonId, id } = target(bot);
 		return call<unknown>(daemonId, "POST", `${botPath(id)}/tasks/${encodeURIComponent(target(task).id)}/stop`);
+	},
+	/** What the bot remembers, oldest first. */
+	listBotMemories: (qualified: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<{ memories: BotMemory[] }>(daemonId, "GET", `${botPath(id)}/memories`);
+	},
+	addBotMemory: (qualified: string, text: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<{ memory: BotMemory }>(daemonId, "POST", `${botPath(id)}/memories`, { text });
+	},
+	updateBotMemory: (qualified: string, memory: number, text: string) => {
+		const { daemonId, id } = target(qualified);
+		return call<{ memory: BotMemory }>(daemonId, "PATCH", `${botPath(id)}/memories/${memory}`, { text });
+	},
+	deleteBotMemory: (qualified: string, memory: number) => {
+		const { daemonId, id } = target(qualified);
+		return call<unknown>(daemonId, "DELETE", `${botPath(id)}/memories/${memory}`);
 	},
 	interrupt: (id: string) => onSession<unknown>(id, "POST", "/conversation/interrupt"),
 	listSchedules: async (daemonId: string) =>

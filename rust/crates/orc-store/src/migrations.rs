@@ -306,6 +306,17 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE bot_tasks ADD COLUMN routine_id TEXT NOT NULL DEFAULT '';
     CREATE INDEX bot_tasks_by_routine ON bot_tasks (routine_id, created_at);
     "#,
+    // 20: what a bot remembers, one thing a row.
+    r#"
+    CREATE TABLE bot_memories (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot_id      TEXT NOT NULL,
+        text        TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+    );
+    CREATE INDEX bot_memories_by_bot ON bot_memories (bot_id, id);
+    "#,
 ];
 
 /// The schema version this build writes.

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::accounts::{self, Accounts};
 use crate::attachments;
 use crate::auth::{self, Auth};
+use crate::bot_memory;
 use crate::bots::{self, Bots};
 use crate::envelope::ApiError;
 use crate::events;
@@ -292,6 +293,14 @@ pub fn build(
                 .delete(bots::delete_handler),
         )
         .route("/bots/{id}/tasks", get(bots::tasks_handler))
+        .route(
+            "/bots/{id}/memories",
+            get(bot_memory::list_handler).post(bot_memory::create_handler),
+        )
+        .route(
+            "/bots/{id}/memories/{memory}",
+            patch(bot_memory::patch_handler).delete(bot_memory::delete_handler),
+        )
         .route(
             "/bots/{id}/tasks/{task}/stop",
             post(bots::stop_task_handler),

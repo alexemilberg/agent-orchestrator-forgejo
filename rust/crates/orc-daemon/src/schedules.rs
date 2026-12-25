@@ -447,7 +447,7 @@ fn check_agent(harness: &str, permission_mode: &str) -> Result<(), ApiError> {
 const KIND_CHAT: &str = "chat";
 
 /// `kind` for a bot's routine.
-const KIND_BOT: &str = "bot";
+pub(crate) const KIND_BOT: &str = "bot";
 
 /// A bot's routine: its `session_id` is the bot, and runs are its tasks.
 fn is_routine(s: &Schedule) -> bool {

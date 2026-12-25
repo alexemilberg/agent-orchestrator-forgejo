@@ -57,6 +57,15 @@ pub struct TaskRecord {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
+/// One thing a bot remembers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryRecord {
+    pub id: i64,
+    pub text: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// What a bot's row in a list says of its conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Latest {
@@ -119,13 +128,73 @@ pub fn update(conn: &Connection, bot: &BotRecord) -> Result<()> {
     Ok(())
 }
 
-/// Forgets a bot and its tasks. Their sessions stay, ended.
+/// Forgets a bot, its tasks and its memory. Their sessions stay, ended.
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM bot_memories WHERE bot_id = ?1", [id])
+        .context("delete the bot's memory")?;
     conn.execute("DELETE FROM bot_tasks WHERE bot_id = ?1", [id])
         .context("delete the bot's tasks")?;
     conn.execute("DELETE FROM bots WHERE id = ?1", [id])
         .context("delete bot")?;
     Ok(())
+}
+
+/// What a bot remembers, oldest first.
+pub fn memories(conn: &Connection, bot_id: &str) -> Result<Vec<MemoryRecord>> {
+    let mut stmt = conn.prepare("SELECT * FROM bot_memories WHERE bot_id = ?1 ORDER BY id")?;
+    let rows = stmt.query_map([bot_id], |row| {
+        Ok(MemoryRecord {
+            id: row.get("id")?,
+            text: row.get("text")?,
+            created_at: parse_time(&row.get::<_, String>("created_at")?)?,
+            updated_at: parse_time(&row.get::<_, String>("updated_at")?)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list a bot's memory")
+}
+
+/// Returns the new memory's id.
+pub fn insert_memory(
+    conn: &Connection,
+    bot_id: &str,
+    text: &str,
+    now: DateTime<Utc>,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO bot_memories (bot_id, text, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+        params![bot_id, text, format_time(now)],
+    )
+    .context("insert a bot's memory")?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Whether the bot has a memory `id`, which then says `text`.
+pub fn update_memory(
+    conn: &Connection,
+    bot_id: &str,
+    id: i64,
+    text: &str,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "UPDATE bot_memories SET text = ?3, updated_at = ?4 WHERE id = ?2 AND bot_id = ?1",
+            params![bot_id, id, text, format_time(now)],
+        )
+        .context("update a bot's memory")?;
+    Ok(changed > 0)
+}
+
+/// Whether the bot had a memory `id`, now gone.
+pub fn delete_memory(conn: &Connection, bot_id: &str, id: i64) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "DELETE FROM bot_memories WHERE id = ?2 AND bot_id = ?1",
+            params![bot_id, id],
+        )
+        .context("delete a bot's memory")?;
+    Ok(changed > 0)
 }
 
 /// The newest thing said in a bot's chat by the user or the bot (a task's

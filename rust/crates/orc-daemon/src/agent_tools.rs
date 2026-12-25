@@ -1,6 +1,7 @@
 //! The tools orc gives agents, over MCP. A coding chat's: attaching,
 //! detaching and listing the chat's pull requests. A bot's: its background
-//! tasks ([`crate::bots`]).
+//! tasks ([`crate::bots`]), its memory ([`crate::bot_memory`]) and its
+//! routines ([`crate::bot_routines`]).
 //!
 //! The agent starts `orcd mcp` ([`AgentTools::server`]), which only carries
 //! messages between its stdio and `POST /agent-tools/mcp` here; stdio is what
@@ -30,7 +31,9 @@ use crate::auth;
 use crate::bots::{self, Bots};
 use crate::envelope::ApiError;
 use crate::pull_requests::{AttachInput, PullRequests};
+use crate::schedules::Schedules;
 use crate::sessions::Sessions;
+use crate::{bot_memory, bot_routines};
 
 /// The endpoint's path, outside `/api/v1`: the daemon's token does not open it.
 pub const PATH: &str = "/agent-tools/mcp";
@@ -89,6 +92,7 @@ pub async fn handler(
     State(sessions): State<Arc<Sessions>>,
     State(prs): State<Arc<PullRequests>>,
     State(bots): State<Arc<Bots>>,
+    State(schedules): State<Arc<Schedules>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -108,7 +112,7 @@ pub async fn handler(
         Err(e) => return ApiError::invalid_json(&e).into_response(),
     };
     let set = match sessions.is_bot(session_id).await {
-        Ok(true) => Set::Bot(&bots),
+        Ok(true) => Set::Bot(&bots, &schedules),
         Ok(false) => Set::Code(&prs),
         Err(e) => return e.into_response(),
     };
@@ -122,7 +126,7 @@ pub async fn handler(
 #[derive(Clone, Copy)]
 enum Set<'a> {
     Code(&'a PullRequests),
-    Bot(&'a Bots),
+    Bot(&'a Bots, &'a Schedules),
 }
 
 /// The answer to one JSON-RPC message; `None` for a notification.
@@ -142,13 +146,20 @@ async fn answer(set: Set<'_>, session_id: &str, message: &Value) -> Option<Value
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": match set {
             Set::Code(_) => tools(),
-            Set::Bot(_) => bots::tools(),
+            Set::Bot(..) => {
+                json!([bots::tools(), bot_memory::tools(), bot_routines::tools()].concat())
+            }
         } })),
         "tools/call" => match set {
             Set::Code(prs) => call(prs, session_id, params).await,
-            Set::Bot(bots) => {
+            Set::Bot(bots, schedules) => {
                 let name = params["name"].as_str().unwrap_or("");
-                match bots.call_tool(session_id, name, &params["arguments"]).await {
+                let args = &params["arguments"];
+                let done = match bots.call_tool(session_id, name, args).await {
+                    None => bot_routines::call(schedules, session_id, name, args).await,
+                    done => done,
+                };
+                match done {
                     Some(Ok(text)) => Ok(told(text, false)),
                     Some(Err(text)) => Ok(told(text, true)),
                     None => Err(unknown_tool(name)),

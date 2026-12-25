@@ -3,7 +3,7 @@
 // preview chats' reply, and starts no tasks of its own.
 
 import type { ConversationSnapshot, DaemonRequest, DaemonResponse } from "../shared/bridge";
-import { BOT_SUGGESTIONS, type Bot, type BotTask } from "./lib/bots";
+import { BOT_SUGGESTIONS, type Bot, type BotMemory, type BotTask } from "./lib/bots";
 import type { Chat, createPreviewChats } from "./preview-chats";
 
 type Emit = (type: string, sessionId: string) => void;
@@ -15,6 +15,7 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOSt
 export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPreviewChats>, seeded: boolean) {
 	const bots = new Map<string, Kept>();
 	const tasks: BotTask[] = [];
+	const memories = new Map<string, BotMemory[]>();
 	let n = 0;
 
 	const add = (fields: Partial<Bot>, createdAt = ago(0)): Kept => {
@@ -47,7 +48,11 @@ export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPre
 		const result = "Two stand out:\n\n| Model | Noise | Price |\n| --- | --- | --- |\n| Example A | 40 dB | €749 |\n| Example B | 42 dB | €629 |";
 		const done = addTask(bot, "Compare quiet dishwashers", "Compare dishwashers under 800 euro by noise and price.", "completed", 189, { finishedAt: ago(181), result });
 		talk(done.conv, 189, "Compare dishwashers under 800 euro by noise and price.", result, "Searched for quiet dishwashers");
-		talk(c, 187, "Do they fit under a 82 cm counter?", "Most do: standard built-in ones are 81.5 cm high and have feet you can adjust.");
+		memories.set(
+			bot.id,
+			["Kitchen counter is 82 cm high.", "Wants prices with delivery and installation, in euro.", "Prefers quiet over cheap: under 43 dB."].map((text) => ({ id: ++n, text, createdAt: ago(187), updatedAt: ago(187) })),
+		);
+		talk(c, 187, "Do they fit under a 82 cm counter?", "Most do: standard built-in ones are 81.5 cm high and have feet you can adjust.", "mcp__orc__remember");
 		talk(c, 181, `<task_result task="${done.view.id}" title="Compare quiet dishwashers" status="completed">\n${result}\n</task_result>`, `The comparison is done. ${result}\n\nI would take **Example B**: 2 dB is hard to hear, and it is €120 less.`, undefined, "task");
 		talk(c, 6, "Now find out who installs them here, and what that costs.", "On it. I'll write when I have prices.", "mcp__orc__start_task");
 		const running = addTask(bot, "Find installers and prices", "Find local installers and what they charge.", "running", 5, { step: "Searching the web for installation prices" });
@@ -83,6 +88,17 @@ export function createPreviewBots(emit: Emit, chats: ReturnType<typeof createPre
 			const bot = bots.get(id);
 			if (!bot) return reply(404, { error: "not_found", code: "BOT_NOT_FOUND", message: "Unknown bot" });
 			if (sub === "tasks" && req.method === "GET") return reply(200, { tasks: tasks.filter((t) => t.botId === id).reverse() });
+			if (sub === "memories") {
+				const kept = memories.get(id) ?? [];
+				const text = (req.body as { text?: string } | undefined)?.text ?? "";
+				const memory = kept.find((m) => String(m.id) === taskId);
+				if (req.method === "GET") return reply(200, { memories: kept });
+				if (req.method === "POST") memories.set(id, [...kept, { id: ++n, text, createdAt: ago(0), updatedAt: ago(0) }]);
+				else if (!memory) return reply(404, { error: "not_found", code: "MEMORY_NOT_FOUND", message: "This bot has no such memory" });
+				else memories.set(id, req.method === "DELETE" ? kept.filter((m) => m !== memory) : kept.map((m) => (m === memory ? { ...m, text } : m)));
+				emit("bot_updated", id);
+				return reply(200, { memory });
+			}
 			if (sub === "tasks") {
 				const task = tasks.find((t) => t.id === taskId);
 				if (!task) return reply(404, { error: "not_found", code: "TASK_NOT_FOUND", message: "Unknown task" });

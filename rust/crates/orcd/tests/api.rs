@@ -4726,7 +4726,7 @@ async fn a_bot_talks_while_its_tasks_work() {
     let conv = wait_for(&d, &id, "an answer meanwhile", |c| all_done(c, 2)).await;
     let said = texts(&conv, "assistant");
     assert!(
-        said[0].starts_with("4 tools, error false: Started task-2 (Long one)."),
+        said[0].starts_with("10 tools, error false: Started task-2 (Long one)."),
         "{said:?}"
     );
     assert_eq!(said[1], "You said: how are you?.");
@@ -4807,7 +4807,7 @@ async fn a_bot_talks_while_its_tasks_work() {
     let conv = wait_for(&d, &id, "four starts", |c| all_done(c, 10)).await;
     let last = texts(&conv, "assistant").last().unwrap().clone();
     assert!(
-        last.starts_with("4 tools, error true: 3 tasks are already running"),
+        last.starts_with("10 tools, error true: 3 tasks are already running"),
         "{last}"
     );
 
@@ -5011,5 +5011,183 @@ async fn a_bots_routine_runs_as_a_task() {
     assert_eq!(status, StatusCode::OK);
     let (_, list) = d.json(reqwest::Method::GET, "/schedules", None).await;
     assert_eq!(list["schedules"], json!([]));
+    d.stop().await;
+}
+
+/// Has the bot call a tool, as the `turn`th thing said to it, and returns
+/// what the tool answered.
+async fn bot_calls(d: &Daemon, id: &str, turn: usize, tool: &str, args: Value) -> String {
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{id}/conversation/messages"),
+            Some(json!({ "text": format!("tool {tool} {args}") })),
+        )
+        .await;
+    assert!(status.is_success(), "{body}");
+    let conv = wait_for(d, id, "the tool's answer", |c| all_done(c, turn)).await;
+    let said = texts(&conv, "assistant").last().unwrap().clone();
+    // "10 tools, error false: …"
+    said.split_once(": ").unwrap().1.to_string()
+}
+
+#[tokio::test]
+async fn a_bot_remembers() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = new_bot(&d, json!({ "name": "Bo" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/bots/{id}/memories");
+    let memories = || async {
+        let (status, body) = d.json(reqwest::Method::GET, path.clone(), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["memories"].as_array().unwrap().clone()
+    };
+
+    // The bot keeps, corrects and drops something.
+    let said = bot_calls(&d, &id, 1, "remember", json!({ "text": "Likes\n tea" })).await;
+    assert_eq!(said, "Remembered as number 1.");
+    let args = json!({ "text": "Likes coffee", "replaces": "#1" });
+    assert_eq!(
+        bot_calls(&d, &id, 2, "remember", args).await,
+        "Remembered as number 1."
+    );
+    assert_eq!(memories().await[0]["text"], "Likes coffee");
+    let said = bot_calls(&d, &id, 3, "forget", json!({ "memory": "7" })).await;
+    assert!(said.contains("You remember:\n1. Likes coffee"), "{said}");
+
+    // The user adds one and corrects the bot's; its agent hears of both.
+    for text in ["", "x".repeat(501).as_str()] {
+        let (status, _) = d
+            .json(
+                reqwest::Method::POST,
+                path.clone(),
+                Some(json!({ "text": text })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            path.clone(),
+            Some(json!({ "text": "Lives in Lund" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["memory"]["text"], "Lives in Lund");
+    let (status, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            format!("{path}/1"),
+            Some(json!({ "text": "Likes cocoa" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    d.json(
+        reqwest::Method::POST,
+        format!("/sessions/{id}/conversation/messages"),
+        Some(json!({ "text": "persona" })),
+    )
+    .await;
+    let conv = wait_for(&d, &id, "who it is", |c| all_done(c, 4)).await;
+    let who = texts(&conv, "assistant").last().unwrap().clone();
+    assert!(
+        who.ends_with("What you remember, each with its number:\n1. Likes cocoa\n2. Lives in Lund"),
+        "{who}"
+    );
+
+    // So does a task.
+    let args = json!({ "title": "Who", "instructions": "persona" });
+    send(&d, &id, &format!("tool start_task {args}")).await;
+    let conv = wait_for(&d, &id, "the task's result", |c| results(c).len() == 1).await;
+    assert!(
+        results(&conv)[0].contains("- Likes cocoa\n- Lives in Lund"),
+        "{:?}",
+        results(&conv)
+    );
+
+    // Another bot's memory is its own, and all of it has a limit.
+    let elsewhere = format!("/bots/{other}/memories");
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("{elsewhere}/1"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for n in 0..13 {
+        let text = format!("{n:0>500}");
+        let (status, body) = d
+            .json(
+                reqwest::Method::POST,
+                elsewhere.clone(),
+                Some(json!({ "text": text })),
+            )
+            .await;
+        if n < 12 {
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        } else {
+            assert_eq!(body["code"], "MEMORY_FULL");
+        }
+    }
+    let (status, _) = d
+        .json(reqwest::Method::DELETE, format!("{path}/1"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(memories().await.len(), 1);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_bot_makes_its_own_routines() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let schedules = || async {
+        let (_, body) = d.json(reqwest::Method::GET, "/schedules", None).await;
+        body["schedules"].as_array().unwrap().clone()
+    };
+
+    let mut args = json!({ "title": "News", "instructions": "the news", "cron": "* * * * *",
+        "timezone": "Europe/Stockholm" });
+    let said = bot_calls(&d, &id, 1, "create_routine", args.clone()).await;
+    assert!(said.contains("every 15 minutes at most"), "{said}");
+    args["cron"] = json!("0 9 * * *");
+    let said = bot_calls(&d, &id, 2, "create_routine", args).await;
+    assert!(said.starts_with("Made the routine \"News\""), "{said}");
+    assert!(said.contains(" 09:00"), "{said}");
+    let made = schedules().await[0].clone();
+    assert_eq!(made["kind"], "bot");
+    assert_eq!(made["sessionId"], id);
+    let routine = made["id"].as_str().unwrap().to_string();
+
+    let said = bot_calls(&d, &id, 3, "list_routines", json!({})).await;
+    assert!(
+        said.contains(&routine) && said.contains("Does: the news"),
+        "{said}"
+    );
+    let args = json!({ "routine": routine, "state": "off", "title": "Old news" });
+    let said = bot_calls(&d, &id, 4, "change_routine", args).await;
+    assert!(said.ends_with("is off"), "{said}");
+    assert_eq!(schedules().await[0]["name"], "Old news");
+
+    // Another bot has no say in it.
+    let other = new_bot(&d, json!({ "name": "Bo" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let args = json!({ "routine": routine });
+    let said = bot_calls(&d, &other, 1, "delete_routine", args.clone()).await;
+    assert!(said.starts_with("You have no routine"), "{said}");
+    let said = bot_calls(&d, &id, 5, "delete_routine", args).await;
+    assert_eq!(said, "Deleted the routine \"Old news\".");
+    assert!(schedules().await.is_empty());
     d.stop().await;
 }

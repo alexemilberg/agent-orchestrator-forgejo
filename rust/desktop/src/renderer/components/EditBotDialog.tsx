@@ -2,23 +2,56 @@ import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Tab, TabStrip } from "@/components/ui/tab";
+import { useBotMemories } from "../hooks";
 import { api } from "../lib/api";
 import { botLook, MAX_BOT_INSTRUCTIONS, MAX_BOT_NAME, MAX_BOT_ROLE, type Bot } from "../lib/bots";
 import { BotAvatar } from "./BotAvatar";
 import { botTextareaClass, LookPicker } from "./BotFields";
+import { BotMemories } from "./BotMemory";
 
-/** A bot's face, name, job and instructions; open while `bot` is set. */
-export function EditBotDialog({ bot, onClose }: { bot: Bot | null; onClose: () => void }) {
+export type BotDialogView = "details" | "memory";
+
+/** A bot's face, name, job and instructions, and what it remembers; open while `bot` is set. */
+export function EditBotDialog({ bot, view = "details", onClose }: { bot: Bot | null; /** What it opens on. */ view?: BotDialogView; onClose: () => void }) {
 	return (
 		<Dialog open={bot !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
-			<DialogContent className="max-h-[calc(100vh-4rem)] max-w-md overflow-y-auto" aria-describedby={undefined}>
-				<DialogHeader>
-					<DialogTitle className="text-subtitle">Bot details</DialogTitle>
-				</DialogHeader>
-				{/* Keyed: another bot starts from its own texts. */}
-				{bot ? <Fields key={bot.id} bot={bot} onClose={onClose} /> : null}
-			</DialogContent>
+			{/* Keyed: another bot starts from its own texts. */}
+			{bot ? <Views key={bot.id} bot={bot} first={view} onClose={onClose} /> : null}
 		</Dialog>
+	);
+}
+
+/** Both stay mounted, so a look at the memory loses no edits. */
+function Views({ bot, first, onClose }: { bot: Bot; first: BotDialogView; onClose: () => void }) {
+	const [view, setView] = useState(first);
+	const memory = useBotMemories(bot.id);
+	return (
+		// The profile has Cancel, so only the memory needs the ✕.
+		<DialogContent className="max-h-[calc(100vh-4rem)] max-w-md overflow-y-auto" aria-describedby={undefined} showCloseButton={view === "memory"}>
+			<DialogHeader>
+				<DialogTitle className="text-subtitle">Bot details</DialogTitle>
+			</DialogHeader>
+			<div className="-mt-1 flex h-8 border-b border-border">
+				<TabStrip label="Bot details">
+					<Tab active={view === "details"} onSelect={() => setView("details")}>
+						Profile
+					</Tab>
+					<Tab active={view === "memory"} onSelect={() => setView("memory")}>
+						Memory
+						{memory.memories?.length ? <span className="font-mono text-caption text-passive tabular-nums">{memory.memories.length}</span> : null}
+					</Tab>
+				</TabStrip>
+			</div>
+			<div role="tabpanel" aria-label="Profile" hidden={view !== "details"}>
+				<Fields bot={bot} onClose={onClose} />
+			</div>
+			{view === "memory" ? (
+				<div role="tabpanel" aria-label="Memory">
+					<BotMemories bot={bot} state={memory} />
+				</div>
+			) : null}
+		</DialogContent>
 	);
 }
 

@@ -19,7 +19,7 @@ import { StopTask, TaskIcon, taskLine } from "./BotTasks";
 import { MessageImages } from "./ChatImages";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { useEdgePeek } from "./EdgePeek";
-import { EditBotDialog } from "./EditBotDialog";
+import { EditBotDialog, type BotDialogView } from "./EditBotDialog";
 import { AgentName, Banner, Composer, QueuedMessages, TimelineItem, ToolGroupRow, WorkBundle } from "./ChatPage";
 import { NewBotPage } from "./NewBotPage";
 import { Page } from "./PageLayout";
@@ -59,7 +59,7 @@ export function BotsPage({ daemons, list, bot, schedules, visible }: { daemons: 
 
 function BotChat({ bot, daemon, schedules, visible, railOpen, onRail }: { bot: Bot; daemon: DaemonState; schedules: SchedulesState; visible: boolean; railOpen: boolean; onRail: (open: boolean) => void }) {
 	const peek = useEdgePeek("right", !railOpen);
-	const [editing, setEditing] = useState(false);
+	const [dialog, setDialog] = useState<BotDialogView | null>(null);
 	const { conversation, error } = useConversation(bot.id, daemon);
 	const tasks = useBotTasks(bot.id);
 	const routines = useMemo(() => schedules.schedules.filter((s) => isRoutine(s) && s.sessionId === bot.id), [schedules.schedules, bot.id]);
@@ -69,6 +69,11 @@ function BotChat({ bot, daemon, schedules, visible, railOpen, onRail }: { bot: B
 	const [openTask, setOpenTask] = useState<string | null>(null);
 	const showTask = (id: string) => {
 		setOpenTask(id);
+		onRail(true);
+	};
+
+	const showRoutines = () => {
+		setOpenTask(null);
 		onRail(true);
 	};
 
@@ -102,7 +107,7 @@ function BotChat({ bot, daemon, schedules, visible, railOpen, onRail }: { bot: B
 					<div className="flex min-w-0 items-center gap-1.5">
 						<SidebarToggle when="closed" />
 						<h1 className="m-0 flex min-w-0 text-control font-medium">
-							<Pressable aria-haspopup="dialog" title={`${bot.name}'s details`} onClick={() => setEditing(true)} className="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-interactive-hover">
+							<Pressable aria-haspopup="dialog" title={`${bot.name}'s details`} onClick={() => setDialog("details")} className="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-interactive-hover">
 								<BotAvatar look={look} size={20} status={botStatus(bot)} />
 								<span className="truncate">{bot.name}</span>
 								{bot.role ? <span className="min-w-0 truncate text-caption font-normal text-muted-foreground">{bot.role}</span> : null}
@@ -146,6 +151,12 @@ function BotChat({ bot, daemon, schedules, visible, railOpen, onRail }: { bot: B
 										<TaskCard task={row.task} onOpen={() => showTask(row.task.id)} />
 									) : row.kind === "result" ? (
 										<ResultLine task={tasks.find((t) => t.id === `${daemonOf(bot.id)}:${row.taskId}`)} failed={row.state === "failed"} onOpen={showTask} />
+									) : row.kind === "note" ? (
+										<p className="m-0 flex justify-center py-1.5 text-label text-muted-foreground">
+											<Pressable onClick={() => (row.note.about === "memory" ? setDialog("memory") : showRoutines())} className="rounded-sm hover:text-foreground hover:underline">
+												{row.note.text}
+											</Pressable>
+										</p>
 									) : (
 										<Entry entry={row.entry} bot={bot} running={running?.id} />
 									)}
@@ -189,7 +200,7 @@ function BotChat({ bot, daemon, schedules, visible, railOpen, onRail }: { bot: B
 					onClose={() => onRail(false)}
 				/>
 			) : null}
-			<EditBotDialog bot={editing ? bot : null} onClose={() => setEditing(false)} />
+			<EditBotDialog bot={dialog ? bot : null} view={dialog ?? undefined} onClose={() => setDialog(null)} />
 		</div>
 	);
 }

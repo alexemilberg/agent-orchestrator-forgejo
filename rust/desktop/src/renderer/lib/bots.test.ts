@@ -111,6 +111,14 @@ describe("the chat", () => {
 		expect(botRows([start, work("only-tasks", start), work("mixed", start, step("b", "Search the web"))], []).map((r) => r.key)).toEqual(["mixed"]);
 	});
 
+	it("says once what the bot changed of its own, and nothing of what failed", () => {
+		const step = (id: string, summary: string, status = "completed"): TimelineEntry => ({ key: id, at: 1, kind: "activity", activity: { id, activityKind: "mcp_tool", status, summary, createdAt: time(1) } as ConversationActivity });
+		const work = (key: string, ...items: TimelineEntry[]) => ({ key, kind: "work", items }) as TimelineEntry;
+		const [keep, search] = [step("a", "mcp__orc__remember"), step("b", "Search the web")];
+		const rows = botRows([work("own", keep, keep), keep, step("no", "mcp__orc__create_routine", "failed"), work("mixed", search, step("r", "mcp__orc__create_routine"))], []);
+		expect(rows.map((r) => (r.kind === "note" ? r.note.text : r.key))).toEqual(["Remembered something", "mixed", "Set up a routine"]);
+	});
+
 	it("never reads the user's own words as a result", () => {
 		const typed = (message("m", 1, { role: "user", origin: "human", text: result }) as { message: ConversationMessage }).message;
 		expect(resultOf(typed)).toBeNull();
@@ -126,6 +134,7 @@ describe("the chat", () => {
 		expect(botStep([])).toBe("Thinking");
 		expect(botStep([step("Search the web")])).toBe("Search the web");
 		expect(botStep([step("mcp__orc__start_task")])).toBe("Starting a task");
+		expect(botStep([step("mcp__orc__remember")])).toBe("Remembering");
 		expect(botStep([step("Search the web", "completed"), step("Thinking", "running", "reasoning")])).toBe("Thinking");
 	});
 });

@@ -59,10 +59,19 @@ export interface BotTask {
 	finishedAt?: string;
 }
 
+/** One thing a bot remembers. */
+export interface BotMemory {
+	id: number;
+	text: string;
+	createdAt: string;
+	updatedAt: string;
+}
+
 /** The longest a bot's fields can be (the daemon's limits). */
 export const MAX_BOT_NAME = 40;
 export const MAX_BOT_ROLE = 200;
 export const MAX_BOT_INSTRUCTIONS = 8000;
+export const MAX_BOT_MEMORY = 500;
 
 export const BOT_SUGGESTIONS: { name: string; role: string; description: string; instructions: string; look: BotLook }[] = [
 	{
@@ -195,7 +204,15 @@ export type BotRow =
 	| { key: string; at: number; kind: "entry"; entry: TimelineEntry }
 	| { key: string; at: number; kind: "task"; task: BotTask }
 	/** A task's result reached the bot. */
-	| { key: string; at: number; kind: "result"; taskId: string; state: string };
+	| { key: string; at: number; kind: "result"; taskId: string; state: string }
+	/** The bot changed something of its own that the user can look at. */
+	| { key: string; at: number; kind: "note"; note: BotNote };
+
+export interface BotNote {
+	text: string;
+	/** Where it is to be seen. */
+	about: "memory" | "routines";
+}
 
 /** The task a message brought the result of; null for one of the user's. */
 export function resultOf(message: ConversationMessage): { taskId: string; state: string } | null {
@@ -204,13 +221,32 @@ export function resultOf(message: ConversationMessage): { taskId: string; state:
 	return { taskId: tag?.[1] ?? "", state: tag?.[2] ?? "completed" };
 }
 
-/** orc's own tools for tasks, by the names Claude Code gives them. */
-const TASK_TOOL = /^mcp__orc__(start|check|message|stop)_task$/;
+/** orc's own tools, by the names Claude Code gives them: what the bot is doing with each, and what it did that is worth a line in the chat. */
+const OWN_TOOLS = new Map<string, { doing: string; done?: BotNote }>([
+	["mcp__orc__start_task", { doing: "Starting a task" }],
+	["mcp__orc__check_task", { doing: "Checking on its tasks" }],
+	["mcp__orc__message_task", { doing: "Writing to a task" }],
+	["mcp__orc__stop_task", { doing: "Stopping a task" }],
+	["mcp__orc__remember", { doing: "Remembering", done: { text: "Remembered something", about: "memory" } }],
+	["mcp__orc__forget", { doing: "Forgetting", done: { text: "Forgot something", about: "memory" } }],
+	["mcp__orc__list_routines", { doing: "Looking at its routines" }],
+	["mcp__orc__create_routine", { doing: "Setting up a routine", done: { text: "Set up a routine", about: "routines" } }],
+	["mcp__orc__change_routine", { doing: "Changing a routine", done: { text: "Changed a routine", about: "routines" } }],
+	["mcp__orc__delete_routine", { doing: "Deleting a routine", done: { text: "Deleted a routine", about: "routines" } }],
+]);
 
-/** A step that only handled tasks: their cards tell it already. */
-function isTaskStep(entry: TimelineEntry): boolean {
-	if (entry.kind === "activity") return entry.activity.activityKind !== "approval" && TASK_TOOL.test(entry.activity.summary);
-	return (entry.kind === "tools" || entry.kind === "work") && entry.items.length > 0 && entry.items.every(isTaskStep);
+/** A step that only used orc's own tools: cards and notes tell it already. */
+function isOwnStep(entry: TimelineEntry): boolean {
+	if (entry.kind === "activity") return entry.activity.activityKind !== "approval" && OWN_TOOLS.has(entry.activity.summary);
+	return (entry.kind === "tools" || entry.kind === "work") && entry.items.length > 0 && entry.items.every(isOwnStep);
+}
+
+/** What a step changed of the bot's own, each kind of change once. */
+function notesOf(entry: TimelineEntry): BotNote[] {
+	if (entry.kind === "tools" || entry.kind === "work") return [...new Set(entry.items.flatMap(notesOf))];
+	if (entry.kind !== "activity" || entry.activity.status !== "completed") return [];
+	const done = OWN_TOOLS.get(entry.activity.summary)?.done;
+	return done ? [done] : [];
 }
 
 function entryTime(entry: TimelineEntry): number | null {
@@ -229,9 +265,15 @@ function entryTime(entry: TimelineEntry): number | null {
 	}
 }
 
+function entryRow(entry: TimelineEntry, at: number): BotRow {
+	const result = entry.kind === "message" ? resultOf(entry.message) : null;
+	return result ? { key: entry.key, at, kind: "result", ...result } : { key: entry.key, at, kind: "entry", entry };
+}
+
 /**
  * The bot's chat as it is shown: what was said, the tasks where they were
- * started (a routine's runs only once they have a result), and a line where a result came in. The bot's own steps are left to
+ * started (a routine's runs only once they have a result), and a line where a result
+ * came in or the bot changed its memory or routines. The bot's own steps are left to
  * the timeline's folded work; a list of changed files has no place here.
  */
 export function botRows(entries: readonly TimelineEntry[], tasks: readonly BotTask[]): BotRow[] {
@@ -245,12 +287,19 @@ export function botRows(entries: readonly TimelineEntry[], tasks: readonly BotTa
 	};
 	let at = 0;
 	for (const entry of entries) {
-		if (entry.kind === "files" || isTaskStep(entry)) continue;
+		if (entry.kind === "files") continue;
+		const notes = notesOf(entry);
+		const own = isOwnStep(entry);
+		if (own && notes.length === 0) continue;
 		// A message that waited for its turn is older than what is above it.
 		at = Math.max(at, entryTime(entry) ?? at);
 		placeTasks(at);
-		const result = entry.kind === "message" ? resultOf(entry.message) : null;
-		rows.push(result ? { key: entry.key, at, kind: "result", ...result } : { key: entry.key, at, kind: "entry", entry });
+		if (!own) rows.push(entryRow(entry, at));
+		for (const note of notes) {
+			// Said twice in a row, it is one line.
+			const last = rows.at(-1);
+			if (last?.kind !== "note" || last.note !== note) rows.push({ key: `${entry.key}-${note.text}`, at, kind: "note", note });
+		}
 	}
 	placeTasks(Number.POSITIVE_INFINITY);
 	return rows;
@@ -265,8 +314,7 @@ export function startsRun(rows: readonly { at: number }[], index: number): boole
 export function botStep(activities: readonly ConversationActivity[]): string {
 	const step = [...activities].reverse().find((a) => a.status === "running" || a.status === "pending");
 	if (!step || step.activityKind === "reasoning" || !step.summary) return "Thinking";
-	const tool = TASK_TOOL.exec(step.summary)?.[1];
-	return tool ? { start: "Starting a task", check: "Checking on its tasks", message: "Writing to a task", stop: "Stopping a task" }[tool]! : step.summary;
+	return OWN_TOOLS.get(step.summary)?.doing ?? step.summary;
 }
 
 /** `3 min`, `1 h 20 min`: how long a task ran or has been running. */

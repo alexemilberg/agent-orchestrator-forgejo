@@ -13,6 +13,9 @@
 //! what it said last is its result ([`Bots::settle`]): the agent is stopped
 //! and the result sent to the bot as a message, which it answers like one of
 //! the user's.
+//!
+//! What it remembers is in [`crate::bot_memory`], its routines in
+//! [`crate::schedules`] and [`crate::bot_routines`].
 
 use std::sync::{Arc, Weak};
 
@@ -21,7 +24,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use chrono::{SubsecRound, Utc};
-use orc_store::bots::{self as store, BotRecord, TaskRecord, task_state};
+use orc_store::bots::{self as store, BotRecord, MemoryRecord, TaskRecord, task_state};
 use orc_store::schedules::Schedule;
 use orc_store::sessions::{self, SessionPatch, SessionRecord, activity};
 use orc_store::{NewEvent, Store, conversation};
@@ -58,8 +61,8 @@ const MAX_LISTED: usize = 200;
 const MAX_PREVIEW: usize = 200;
 
 pub struct Bots {
-    store: Store,
-    sessions: Arc<Sessions>,
+    pub(crate) store: Store,
+    pub(crate) sessions: Arc<Sessions>,
     /// Held while a task is started, messaged, settled or stopped: only this
     /// service talks to tasks, so under it one cannot change on the way.
     lock: tokio::sync::Mutex<()>,
@@ -99,11 +102,11 @@ pub struct BotInput {
     pub read_sequence: Option<i64>,
 }
 
-fn internal(e: anyhow::Error) -> ApiError {
+pub(crate) fn internal(e: anyhow::Error) -> ApiError {
     ApiError::internal_cause("BOT_STORE_FAILED", "Failed to read or write the bot", &e)
 }
 
-fn not_found() -> ApiError {
+pub(crate) fn not_found() -> ApiError {
     ApiError::not_found("BOT_NOT_FOUND", "Unknown bot")
 }
 
@@ -112,7 +115,7 @@ fn task_not_found() -> ApiError {
 }
 
 /// The most `max` characters of `text`, saying so when some are left out.
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_string(),
@@ -120,7 +123,7 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 /// One line of the user's, trimmed and checked for length.
-fn line(value: &str, what: &str, max: usize) -> Result<String, ApiError> {
+pub(crate) fn line(value: &str, what: &str, max: usize) -> Result<String, ApiError> {
     let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
     if value.chars().count() > max {
         return Err(ApiError::bad_request(
@@ -174,8 +177,9 @@ fn apply(bot: &mut BotRecord, name: &mut String, input: &BotInput) -> Result<(),
     Ok(())
 }
 
-/// What a bot's agent is told of who it is, after its system prompt.
-fn persona(name: &str, bot: &BotRecord) -> String {
+/// What a bot's agent is told of who it is and what it remembers, after its
+/// system prompt.
+pub(crate) fn persona(name: &str, bot: &BotRecord, memories: &[MemoryRecord]) -> String {
     let mut out = format!("Your name is {name}.");
     if !bot.role.is_empty() {
         out.push_str(&format!(" Your job: {}", bot.role));
@@ -184,11 +188,17 @@ fn persona(name: &str, bot: &BotRecord) -> String {
         out.push_str("\n\nHow the user wants you to work:\n");
         out.push_str(&bot.instructions);
     }
+    if !memories.is_empty() {
+        out.push_str("\n\nWhat you remember, each with its number:");
+        for m in memories {
+            out.push_str(&format!("\n{}. {}", m.id, m.text));
+        }
+    }
     out
 }
 
 /// The same for one of its tasks.
-fn worker_persona(name: &str, bot: &BotRecord) -> String {
+fn worker_persona(name: &str, bot: &BotRecord, memories: &[MemoryRecord]) -> String {
     let mut out = format!("You work for the bot {name}.");
     if !bot.role.is_empty() {
         out.push_str(&format!(" Its job: {}", bot.role));
@@ -197,10 +207,16 @@ fn worker_persona(name: &str, bot: &BotRecord) -> String {
         out.push_str("\n\nHow the user wants the bot, and so you, to work:\n");
         out.push_str(&bot.instructions);
     }
+    if !memories.is_empty() {
+        out.push_str("\n\nWhat the bot remembers, where it matters for your work:");
+        for m in memories {
+            out.push_str(&format!("\n- {}", m.text));
+        }
+    }
     out
 }
 
-fn event(kind: &'static str, id: &str) -> NewEvent {
+pub(crate) fn event(kind: &'static str, id: &str) -> NewEvent {
     NewEvent {
         project_id: String::new(),
         session_id: Some(id.to_string()),
@@ -345,7 +361,7 @@ impl Bots {
             .ok_or_else(not_found)
     }
 
-    async fn load(&self, id: &str) -> Result<(BotRecord, SessionRecord), ApiError> {
+    pub(crate) async fn load(&self, id: &str) -> Result<(BotRecord, SessionRecord), ApiError> {
         let id = id.to_string();
         self.store
             .read(move |c| Ok(store::get(c, &id)?.zip(sessions::get(c, &id)?)))
@@ -373,7 +389,7 @@ impl Bots {
         let new = NewSession {
             kind: Kind::Bot,
             folder: None,
-            instructions: persona(&name, &bot),
+            instructions: persona(&name, &bot, &[]),
             display_name: Some(name),
             harness,
             model,
@@ -410,7 +426,7 @@ impl Bots {
                     bot.read_sequence = read.clamp(bot.read_sequence, session.latest_sequence);
                 }
                 store::update(c, &bot)?;
-                let instructions = persona(&name, &bot);
+                let instructions = persona(&name, &bot, &store::memories(c, &sid)?);
                 let renewed = instructions != session.instructions;
                 if renewed {
                     let patch = SessionPatch {
@@ -518,6 +534,12 @@ impl Bots {
             ));
         }
         self.check_room(bot_id).await?;
+        let of = bot_id.to_string();
+        let memories = self
+            .store
+            .read(move |c| store::memories(c, &of))
+            .await
+            .map_err(internal)?;
         let first = Outgoing {
             text: instructions.clone(),
             origin: "task",
@@ -530,7 +552,7 @@ impl Bots {
             display_name: Some(title.clone()),
             harness: Harness::of_record(&session.harness),
             model: session.model.clone(),
-            instructions: worker_persona(&session.display_name, &bot),
+            instructions: worker_persona(&session.display_name, &bot, &memories),
             first: Some((new_id("turn"), first)),
         };
         let mut task = TaskRecord {
@@ -803,8 +825,8 @@ impl Bots {
 
     // ── The bot's tools ─────────────────────────────────────────────────────
 
-    /// Runs one of [`tools`] for a bot: the text it answers with, or what
-    /// went wrong. `None`: there is no such tool.
+    /// Runs one of [`tools`] or [`crate::bot_memory::tools`] for a bot: the
+    /// text it answers with, or what went wrong. `None`: there is no such tool.
     pub async fn call_tool(
         &self,
         bot: &str,
@@ -840,6 +862,8 @@ impl Bots {
                 .stop_task(bot, id)
                 .await
                 .map(|t| format!("{} ({}) is {}.", t.id, t.title, t.state)),
+            "remember" => self.remember(bot, text("text"), text("replaces")).await,
+            "forget" => self.forget(bot, text("memory")).await,
             _ => return None,
         };
         Some(done.map_err(|e| e.message))
@@ -924,32 +948,35 @@ fn message(text: String, client_message_id: Option<String>) -> SendInput {
     }
 }
 
-/// The tools a bot's agent gets, as MCP lists them.
-pub fn tools() -> Value {
-    let tool = |name: &str, description: &str, args: &[(&str, &str, bool)]| {
-        let required: Vec<&str> = args.iter().filter(|a| a.2).map(|a| a.0).collect();
-        let properties: serde_json::Map<String, Value> = args
-            .iter()
-            .map(|(name, about, _)| {
-                (
-                    name.to_string(),
-                    json!({ "type": "string", "description": about }),
-                )
-            })
-            .collect();
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false,
-            },
+/// A tool as MCP lists it. Each argument is a text: its name, what it is, and
+/// whether it must be there.
+pub(crate) fn tool(name: &str, description: &str, args: &[(&str, &str, bool)]) -> Value {
+    let required: Vec<&str> = args.iter().filter(|a| a.2).map(|a| a.0).collect();
+    let properties: serde_json::Map<String, Value> = args
+        .iter()
+        .map(|(name, about, _)| {
+            (
+                name.to_string(),
+                json!({ "type": "string", "description": about }),
+            )
         })
-    };
+        .collect();
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        },
+    })
+}
+
+/// A bot's tools for its tasks.
+pub fn tools() -> Vec<Value> {
     let task = "The task's id, such as task-12.";
-    json!([
+    vec![
         tool(
             "start_task",
             "Start a background task: a worker of yours with the same web and file tools that does one \
@@ -959,21 +986,21 @@ pub fn tools() -> Value {
                 (
                     "title",
                     "What the task is about, in a few words the user will recognize.",
-                    true
+                    true,
                 ),
                 (
                     "instructions",
                     "Everything the worker needs, as it sees nothing of this conversation: the goal, the \
                      facts that matter, links, file paths, and what to answer with.",
-                    true
+                    true,
                 ),
-            ]
+            ],
         ),
         tool(
             "check_task",
             "See how your tasks are doing: without an id all recent ones on a line each, with one its \
              latest step or its result. For when the user asks; results come by themselves.",
-            &[("task", "One task's id, such as task-12.", false)]
+            &[("task", "One task's id, such as task-12.", false)],
         ),
         tool(
             "message_task",
@@ -984,16 +1011,16 @@ pub fn tools() -> Value {
                 (
                     "message",
                     "What to tell it. It knows its own work, not this conversation.",
-                    true
+                    true,
                 ),
-            ]
+            ],
         ),
         tool(
             "stop_task",
             "Stop a task for good, when its work is no longer wanted.",
-            &[("task", task, true)]
+            &[("task", task, true)],
         ),
-    ])
+    ]
 }
 
 // ── HTTP handlers ───────────────────────────────────────────────────────────

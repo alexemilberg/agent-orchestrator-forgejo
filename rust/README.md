@@ -108,6 +108,8 @@ are listed in this file.
 | `POST /api/v1/bots` | token | Rust-only: `{name, role?, instructions?, color?, shape?}` → 201 `{bot}` |
 | `GET /api/v1/bots/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{bot}`; `PATCH` takes the same fields, `pinned` and `readSequence` (how far the user has read; it only moves forward) → `{bot}`; `DELETE` ends the bot and its tasks and removes its folder |
 | `GET /api/v1/bots/{id}/tasks` | token | Rust-only: `{tasks: [{id, botId, title, instructions, state, createdAt, finishedAt?, result?, step?}]}`, newest first; `state` is `running`, `completed`, `failed` or `stopped` |
+| `GET /api/v1/bots/{id}/memories`, `POST` | token | Rust-only: `{memories: [{id, text, createdAt, updatedAt}]}`, oldest first; `POST` takes `{text}` → 201 `{memory}` |
+| `PATCH /api/v1/bots/{id}/memories/{memoryId}`, `DELETE` | token | Rust-only: `{text}` → `{memory}`; `DELETE` forgets it |
 | `POST /api/v1/bots/{id}/tasks/{taskId}/stop` | token | Rust-only: stops a task for good; the bot is not told |
 
 ### When a message was sent
@@ -492,6 +494,16 @@ task), so only what came of it reaches the bot's chat. A run is told what the
 last one answered, to tell what is new. It is skipped while the previous run
 works or while the bot has three tasks running. A routine has no model, agent or
 approval mode of its own, and goes when its bot does.
+
+A bot makes, lists, changes and deletes its own routines with tools
+(`create_routine` and so on, `orc-daemon/src/bot_routines.rs`): at most 20 of
+them, and none that runs more often than every 15 minutes.
+
+**Memory** is short notes (500 characters each, 6,000 in all) that stand at the
+end of the bot's instructions, for it and its tasks. The bot keeps them with
+`remember` and `forget`, and the user reads and changes them in the bot's
+details. Its agent reads its instructions only when it starts, so a change by
+the user starts it again, between turns. A full memory answers `MEMORY_FULL`.
 
 Bots run Claude Code only, with web search, web fetch and its file tools
 (`Read`, `Write`, `Edit`, `Glob`, `Grep`) and no terminal. A `PreToolUse` hook

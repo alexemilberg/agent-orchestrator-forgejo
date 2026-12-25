@@ -2,7 +2,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import type { AgentAccount, ChangeEvent, ConversationSkillsResponse, ConversationSnapshot, DaemonInfo, DaemonState, ModelsResponse, ProjectSummary, SessionView, UpdateState } from "../shared/bridge";
 import { daemonOf, LOCAL_DAEMON, qualify } from "../shared/daemon-ids";
 import { api } from "./lib/api";
-import { isBotSession, type Bot, type BotTask } from "./lib/bots";
+import { isBotSession, type Bot, type BotMemory, type BotTask } from "./lib/bots";
 import type { Schedule, ScheduleRun } from "./lib/schedules";
 import { getBridge } from "./bridge";
 
@@ -612,6 +612,27 @@ export function useBotTasks(botId: string): BotTask[] {
 	});
 
 	return tasks;
+}
+
+export interface BotMemoriesState {
+	/** Null until they are here. */
+	memories: BotMemory[] | null;
+	error: string | null;
+	refresh: () => void;
+}
+
+/** What a bot remembers, kept current while the bot itself changes it. */
+export function useBotMemories(botId: string): BotMemoriesState {
+	const [state, setState] = useState<Omit<BotMemoriesState, "refresh">>({ memories: null, error: null });
+	const refresh = useCoalescedLoader(async () => {
+		const res = await api.listBotMemories(botId);
+		setState((s) => (res.ok ? { memories: res.data.memories, error: null } : { ...s, error: res.error.message }));
+	}, 100);
+	useEffect(() => refresh(), [botId, refresh]);
+	useDaemonEvents((event) => {
+		if (event.sessionId === botId && event.type === "bot_updated") refresh();
+	});
+	return { ...state, refresh };
 }
 
 export interface SchedulesState {
