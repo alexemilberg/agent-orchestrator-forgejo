@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_TAB, NO_TABS, closeTab, diffTabKey, fileName, isAmbiguous, openCommit, openDiff, scopeLabel, selectTab } from "./chat-tabs";
+import { CHAT_TAB, NO_TABS, closeTab, diffTabKey, fileName, openCommit, openDiff, scopeLabel, selectTab } from "./chat-tabs";
 
 const a = { path: "/w/src/a.rs", display: "src/a.rs", turnId: "t1", turnNumber: 1 };
 const b = { path: "src/b.rs", display: "src/b.rs" };
@@ -13,10 +13,18 @@ describe("chat tabs", () => {
 		expect(openDiff(back, a)).toEqual(one);
 	});
 
-	it("keeps a turn's diff apart from the whole chat's", () => {
-		const both = openDiff(openDiff(NO_TABS, a), { ...a, turnId: undefined, turnNumber: undefined });
-		expect(both.tabs).toHaveLength(2);
-		expect(openDiff(both, { ...b, display: a.display, uncommitted: true }).tabs).toHaveLength(3);
+	it("shows another file, or another scope of it, in the same tab", () => {
+		const other = openDiff(openDiff(NO_TABS, a), b);
+		expect(other).toEqual(openDiff(NO_TABS, b));
+		const git = { ...b, uncommitted: true };
+		expect(openDiff(other, git)).toEqual(openDiff(NO_TABS, git));
+	});
+
+	it("keeps the diff tab's place, and the commit, when the file changes", () => {
+		const both = openCommit(openDiff(NO_TABS, a), { sha: "0123456789", subject: "feat: x" });
+		const next = openDiff(both, b);
+		expect(next.tabs).toEqual([{ ...b, key: diffTabKey(b.display) }, both.tabs[1]]);
+		expect(next.active).toBe(diffTabKey(b.display));
 	});
 
 	it("opens a commit once, beside the files' diffs", () => {
@@ -28,17 +36,17 @@ describe("chat tabs", () => {
 		expect(closeTab(both, both.active)).toEqual(openDiff(NO_TABS, a));
 	});
 
-	it("tells apart files of the same name", () => {
-		const one = openCommit(openDiff(NO_TABS, a), { sha: "0123456789", subject: "a.rs" });
-		const tab = { ...a, key: diffTabKey(a.display, a.turnId) };
-		expect(isAmbiguous(one, tab)).toBe(false);
-		expect(isAmbiguous(openDiff(one, { path: "lib/a.rs", display: "lib/a.rs" }), tab)).toBe(true);
+	it("shows another commit in the same tab, leaving the file's diff", () => {
+		const both = openDiff(openCommit(NO_TABS, { sha: "0123456789", subject: "feat: x" }), a);
+		const commit = { sha: "abcdef0123", subject: "fix: y" };
+		const next = openCommit(both, commit);
+		expect(next.tabs).toEqual([{ key: next.active, commit }, both.tabs[1]]);
 	});
 
 	it("closing the selected tab selects its left neighbour, or the chat", () => {
-		const two = openDiff(openDiff(NO_TABS, a), b);
+		const two = openCommit(openDiff(NO_TABS, a), { sha: "0123456789", subject: "feat: x" });
 		const keyA = diffTabKey("src/a.rs", "t1");
-		const keyB = diffTabKey("src/b.rs");
+		const keyB = two.active;
 		expect(closeTab(two, keyB)).toEqual({ tabs: [two.tabs[0]], active: keyA });
 		expect(closeTab(selectTab(two, keyA), keyA)).toEqual({ tabs: [two.tabs[1]], active: CHAT_TAB });
 		expect(closeTab(closeTab(two, keyB), keyA)).toEqual({ tabs: [], active: CHAT_TAB });
