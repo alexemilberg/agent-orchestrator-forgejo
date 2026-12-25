@@ -667,6 +667,10 @@ npm ci
 npm start
 ```
 
+A development run's window, taskbar and tray icons say DEV in red, to tell it from
+an installed orc. After changing `assets/icon.*`, remake them on Windows with
+`scripts/make-dev-icons.ps1`.
+
 Rust binaries do not live in `src/bin/` (the old app's root `.gitignore`
 ignored every `bin/` folder): they are explicit `[[bin]]` targets elsewhere
 (e.g. `crates/orcd/fake-agent/main.rs`).
