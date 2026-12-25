@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.36.0...orc-v0.37.0) (2026-12-25)
+
+
+### Features
+
+* **desktop:** show file diffs and commits in one tab each ([415db2d](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/415db2d3d968ad75427f032a11f27f637d9ea816))
+* **desktop:** show file diffs and commits in one tab each ([951f16e](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/951f16e69d2603ed1ecf00e0cb52bc8a6fb407c1))
+
 ## [0.36.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.35.0...orc-v0.36.0) (2026-12-25)
 
 
