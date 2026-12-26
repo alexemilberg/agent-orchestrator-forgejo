@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.38.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.37.0...orc-v0.38.0) (2026-12-25)
+
+
+### Features
+
+* **desktop:** restyle the board as trays and fold Won't do ([290b22c](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/290b22cdf2982d08936cdcee59aa3d0e5c6e3a57))
+* **desktop:** restyle the board as trays and fold Won't do ([47cf21f](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/47cf21ff7df94ef1c1cd2fb868181268142f8474))
+
 ## [0.37.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.36.0...orc-v0.37.0) (2026-12-25)
 
 

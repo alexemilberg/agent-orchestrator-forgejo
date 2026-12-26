@@ -22,7 +22,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { APP_ID } from "./shared/app-id";
+import { APP_ID, DEV_APP_ID } from "./shared/app-id";
 import { IPC, type ChangeEvent, type CloneEvent, type ConnectionChange, type ConnectionResult, type ConnectionsView, type SessionView } from "./shared/bridge";
 import { LOCAL_DAEMON, splitQualified, validDaemonId } from "./shared/daemon-ids";
 import { parseNotificationSettings, type ChatToOpen, type NotificationSettings } from "./shared/notifications";
@@ -112,7 +112,7 @@ moveEarlierState();
 // before the app is ready. Development gets its own profile so it can run
 // beside a packaged build.
 app.setName("orc");
-if (process.platform === "win32") app.setAppUserModelId(APP_ID);
+if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? APP_ID : DEV_APP_ID);
 app.setPath("userData", resolveUserDataDir(process.env, os.homedir(), app.isPackaged));
 
 /** Quitting is agreed: nothing is running, the user said yes, or there is nothing to ask about. */
@@ -789,15 +789,16 @@ function windowState(win: BrowserWindow): DesktopWindowState {
 
 /**
  * The window and taskbar icon on Windows and Linux, and the Dock icon when
- * running unpackaged on macOS. A development run reads `assets/` beside the
- * build output (`.vite/build`); a packaged app reads the copy Forge put in
- * Resources.
+ * running unpackaged on macOS; the tray shows it too. A development run reads
+ * the icon marked DEV (scripts/make-dev-icons.ps1) from `assets/` beside the
+ * build output (`.vite/build`); a packaged app reads the copy of the plain one
+ * Forge put in Resources.
  */
 function windowIconPath(): string | undefined {
-	const file = process.platform === "win32" ? "icon.ico" : "icon.png";
+	const extension = process.platform === "win32" ? "ico" : "png";
 	const candidate = app.isPackaged
-		? path.join(process.resourcesPath, file)
-		: path.join(__dirname, "../../assets", file);
+		? path.join(process.resourcesPath, `icon.${extension}`)
+		: path.join(__dirname, "../../assets", `icon-dev.${extension}`);
 	return existsSync(candidate) ? candidate : undefined;
 }
 
