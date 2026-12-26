@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.39.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.38.0...orc-v0.39.0) (2026-12-26)
+
+
+### Features
+
+* add bots with tasks, routines, memory and plugins ([df05ac1](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/df05ac1d7b9b08671e69db756d8361bbf4e42e62))
+
+
+### Bug Fixes
+
+* close gaps in bots found in a third review ([886cc50](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/886cc5084eaff9d0092edb59e2ae105028889f10))
+* close gaps in bots found in review ([0978bba](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/0978bba1a44b4420470e9e20eaa5a98d22ce4f0e))
+* have bots with plugins ask before they open a web page ([bc9f691](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/bc9f691fa72e50d01e2b0acf3f2e0e1a06f61e71))
+
 ## [0.38.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.37.0...orc-v0.38.0) (2026-12-25)
 
 
