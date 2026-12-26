@@ -2,6 +2,10 @@
 //! tools, the repositories a bot is kept to, and issues as an agent reads them
 //! (Forgejo and Gitea answer in GitHub's shapes).
 
+use std::cmp::Reverse;
+
+use chrono::DateTime;
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
 use super::{Described, Tool};
@@ -164,6 +168,11 @@ impl From<&Value> for Allowed {
 }
 
 impl Allowed {
+    /// Those the user named; none is all.
+    pub fn named(&self) -> &[String] {
+        &self.0
+    }
+
     pub fn has(&self, repo: &str) -> bool {
         self.0.is_empty() || self.0.contains(&repo.to_lowercase())
     }
@@ -191,6 +200,34 @@ impl Allowed {
         }
         Ok(query)
     }
+}
+
+/// What `ask` finds for each repository, a few at a time. Those that could not
+/// be asked are told in the second part, a line each; when that is all of
+/// them, the first one's error is the answer.
+pub async fn of_each<T, F: Future<Output = Result<T, String>>>(
+    repos: &[String],
+    ask: impl Fn(String) -> F,
+) -> Result<(Vec<T>, String), String> {
+    let asking: Vec<F> = repos.iter().map(|r| ask(r.clone())).collect();
+    let answers: Vec<_> = stream::iter(asking).buffered(8).collect().await;
+    let (mut found, mut failed) = (Vec::new(), Vec::new());
+    for (repo, answer) in repos.iter().zip(answers) {
+        match answer {
+            Ok(answer) => found.push(answer),
+            Err(why) => failed.push((repo, why)),
+        }
+    }
+    if let (true, Some((_, why))) = (found.is_empty(), failed.first()) {
+        return Err(why.clone());
+    }
+    let failed = failed.iter().map(|(repo, why)| format!("\n{repo}: {why}"));
+    Ok((found, failed.collect()))
+}
+
+/// Puts what changed last, by the time in `key`, first.
+pub fn latest_first(list: &mut [Value], key: &str) {
+    list.sort_by_key(|item| Reverse(DateTime::parse_from_rfc3339(word(item, key)).ok()));
 }
 
 /// A number, given as one or as text.

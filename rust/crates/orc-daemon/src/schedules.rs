@@ -19,7 +19,8 @@
 //!   it by hand still sends, which reopens the chat like any message.
 //! - A bot's schedule is a routine: each run is a background task of the bot's,
 //!   whose result it tells in its chat. It skips a run while its previous one
-//!   works, or while the bot has as many tasks as it can.
+//!   works, or while the bot has as many tasks as it can. One that runs only
+//!   once has no next run, so it waits instead, [`MISSED_RUN_GRACE`] at most.
 //! - A schedule whose project was removed, or whose chat ended, turns off.
 
 use std::collections::HashMap;
@@ -55,7 +56,7 @@ pub const MISSED_RUN_GRACE: TimeDelta = TimeDelta::hours(6);
 const MAX_SLEEP: Duration = Duration::from_secs(60);
 
 /// How long the scheduler waits before looking again when a schedule is still
-/// due after a pass (it could not be read or saved).
+/// due after a pass (it waits for its bot, or could not be read or saved).
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// How far in the past a one-off time may be when it is set (clock skew
@@ -367,16 +368,24 @@ const SKIP_DONE: &str = "The chat is marked done. Reopen it to resume.";
 enum Due {
     Fire,
     Skip(&'static str),
+    /// Leave it due, and look again soon.
+    Wait,
 }
 
-/// `blocked`: why the schedule cannot run right now, if anything.
-fn triage(due_at: DateTime<Utc>, now: DateTime<Utc>, blocked: Option<&'static str>) -> Due {
-    if now - due_at > MISSED_RUN_GRACE {
-        Due::Skip("Missed: the daemon was not running when this run was due.")
-    } else if let Some(why) = blocked {
-        Due::Skip(why)
-    } else {
-        Due::Fire
+/// `blocked`: why the schedule cannot run right now, if anything; `waits`:
+/// whether it then waits until it can.
+fn triage(
+    due_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    blocked: Option<&'static str>,
+    waits: bool,
+) -> Due {
+    let late = now - due_at > MISSED_RUN_GRACE;
+    match blocked {
+        Some(_) if waits && !late => Due::Wait,
+        Some(why) if waits || !late => Due::Skip(why),
+        _ if late => Due::Skip("Missed: the daemon was not running when this run was due."),
+        _ => Due::Fire,
     }
 }
 
@@ -887,7 +896,9 @@ impl Schedules {
             };
             let due_at = latest_due(&s, s.next_run_at.unwrap_or(now), now);
             let blocked = self.blocked(&s).await;
-            let result = match triage(due_at, now, blocked) {
+            let waits = is_routine(&s) && s.cron.is_none();
+            let result = match triage(due_at, now, blocked, waits) {
+                Due::Wait => continue,
                 Due::Fire => match self.begin(s, due_at, now, true).await {
                     Ok(started) => {
                         drop(guard);
@@ -1319,13 +1330,24 @@ mod tests {
     #[test]
     fn late_or_overlapping_runs_are_skipped() {
         let now = utc(2026, 12, 20, 12, 0);
-        assert_eq!(triage(now - TimeDelta::minutes(5), now, None), Due::Fire);
-        assert_eq!(triage(now - TimeDelta::hours(5), now, None), Due::Fire);
+        assert_eq!(
+            triage(now - TimeDelta::minutes(5), now, None, false),
+            Due::Fire
+        );
+        assert_eq!(
+            triage(now - TimeDelta::hours(5), now, None, false),
+            Due::Fire
+        );
         assert!(matches!(
-            triage(now - TimeDelta::hours(7), now, None),
+            triage(now - TimeDelta::hours(7), now, None, false),
             Due::Skip(why) if why.starts_with("Missed")
         ));
-        assert_eq!(triage(now, now, Some(SKIP_BUSY)), Due::Skip(SKIP_BUSY));
+        let busy = |due_at, waits| triage(due_at, now, Some(SKIP_BUSY), waits);
+        assert_eq!(busy(now, false), Due::Skip(SKIP_BUSY));
+        // A bot's one-off waits, but not for ever.
+        assert_eq!(busy(now - TimeDelta::hours(5), true), Due::Wait);
+        assert_eq!(busy(now - TimeDelta::hours(7), true), Due::Skip(SKIP_BUSY));
+        assert_eq!(triage(now, now, None, true), Due::Fire);
     }
 
     #[test]
@@ -1335,13 +1357,13 @@ mod tests {
         let hourly = schedule(Some("0 * * * *"), None);
         let due = latest_due(&hourly, utc(2026, 12, 20, 3, 0), now);
         assert_eq!(due, utc(2026, 12, 20, 12, 0));
-        assert_eq!(triage(due, now, None), Due::Fire);
+        assert_eq!(triage(due, now, None, false), Due::Fire);
 
         // Daily at 03:00, down for days: today's run is too late as well.
         let daily = schedule(Some("0 3 * * *"), None);
         let due = latest_due(&daily, utc(2026, 12, 17, 3, 0), now);
         assert_eq!(due, utc(2026, 12, 20, 3, 0));
-        assert!(matches!(triage(due, now, None), Due::Skip(_)));
+        assert!(matches!(triage(due, now, None, false), Due::Skip(_)));
 
         // Due this very minute, and in the schedule's own timezone.
         let mut stockholm = schedule(Some("0 9 * * *"), None);

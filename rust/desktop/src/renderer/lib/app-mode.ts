@@ -4,7 +4,7 @@ import type { SessionView } from "../../shared/bridge";
 /**
  * What the app is for right now: `code` is projects and their coding chats;
  * `chat` is plain chats, with no project and no coding tools (web search and
- * fetch only); `bots` is named bots with a chat each (a UI preview, see
+ * fetch only); `bots` is named bots with a lasting chat each (see
  * lib/bots.ts). They never mix: each mode lists only its own chats.
  */
 export type AppMode = "code" | "chat" | "bots";
@@ -20,7 +20,7 @@ export function isPlainChat(session: Pick<SessionView, "workspace">): boolean {
 	return session.workspace?.kind === "chat";
 }
 
-/** The chats `mode` lists. Bots have no daemon sessions yet, so bots mode lists none. */
+/** The chats `mode` lists. Bots mode lists none: the daemon leaves bots out of its sessions and lists them on their own (`GET /bots`). */
 export function chatsFor(mode: AppMode, sessions: SessionView[]): SessionView[] {
 	if (mode === "bots") return [];
 	return sessions.filter((s) => isPlainChat(s) === (mode === "chat"));

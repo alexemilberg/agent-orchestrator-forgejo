@@ -332,6 +332,41 @@ pub fn update_task(conn: &Connection, task: &TaskRecord) -> Result<()> {
     Ok(())
 }
 
+/// A task's result that was sent to a bot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentResult {
+    pub bot_id: String,
+    pub text: String,
+    pub client_message_id: String,
+}
+
+/// The results whose turn in the bot's chat a stopping daemon broke off, the
+/// oldest first. Sent again, one has the same client message id with a `+`
+/// after it, and is left out here.
+pub fn interrupted_results(conn: &Connection) -> Result<Vec<SentResult>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.session_id, m.text, m.client_message_id
+         FROM bots b
+         JOIN conversation_messages m ON m.session_id = b.id
+         JOIN conversation_turns t ON t.id = m.turn_id
+         WHERE m.origin = 'task' AND m.client_message_id != ''
+             AND t.failure_code = 'DAEMON_RESTARTED'
+             AND NOT EXISTS (SELECT 1 FROM conversation_messages again
+                 WHERE again.session_id = m.session_id
+                     AND again.client_message_id = m.client_message_id || '+')
+         ORDER BY m.session_id, m.sequence",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(SentResult {
+            bot_id: r.get(0)?,
+            text: r.get(1)?,
+            client_message_id: r.get(2)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list the results a restart broke off")
+}
+
 /// A bot's tasks, the newest first.
 pub fn tasks(conn: &Connection, bot_id: &str) -> Result<Vec<TaskRecord>> {
     query_tasks(

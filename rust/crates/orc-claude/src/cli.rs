@@ -362,8 +362,11 @@ impl Options {
                 args.push("--setting-sources=user".into());
                 args.push(format!("--tools={BOT_TOOLS}"));
                 let mut allowed = CHAT_ALLOWED.to_string();
-                if self.mcp_servers.iter().any(|s| s.name == ORC_SERVER) {
+                // A task has no orc server, but it has the bot's plugins.
+                if !self.mcp_servers.is_empty() {
                     args.push(format!("--mcp-config={}", self.mcp_config()));
+                }
+                if self.mcp_servers.iter().any(|s| s.name == ORC_SERVER) {
                     allowed.push_str(&format!(",mcp__{ORC_SERVER}"));
                 }
                 args.push(format!("--allowedTools={allowed}"));
@@ -793,7 +796,24 @@ mod tests {
             assert!(args.iter().map(String::len).sum::<usize>() < 12_000);
         }
         o.mcp_servers.clear();
-        assert!(strings(o.args()).contains(&"--allowedTools=WebSearch,WebFetch".to_string()));
+        let args = strings(o.args());
+        assert!(args.contains(&"--allowedTools=WebSearch,WebFetch".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("--mcp-config")));
+    }
+
+    #[test]
+    fn a_task_has_the_bots_plugins() {
+        let mut o = opts(Start::New("abc".into()));
+        o.profile = Profile::BotTask;
+        o.mcp_servers = McpServer::from_params(&json!({ "mcpServers": [
+            { "name": "github", "command": "orcd", "args": ["mcp"], "env": [] },
+        ] }));
+        let args = strings(o.args());
+        let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config="));
+        let config: Value = serde_json::from_str(config.unwrap()).unwrap();
+        assert_eq!(config["mcpServers"]["github"]["command"], "orcd");
+        // Its tools ask first.
+        assert!(args.contains(&"--allowedTools=WebSearch,WebFetch".to_string()));
     }
 
     #[test]

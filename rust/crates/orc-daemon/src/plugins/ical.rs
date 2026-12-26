@@ -1,6 +1,8 @@
 //! iCalendar (RFC 5545), as much as the calendar plugins need: which events
 //! fall in a stretch of time, repeats included, and writing a simple one.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Days, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
@@ -366,6 +368,13 @@ pub fn between(
     to: DateTime<Utc>,
     zone: Tz,
 ) -> Vec<Occurrence<'_>> {
+    // The occurrences of each event that were changed on their own.
+    let mut changed: HashMap<String, Vec<Moment>> = HashMap::new();
+    for event in events {
+        if let Some(at) = event.time("RECURRENCE-ID", zone) {
+            changed.entry(event.text("UID")).or_default().push(at);
+        }
+    }
     let mut found = Vec::new();
     for event in events {
         if event.text("STATUS") == "CANCELLED" {
@@ -376,23 +385,25 @@ pub fn between(
         };
         let length = event.end(first, zone).instant(zone) - first.instant(zone);
         let mut starts = event.starts(from - length, to, zone);
+        starts.retain(|start| {
+            let (starts, ends) = (start.instant(zone), event.end(*start, zone).instant(zone));
+            starts < to && (ends > from || starts >= from)
+        });
+        if starts.is_empty() {
+            continue;
+        }
         if event.prop("RECURRENCE-ID").is_none() {
-            // Those left out, and those that were changed on their own.
             let mut gone = event.times("EXDATE", zone);
-            let uid = event.text("UID");
-            let changed = events.iter().filter(|e| e.text("UID") == uid);
-            gone.extend(changed.filter_map(|e| e.time("RECURRENCE-ID", zone)));
+            gone.extend(changed.get(&event.text("UID")).into_iter().flatten());
             starts.retain(|s| !gone.iter().any(|g| g.same(*s)));
         }
         starts.sort_by_key(|s| s.instant(zone));
         starts.dedup();
-        for start in starts {
-            let end = event.end(start, zone);
-            let (starts, ends) = (start.instant(zone), end.instant(zone));
-            if starts < to && (ends > from || starts >= from) {
-                found.push(Occurrence { event, start, end });
-            }
-        }
+        found.extend(starts.into_iter().map(|start| Occurrence {
+            event,
+            start,
+            end: event.end(start, zone),
+        }));
     }
     found.sort_by_key(|o| o.start.instant(zone));
     found

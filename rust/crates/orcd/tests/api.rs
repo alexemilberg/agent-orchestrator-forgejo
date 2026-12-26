@@ -4910,6 +4910,42 @@ async fn a_bots_task_outlives_a_restart() {
     d.stop().await;
 }
 
+/// A result that waited for the bot when the daemon stopped still reaches it,
+/// once.
+#[tokio::test]
+async fn a_result_outlives_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let args = json!({ "title": "Quick", "instructions": "say hi" });
+    send(&d, &id, &format!("tool start_task {args}")).await;
+    send(&d, &id, "go slow").await;
+    wait_for(&d, &id, "the result to wait", |c| {
+        turn_states(c) == ["completed", "running", "queued"]
+    })
+    .await;
+    d.stop().await;
+
+    let after = ["completed", "interrupted", "interrupted", "completed"];
+    for _ in 0..2 {
+        let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+        let conv = wait_for(&d, &id, "the result again", |c| turn_states(c) == after).await;
+        let results = results(&conv);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0], results[1]);
+        assert!(texts(&conv, "assistant").last().unwrap().contains("say hi"));
+        // The next start has nothing left to send.
+        d.stop().await;
+    }
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(turn_states(&conversation(&d, &id).await), after);
+    d.stop().await;
+}
+
 /// A bot's schedule: each run is a task of its own, and only what came of it
 /// reaches the bot's chat.
 #[tokio::test]
@@ -4976,8 +5012,8 @@ async fn a_bots_routine_runs_as_a_task() {
     assert_eq!(tasks[0]["id"], task);
     assert_eq!(tasks[0]["routineId"], sid);
 
-    // A run that comes due while the last one works is skipped; a one-off
-    // that is due runs by itself.
+    // A one-off that is due runs by itself. It has no next run, so when it
+    // comes due while its last run works, it waits for that one.
     let at = chrono::Utc::now() + chrono::TimeDelta::seconds(1);
     let (status, body) = create_schedule(
         &d,
@@ -5000,9 +5036,19 @@ async fn a_bots_routine_runs_as_a_task() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let runs = wait_for_runs(&d, &once, |r| r.len() == 2).await;
-    assert_eq!(runs[0]["status"], "skipped", "{runs:?}");
-    assert_eq!(runs[0]["note"], "The previous run is still working.");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let runs = wait_for_runs(&d, &once, |r| !r.is_empty()).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let (_, list) = d.json(reqwest::Method::GET, "/schedules", None).await;
+    let waiting = list["schedules"].as_array().unwrap();
+    let waiting = waiting.iter().find(|s| s["id"] == once.as_str()).unwrap();
+    assert_eq!(waiting["enabled"], true, "{waiting}");
+    let busy = runs[0]["sessionId"].as_str().unwrap();
+    let path = format!("/bots/{id}/tasks/{busy}/stop");
+    let (status, _) = d.json(reqwest::Method::POST, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let runs = wait_for_runs(&d, &once, |r| r.len() == 2 && r[0]["sessionId"].is_string()).await;
+    assert_eq!(runs[0]["status"], "started", "{runs:?}");
 
     // Its routines go with the bot.
     let (status, _) = d

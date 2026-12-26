@@ -489,14 +489,16 @@ and stays free to talk. A task is a second session (id `task-<n>`,
   goes to the bot as a message with `origin` `task`
   (`<task_result task="…" title="…" status="…">`), which the bot answers in its
   chat. A failed task is told the same way; a stopped one is not.
-- A task cut off by a daemon restart is taken up again, three times at most.
+- A task cut off by a daemon restart is taken up again, three times at most. A
+  result the bot had not finished answering is sent to it again, as often.
 
 **Routines** are schedules of a bot's: `POST /schedules` with `kind` `bot` and the
 bot as `sessionId`. They follow the rules under [Schedules](#schedules), but each
 run is a task (its `routineId` is the schedule, and the run's `sessionId` the
 task), so only what came of it reaches the bot's chat. A run is told what the
 last one answered, to tell what is new. It is skipped while the previous run
-works or while the bot has three tasks running. A routine has no model, agent or
+works or while the bot has three tasks running; one that runs only once waits
+instead, for 6 hours at most. A routine has no model, agent or
 approval mode of its own, and goes when its bot does.
 
 A bot makes, lists, changes and deletes its own routines with tools

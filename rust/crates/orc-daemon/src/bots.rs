@@ -303,10 +303,12 @@ fn current_step(conv: &conversation::Conversation) -> Option<String> {
         .map(|a| cut(&a.summary, MAX_PREVIEW))
 }
 
-fn last_answer(conv: &conversation::Conversation) -> Option<&str> {
+/// What was said last, in `turn` or in any.
+fn last_answer<'a>(conv: &'a conversation::Conversation, turn: Option<&str>) -> Option<&'a str> {
     conv.messages
         .iter()
         .rev()
+        .filter(|m| turn.is_none() || m.turn_id.as_deref() == turn)
         .find(|m| m.role == "assistant" && !m.text.trim().is_empty())
         .map(|m| m.text.trim())
 }
@@ -732,7 +734,8 @@ impl Bots {
             let turn = conv.turns.last();
             let failed = |why: &str| (task_state::FAILED, why.to_string());
             let (state, result) = match turn.map(|t| (t.state.as_str(), t)) {
-                Some(("completed", _)) => match last_answer(&conv) {
+                // Not what an earlier turn said: that was told already.
+                Some(("completed", t)) => match last_answer(&conv, Some(&t.id)) {
                     Some(text) => (task_state::COMPLETED, text.to_string()),
                     None => failed("The task ended without an answer."),
                 },
@@ -778,6 +781,31 @@ impl Bots {
             self.save(&task).await?;
         }
         Ok(())
+    }
+
+    /// Hands the bots the results the last daemon had sent them but that they
+    /// had not answered when it stopped. Call once, at start-up.
+    async fn deliver_again(&self) {
+        let lost = match self.store.read(store::interrupted_results).await {
+            Ok(lost) => lost,
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "could not read the bots' results");
+                return;
+            }
+        };
+        for result in lost {
+            // One mark for each time, so a result that brings the daemon down
+            // is not sent for ever.
+            let sent = result.client_message_id;
+            if sent.chars().rev().take_while(|c| *c == '+').count() >= MAX_RESUMES as usize {
+                continue;
+            }
+            let again = message(result.text, Some(format!("{sent}+")));
+            let bot = &result.bot_id;
+            if let Err(err) = self.sessions.send_from("task", bot, again).await {
+                tracing::warn!(%bot, error = %err.message, "could not send a bot a result again");
+            }
+        }
     }
 
     /// Settles every task that is not done with: at start-up, those the last
@@ -860,6 +888,7 @@ impl Bots {
         let mut changes = self.store.subscribe();
         let sessions = self.sessions.clone();
         sessions.spawn_task(async move {
+            me.deliver_again().await;
             me.settle_all().await;
             // The tasks that wait for the user, as the bots were last told.
             let mut waiting = HashSet::new();
@@ -986,7 +1015,7 @@ impl Bots {
             if let Some(step) = current_step(&conv) {
                 out.push_str(&format!("\nLatest step: {step}"));
             }
-            if let Some(text) = last_answer(&conv) {
+            if let Some(text) = last_answer(&conv, None) {
                 out.push_str(&format!("\nLast said: {}", cut(text, MAX_GLIMPSE)));
             }
         } else if !task.result.is_empty() {

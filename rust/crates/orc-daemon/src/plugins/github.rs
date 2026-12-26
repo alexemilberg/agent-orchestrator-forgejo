@@ -101,6 +101,7 @@ impl Plugin for GitHubPlugin {
         Box::pin(async move {
             let allowed = Allowed::from(settings);
             let answer = match tool {
+                "list_repos" if !allowed.named().is_empty() => list_named(&allowed).await?,
                 "read_issue" => read_issue(&allowed.repo(args)?, number(args)?).await?,
                 _ => {
                     let request = request(&allowed, tool, args)?;
@@ -111,6 +112,16 @@ impl Plugin for GitHubPlugin {
             Ok(cut(&answer, MAX_ANSWER))
         })
     }
+}
+
+/// The repositories the user named. Each is asked for: among all of the user's
+/// they could be too far down, or missing when they are someone else's.
+async fn list_named(allowed: &Allowed) -> Result<String, String> {
+    let ask = async |repo: String| json_of(format!("repos/{repo}")).await.map_err(|e| said(&e));
+    let (mut repos, failed) = repos::of_each(allowed.named(), ask).await?;
+    repos::latest_first(&mut repos, "pushed_at");
+    let list = json!(repos).to_string();
+    Ok(told(allowed, "list_repos", &json!({}), list.as_bytes())? + &failed)
 }
 
 /// The one request a tool makes.

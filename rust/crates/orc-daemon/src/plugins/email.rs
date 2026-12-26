@@ -31,6 +31,10 @@ use crate::bots::cut;
 pub struct EmailPlugin;
 
 const TIMEOUT: Duration = Duration::from_secs(45);
+/// How long putting a copy of a sent mail away may take.
+const COPY_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 15_000 });
+/// A send that broke off can have gone through.
+const UNSURE: &str = "The server for sending did not answer in time, so the mail may or may not have been sent. Tell the user, and do not send it again unless they say so.";
 /// The most mails one search lists.
 const MAX_FOUND: usize = 30;
 /// The most of a mail that is fetched, attachments included.
@@ -322,11 +326,11 @@ impl Plugin for EmailPlugin {
         tool: &'a str,
         args: &'a Value,
     ) -> Answer<'a, Result<String, String>> {
+        let account = Account(settings);
+        if tool == "send_mail" {
+            return Box::pin(account.send(args));
+        }
         Box::pin(within(async move {
-            let account = Account(settings);
-            if tool == "send_mail" {
-                return account.send(args).await;
-            }
             let mut mail = account.sign_in().await?;
             let answer = match tool {
                 "list_folders" => list(&mut mail).await,
@@ -383,7 +387,7 @@ async fn encrypted(host: &str, plain: TcpStream) -> Result<Box<dyn Wire>, String
     Ok(Box::new(stream))
 }
 
-impl Account<'_> {
+impl<'a> Account<'a> {
     fn user(&self) -> &str {
         match word(self.0, "user") {
             "" => word(self.0, "address"),
@@ -473,24 +477,32 @@ impl Account<'_> {
             .map_err(|e| format!("That mail cannot be sent: {e}"))
     }
 
-    async fn send(&self, args: &Value) -> Result<String, String> {
-        let mut mail = self.sign_in().await?;
-        let letter = self.letter(&mut mail, args).await?;
+    async fn send(self, args: &'a Value) -> Result<String, String> {
+        let (mut mail, letter) = within(async {
+            let mut mail = self.sign_in().await?;
+            let letter = self.letter(&mut mail, args).await?;
+            Ok((mail, letter))
+        })
+        .await?;
         let sender = self.sender()?;
-        sender
-            .send(letter.clone())
+        tokio::time::timeout(TIMEOUT, sender.send(letter.clone()))
             .await
+            .map_err(|_| UNSURE)?
             .map_err(|e| not_sent(&e))?;
         // From here on it is sent: whatever else fails must not look like it was not.
-        let mut said = "Sent.".to_string();
-        if parts(word(self.0, "smtp")).0 != "smtp.gmail.com" {
-            let kept = keep(&mut mail, NameAttribute::Sent, r"(\Seen)", &letter).await;
-            if kept.is_err() {
-                said.push_str(" No copy could be put in the user's sent mail.");
-            }
-        }
-        let _ = mail.logout().await;
-        Ok(said)
+        let copy = async {
+            let kept = parts(word(self.0, "smtp")).0 == "smtp.gmail.com"
+                || keep(&mut mail, NameAttribute::Sent, r"(\Seen)", &letter)
+                    .await
+                    .is_ok();
+            // Whether it says goodbye does not matter.
+            let _ = tokio::time::timeout(COPY_TIMEOUT / 5, mail.logout()).await;
+            kept
+        };
+        Ok(match tokio::time::timeout(COPY_TIMEOUT, copy).await {
+            Ok(true) => "Sent.".into(),
+            _ => "Sent. No copy could be put in the user's sent mail.".into(),
+        })
     }
 
     async fn draft(&self, mail: &mut Mail, args: &Value) -> Result<String, String> {
@@ -502,6 +514,9 @@ impl Account<'_> {
 
 fn not_sent(e: &lettre::transport::smtp::Error) -> String {
     let code = e.status().map(|c| c.to_string()).unwrap_or_default();
+    if e.is_timeout() {
+        return UNSURE.into();
+    }
     if matches!(code.as_str(), "534" | "535") {
         return "The server for sending does not accept the address and password.".into();
     }
@@ -889,6 +904,55 @@ mod tests {
         // Outlook addresses on a server of one's own are fine.
         let own = json!({ "address": "kim@live.com", "imap": "a.org", "smtp": "a.org" });
         assert!(check(own).is_ok());
+    }
+
+    /// Answers each line with what `reply` makes of it; an empty answer is none.
+    async fn server(greeting: &'static str, reply: fn(&str) -> String) -> u16 {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.split();
+            write.write_all(greeting.as_bytes()).await.unwrap();
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if write.write_all(reply(&line).as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_sent_mail_is_sent_whatever_becomes_of_the_copy() {
+        let imap = server("* OK hi\r\n", |line| match line.split_once(' ') {
+            Some((tag, rest)) if rest.starts_with("LOGIN") => format!("{tag} OK in\r\n"),
+            // Never says which folders there are.
+            _ => String::new(),
+        })
+        .await;
+        let smtp = server("220 hi\r\n", |line| {
+            let word = line.split(' ').next().unwrap_or("");
+            match word {
+                "EHLO" => "250-hi\r\n250 AUTH PLAIN\r\n",
+                "AUTH" => "235 in\r\n",
+                "MAIL" | "RCPT" | "." => "250 ok\r\n",
+                "DATA" => "354 go\r\n",
+                "QUIT" => "221 bye\r\n",
+                _ => "",
+            }
+            .into()
+        })
+        .await;
+        let settings = json!({ "address": "me@a.org", "password": "x",
+            "imap": format!("127.0.0.1:{imap}"), "smtp": format!("127.0.0.1:{smtp}") });
+        let args = json!({ "to": "kim@a.org", "subject": "Hi", "body": "Hello" });
+        assert_eq!(
+            EmailPlugin.call(&settings, "send_mail", &args).await,
+            Ok("Sent. No copy could be put in the user's sent mail.".into())
+        );
     }
 
     #[test]

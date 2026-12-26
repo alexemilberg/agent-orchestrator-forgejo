@@ -230,10 +230,18 @@ async fn run(
 ) -> Result<String, String> {
     match tool {
         "list_repos" => {
-            let repos = server
-                .json("user/repos?limit=50&order_by=recentupdate")
-                .await?;
-            return Ok(lines(&repos, |r| {
+            let (repos, failed) = if allowed.named().is_empty() {
+                let path = "user/repos?limit=50&order_by=recentupdate";
+                (server.json(path).await?, String::new())
+            } else {
+                // Each is asked for: among all of the user's they could be
+                // too far down, or missing when they are someone else's.
+                let ask = async |repo| Ok(server.json(&format!("repos/{repo}")).await?);
+                let (mut repos, failed) = repos::of_each(allowed.named(), ask).await?;
+                repos::latest_first(&mut repos, "updated_at");
+                (json!(repos), failed)
+            };
+            let listed = lines(&repos, |r| {
                 let private = if r["private"] == true {
                     ", private"
                 } else {
@@ -247,12 +255,10 @@ async fn run(
                         word(r, "description")
                     )
                 })
-            }));
+            });
+            return Ok(listed + &failed);
         }
-        "search" => {
-            let found = server.json(&search(allowed, args)?).await?;
-            return Ok(lines(&found, |i| found_line(allowed, args, i)));
-        }
+        "search" => return search(server, allowed, args).await,
         _ => {}
     }
     let repo = allowed.repo(args)?;
@@ -296,15 +302,19 @@ async fn run(
     })
 }
 
-/// Where a search asks.
-fn search(allowed: &Allowed, args: &Value) -> Result<String, String> {
+/// The most issues and pull requests a search tells of, and asks for at once.
+const MAX_FOUND: usize = 50;
+/// The most pages of them that are looked through for a bot's repositories.
+const MAX_PAGES: usize = 10;
+
+async fn search(server: &Server<'_>, allowed: &Allowed, args: &Value) -> Result<String, String> {
     let one_of = |key: &str, all: &[&str]| match needed(args, key) {
         Ok(given) if all.contains(&given.as_str()) => Ok(Some(given)),
         Ok(_) => Err(format!("{key} is one of: {}.", all.join(", "))),
         Err(_) => Ok(None),
     };
     let state = one_of("state", &["open", "closed", "all"])?.unwrap_or_else(|| "open".into());
-    let mut rest = format!("state={state}&limit=50&sort=recentupdate");
+    let mut rest = format!("state={state}&limit={MAX_FOUND}&sort=recentupdate");
     if let Some(kind) = one_of("kind", &["issues", "pulls"])? {
         rest.push_str(&format!("&type={kind}"));
     }
@@ -319,18 +329,61 @@ fn search(allowed: &Allowed, args: &Value) -> Result<String, String> {
         if mine.is_some() {
             return Err("Give either repo or mine.".into());
         }
-        return Ok(format!("repos/{}/issues?{rest}", allowed.repo(args)?));
+        let repo = allowed.repo(args)?;
+        let found = server.json(&format!("repos/{repo}/issues?{rest}")).await?;
+        return Ok(lines(&found, |i| found_line(allowed, &repo, i)));
     }
-    if let Some(mine) = mine {
-        rest.push_str(&format!("&{mine}=true"));
+    let Some(mine) = mine else {
+        if allowed.named().is_empty() {
+            let found = server.json(&format!("repos/issues/search?{rest}")).await?;
+            return Ok(lines(&found, |i| found_line(allowed, "", i)));
+        }
+        // The search over all repositories cannot be kept to some, and theirs
+        // could be too far down in it.
+        let ask = async |repo: String| {
+            let mut found = server.json(&format!("repos/{repo}/issues?{rest}")).await?;
+            for issue in found.as_array_mut().into_iter().flatten() {
+                issue["repository"] = json!({ "full_name": repo });
+            }
+            Ok(found.as_array().cloned().unwrap_or_default())
+        };
+        let (found, failed) = repos::of_each(allowed.named(), ask).await?;
+        let mut found = found.concat();
+        repos::latest_first(&mut found, "updated_at");
+        found.truncate(MAX_FOUND);
+        return Ok(lines(&json!(found), |i| found_line(allowed, "", i)) + &failed);
+    };
+    // Whose they are can only be asked of all repositories at once.
+    rest.push_str(&format!("&{mine}=true"));
+    let mut found = Vec::new();
+    let mut cut_off = true;
+    for page in 1..=MAX_PAGES {
+        let path = format!("repos/issues/search?{rest}&page={page}");
+        let answer = server.json(&path).await?;
+        let Some(all) = answer.as_array().filter(|all| !all.is_empty()) else {
+            cut_off = false;
+            break;
+        };
+        let ours = all
+            .iter()
+            .filter(|i| allowed.has(word(&i["repository"], "full_name")));
+        found.extend(ours.cloned());
+        if found.len() >= MAX_FOUND {
+            found.truncate(MAX_FOUND);
+            break;
+        }
     }
-    Ok(format!("repos/issues/search?{rest}"))
+    let mut said = lines(&json!(found), |i| found_line(allowed, "", i));
+    if cut_off {
+        said.push_str("\nThere can be more: only the latest were looked through.");
+    }
+    Ok(said)
 }
 
-fn found_line(allowed: &Allowed, args: &Value, issue: &Value) -> Option<String> {
-    // Only the search over all repositories says which each is in.
+/// `within`: the repository, when the answer does not say it.
+fn found_line(allowed: &Allowed, within: &str, issue: &Value) -> Option<String> {
     let repo = match word(&issue["repository"], "full_name") {
-        "" => word(args, "repo").trim(),
+        "" => within,
         repo => repo,
     };
     let kind = if issue["pull_request"].is_object() {
@@ -528,9 +581,28 @@ mod tests {
             let entry =
                 |path: &str, kind: &str| json!({ "path": path, "type": kind, "git_url": "u" });
             let said = match uri.path() {
-                "/git/api/v1/user/repos" => json!([
-                    { "full_name": "acme/app", "private": true }, { "full_name": "acme/other" }
+                "/git/api/v1/user/repos" => json!([{ "full_name": "acme/other" }]),
+                "/git/api/v1/repos/acme/app" => {
+                    json!({ "full_name": "acme/app", "updated_at": "2026-12-01T10:00:00Z" })
+                }
+                "/git/api/v1/repos/acme/web" => {
+                    json!({ "full_name": "acme/web", "updated_at": "2026-12-01T10:30:00+02:00" })
+                }
+                "/git/api/v1/repos/acme/app/issues" if verb == Verb::GET => json!([
+                    { "number": 3, "title": "Older", "user": user, "updated_at": "2026-12-01T10:00:00Z" },
                 ]),
+                "/git/api/v1/repos/acme/web/issues" => json!([
+                    { "number": 4, "title": "Newer", "user": user, "updated_at": "2026-12-02T10:00:00Z" },
+                ]),
+                // Theirs fill the first page.
+                "/git/api/v1/repos/issues/search" if uri.query().unwrap().ends_with("&page=1") => {
+                    json!([
+                        { "number": 2, "title": "Theirs", "user": user, "repository": { "full_name": "x/y" } },
+                    ])
+                }
+                "/git/api/v1/repos/issues/search" if uri.query().unwrap().ends_with("&page=3") => {
+                    json!([])
+                }
                 "/git/api/v1/repos/issues/search" => json!([
                     { "number": 1, "title": "Ours", "user": user, "repository": { "full_name": "acme/app" } },
                     { "number": 2, "title": "Theirs", "user": user, "repository": { "full_name": "x/y" } },
@@ -600,10 +672,7 @@ mod tests {
         let call = async |tool: &str, args: Value| ForgejoPlugin.call(&settings, tool, &args).await;
 
         let repos = call("list_repos", json!({})).await.unwrap();
-        assert!(
-            repos.contains("acme/app") && !repos.contains("other"),
-            "{repos}"
-        );
+        assert_eq!(repos, "- acme/app (changed 2026-12-01T10:00:00Z) ");
         let found = call("search", json!({ "query": "a&b", "mine": "assigned" })).await;
         let found = found.unwrap();
         assert!(
@@ -618,6 +687,18 @@ mod tests {
                 .unwrap()
                 .contains("&q=a%26b&assigned=true")
         );
+        assert!(!found.contains("There can be more"), "{found}");
+        // Without a repository, each of the bot's is looked in.
+        let mut more = settings.clone();
+        more["repos"] = json!("acme/app, acme/web, acme/gone");
+        let words = json!({ "query": "x" });
+        let found = ForgejoPlugin.call(&more, "search", &words).await.unwrap();
+        let at = |part: &str| found.find(part).expect(part);
+        assert!(at("acme/web#4") < at("acme/app#3"), "{found}");
+        assert!(at("acme/app#3") < at("\nacme/gone: "), "{found}");
+        let repos = ForgejoPlugin.call(&more, "list_repos", &json!({})).await;
+        let repos = repos.unwrap();
+        assert!(repos.starts_with("- acme/app") && repos.contains("\n- acme/web"));
         let file = json!({ "repo": "acme/app", "path": "src/a.rs" });
         assert_eq!(call("read_file", file).await.unwrap(), "fn main() {}");
         let folder = json!({ "repo": "acme/app", "path": "src" });
