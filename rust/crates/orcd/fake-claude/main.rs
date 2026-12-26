@@ -12,6 +12,15 @@
 //!   it." or "Refused.";
 //! - contains "hooked": the same for `{{cwd}}/note.txt`, `{{cwd}}/../note.txt`
 //!   and `/etc/passwd`, with only the PreToolUse hook asked;
+//! - contains "fenced": a bot's Write in its folder, one beside it and a Grep
+//!   of `/etc` with the PreToolUse hook asked, then a Bash and a Write that ask
+//!   for permission: "Yes." or "No." for each;
+//! - contains "plugged": asks for permission for a tool of the server `notes`
+//!   and one of a server `other`: "Yes." or "No." for each;
+//! - contains "revisit": as "browse", without the search;
+//! - contains "browse": a web search, then asks for permission to open the page
+//!   it found, `https://given.example/` and the address the search was for:
+//!   "Yes." or "No." for each;
 //! - contains "noted": asks the UserPromptSubmit hook twice and echoes the
 //!   context each answer adds;
 //! - contains "edit": an Edit (with Claude Code's structured patch) of
@@ -65,6 +74,10 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 const SCENARIOS: &[(&str, &str)] = &[
     ("permission", include_str!("scenarios/permission.jsonl")),
     ("hooked", include_str!("scenarios/hooked.jsonl")),
+    ("fenced", include_str!("scenarios/fenced.jsonl")),
+    ("plugged", include_str!("scenarios/plugged.jsonl")),
+    ("browse", include_str!("scenarios/browse.jsonl")),
+    ("revisit", include_str!("scenarios/revisit.jsonl")),
     ("noted", include_str!("scenarios/noted.jsonl")),
     ("elsewhere", include_str!("scenarios/elsewhere.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),

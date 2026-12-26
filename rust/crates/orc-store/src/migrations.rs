@@ -270,6 +270,78 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, url)
     );
     "#,
+    // 18: bots and the tasks they hand out. Both are sessions; `id` is the
+    // session's. `sessions.instructions` is what a session's agent is told
+    // about who it is, beside its profile's own prompt.
+    r#"
+    ALTER TABLE sessions ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
+    CREATE TABLE bots (
+        id             TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+        role           TEXT NOT NULL,
+        instructions   TEXT NOT NULL,
+        color          TEXT NOT NULL,
+        shape          TEXT NOT NULL,
+        pinned         INTEGER NOT NULL DEFAULT 0,
+        read_sequence  INTEGER NOT NULL DEFAULT 0,
+        created_at     TEXT NOT NULL
+    );
+    CREATE TABLE bot_tasks (
+        id            TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+        bot_id        TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        title         TEXT NOT NULL,
+        instructions  TEXT NOT NULL,
+        -- running | completed | failed | stopped
+        state         TEXT NOT NULL,
+        result        TEXT NOT NULL DEFAULT '',
+        delivered_at  TEXT,
+        resumes       INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        finished_at   TEXT
+    );
+    CREATE INDEX bot_tasks_by_bot ON bot_tasks (bot_id, created_at);
+    "#,
+    // 19: the routine (a schedule of a bot's) a task is a run of; empty for
+    // a task the bot started.
+    r#"
+    ALTER TABLE bot_tasks ADD COLUMN routine_id TEXT NOT NULL DEFAULT '';
+    CREATE INDEX bot_tasks_by_routine ON bot_tasks (routine_id, created_at);
+    "#,
+    // 20: what a bot remembers, one thing a row.
+    r#"
+    CREATE TABLE bot_memories (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot_id      TEXT NOT NULL,
+        text        TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+    );
+    CREATE INDEX bot_memories_by_bot ON bot_memories (bot_id, id);
+    "#,
+    // 21: the tools the user lets a bot (and its tasks) use without asking.
+    r#"
+    CREATE TABLE bot_grants (
+        bot_id      TEXT NOT NULL,
+        tool        TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (bot_id, tool)
+    );
+    "#,
+    // 22: the plugins a bot has, with what the user filled in for each (JSON).
+    r#"
+    CREATE TABLE bot_plugins (
+        bot_id      TEXT NOT NULL,
+        plugin      TEXT NOT NULL,
+        settings    TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (bot_id, plugin)
+    );
+    "#,
+    // 23: whether a bot ever had a plugin. What it read through one stays in
+    // its conversation, also once the plugin is taken away.
+    r#"
+    ALTER TABLE bots ADD COLUMN had_plugins INTEGER NOT NULL DEFAULT 0;
+    UPDATE bots SET had_plugins = 1 WHERE id IN (SELECT bot_id FROM bot_plugins);
+    "#,
 ];
 
 /// The schema version this build writes.

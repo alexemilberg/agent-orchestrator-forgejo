@@ -61,6 +61,8 @@ pub struct Outgoing {
     pub text: String,
     pub images: Vec<PromptImage>,
     pub files: Vec<StagedFile>,
+    /// Who wrote it (a message's `origin`).
+    pub origin: &'static str,
     /// A note for the agent, not stored with the message (see [`crate::sent`]).
     pub context: Option<String>,
 }
@@ -234,6 +236,7 @@ impl Delivery {
             text,
             images,
             files,
+            origin,
             context,
         } = message;
         let dir = self.attachments.session_dir(session);
@@ -246,7 +249,7 @@ impl Delivery {
                 .with_context(|| format!("move the attached file {}", file.id))?;
             self.moved.lock().expect("moved lock").push((from, to));
         }
-        let id = add_user_turn(c, session, turn, &text, client_message_id, &images)?;
+        let id = add_user_turn(c, origin, session, turn, &text, client_message_id, &images)?;
         let rows: Vec<NewFile> = files
             .iter()
             .map(|f| NewFile {

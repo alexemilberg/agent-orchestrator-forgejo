@@ -53,6 +53,37 @@ describe("ChatNotifier", () => {
 		expect(t.shown).toEqual([{ chat: { projectId: "local:orc", sessionId: "local:orc-1" }, title: "Fix login", body: "Finished: Done. All tests pass." }]);
 	});
 
+	it("gives a bot's reply as it is, and leaves its tasks to the bot", async () => {
+		const reply = async (kind: string) => {
+			const t = setup();
+			t.state.session = { displayName: "Scout", isTerminated: false, workspace: { kind } };
+			t.send("active", 0);
+			t.state.turns = [turn("completed", 5_000)];
+			t.state.messages = [{ role: "assistant", turnId: "t1", text: "Take the second one." }];
+			t.send("idle", 5_000);
+			await settle();
+			return t.shown.map((n) => [n.title, n.body]);
+		};
+		expect(await reply("bot")).toEqual([["Scout", "Take the second one."]]);
+		expect(await reply("bot_task")).toEqual([]);
+	});
+
+	it("tells what a bot's task asks, and opens the bot", async () => {
+		const t = setup();
+		t.state.session = { displayName: "Compare prices", workspace: { kind: "bot_task", state: "ready", botId: "bot-1" } };
+		t.state.activities = [approval("a", "Create an issue")];
+		t.send("waiting_input", 0, { sessionId: "task-2", projectId: "" });
+		await settle();
+		expect(t.shown).toEqual([
+			{
+				chat: { projectId: "", sessionId: "local:task-2" },
+				open: { projectId: "", sessionId: "local:bot-1" },
+				title: "Compare prices",
+				body: "Needs your approval: Create an issue",
+			},
+		]);
+	});
+
 	it("tells why a turn failed, also when the agent exited", async () => {
 		const t = setup();
 		t.send("active", 0);

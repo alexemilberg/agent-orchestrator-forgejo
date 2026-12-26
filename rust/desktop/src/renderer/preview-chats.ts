@@ -39,7 +39,7 @@ const CATALOG: Omit<ModelsResponse, "selected"> = {
 };
 const WINDOW = 200_000;
 
-type Chat = { view: SessionView; conv: ConversationSnapshot; timers: ReturnType<typeof setTimeout>[] };
+export type Chat = { view: SessionView; conv: ConversationSnapshot; timers: ReturnType<typeof setTimeout>[] };
 type Emit = (type: string, projectId: string, sessionId: string) => void;
 
 const now = () => new Date().toISOString();
@@ -204,6 +204,19 @@ export function createPreviewChats(emit: Emit) {
 	const notFound = () => ok(404, { error: "not_found", code: "SESSION_NOT_FOUND", message: "Unknown session" });
 
 	return {
+		/** A bot's chat, or one of its tasks (see preview-bots.ts): it answers like any chat, but no list has it. */
+		add(id: string, name: string, kind: "bot" | "bot_task"): Chat {
+			const conv: ConversationSnapshot = { conversationId: id, sessionId: id, controller: "ready", title: name, latestSequence: 0, turns: [], messages: [], activities: [], settings: {}, usage: null };
+			const chat: Chat = { view: view(id, "", name), conv, timers: [] };
+			chat.view.workspace = { kind, path: `/home/me/.orc/dev/data/bots/${id}`, state: "ready" };
+			chats.set(id, chat);
+			return chat;
+		},
+		remove(id: string): void {
+			const chat = chats.get(id);
+			if (chat) stopTimers(chat);
+			chats.delete(id);
+		},
 		handle(req: DaemonRequest): DaemonResponse | null {
 			const [path, query = ""] = req.path.split("?");
 			const parts = path.split("/").slice(3).map(decodeURIComponent); // ["sessions", id?, ...]
@@ -216,7 +229,7 @@ export function createPreviewChats(emit: Emit) {
 			if (parts[0] !== "sessions") return null;
 			if (parts.length === 1 && req.method === "GET") {
 				const project = new URLSearchParams(query).get("project");
-				const list = [...chats.values()].filter((c) => !project || c.view.projectId === project).map((c) => c.view).reverse();
+				const list = [...chats.values()].filter((c) => !c.view.workspace?.kind.startsWith("bot")).filter((c) => !project || c.view.projectId === project).map((c) => c.view).reverse();
 				return ok(200, { sessions: list });
 			}
 			if (parts.length === 1 && req.method === "POST") {

@@ -51,7 +51,7 @@ export function NewChatHost({
 	currentProjectId,
 	daemonLabels,
 	onStarted,
-	onPlainShortcut,
+	onOwnShortcut,
 }: {
 	projects: ProjectSummary[];
 	/** Every daemon has started (or failed to) and its projects are in. */
@@ -60,11 +60,11 @@ export function NewChatHost({
 	/** Each daemon's name, when there are several: the chat runs on its project's daemon. */
 	daemonLabels?: ReadonlyMap<string, string>;
 	onStarted: (projectId: string, sessionId: string) => void;
-	/** Set in chat mode: Ctrl+N starts a plain chat instead (no project to pick). */
-	onPlainShortcut?: () => void;
+	/** Set in chat and bots mode: Ctrl+N opens the page for a new plain chat or bot instead (no project to pick). */
+	onOwnShortcut?: () => void;
 }) {
-	const plainShortcut = useRef(onPlainShortcut);
-	plainShortcut.current = onPlainShortcut;
+	const ownShortcut = useRef(onOwnShortcut);
+	ownShortcut.current = onOwnShortcut;
 	const req = useSyncExternalStore(
 		(l) => {
 			listeners.add(l);
@@ -82,7 +82,7 @@ export function NewChatHost({
 		const onKey = (e: KeyboardEvent) => {
 			if (!isNewChatShortcut(e) || anotherDialogOpen()) return;
 			e.preventDefault();
-			if (plainShortcut.current) plainShortcut.current();
+			if (ownShortcut.current) ownShortcut.current();
 			else openNewChat();
 		};
 		window.addEventListener("keydown", onKey);
@@ -109,7 +109,7 @@ export function NewChatHost({
 			void bridge.takeNewChat().then(
 				(asked) => {
 					if (!asked || request.open) return;
-					if (plainShortcut.current) plainShortcut.current();
+					if (ownShortcut.current) ownShortcut.current();
 					else openNewChat();
 				},
 				() => {},

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, FromRef, State};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router, middleware};
 use chrono::{DateTime, Utc};
 use orc_store::Store;
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::accounts::{self, Accounts};
 use crate::attachments;
 use crate::auth::{self, Auth};
+use crate::bots::{self, Bots};
 use crate::envelope::ApiError;
 use crate::events;
 use crate::projects::{self, Projects};
@@ -27,6 +28,7 @@ use crate::pull_requests::{self, PullRequests};
 use crate::schedules::{self, Schedules};
 use crate::sessions::{self, Sessions};
 use crate::{agent_tools, clone, fs_dirs};
+use crate::{bot_memory, bot_plugins};
 
 /// Service name reported by the probes; the Go daemon reports its own.
 pub const SERVICE_NAME: &str = "orcd";
@@ -46,7 +48,8 @@ pub struct DaemonInfo {
 }
 
 /// `DaemonInfo::features`: `POST /sessions` takes the first message's images and files.
-pub const FEATURES: &[&str] = &["firstMessageAttachments"];
+/// `bots`: there is a `/bots`.
+pub const FEATURES: &[&str] = &["firstMessageAttachments", "bots"];
 
 /// Becomes `true` when the daemon starts shutting down. Long-lived responses
 /// (the event stream) end on it, so they do not hold the shutdown open.
@@ -76,6 +79,7 @@ struct AppState {
     projects: Arc<Projects>,
     sessions: Arc<Sessions>,
     schedules: Arc<Schedules>,
+    bots: Arc<Bots>,
     accounts: Arc<Accounts>,
     pull_requests: Arc<PullRequests>,
     stopping: Stopping,
@@ -105,6 +109,12 @@ impl FromRef<AppState> for Arc<Schedules> {
     }
 }
 
+impl FromRef<AppState> for Arc<Bots> {
+    fn from_ref(state: &AppState) -> Self {
+        state.bots.clone()
+    }
+}
+
 impl FromRef<AppState> for Arc<Accounts> {
     fn from_ref(state: &AppState) -> Self {
         state.accounts.clone()
@@ -123,15 +133,27 @@ impl FromRef<AppState> for Stopping {
     }
 }
 
+/// What answers the requests, made by the server (some run on their own too).
+pub struct Services {
+    pub sessions: Arc<Sessions>,
+    pub schedules: Arc<Schedules>,
+    pub bots: Arc<Bots>,
+    pub accounts: Arc<Accounts>,
+}
+
 pub fn build(
     info: DaemonInfo,
     token: Arc<str>,
     store: Store,
-    sessions: Arc<Sessions>,
-    schedules: Arc<Schedules>,
-    accounts: Arc<Accounts>,
+    services: Services,
     stopping: Stopping,
 ) -> Router {
+    let Services {
+        sessions,
+        schedules,
+        bots,
+        accounts,
+    } = services;
     let auth = Auth {
         token,
         store: store.clone(),
@@ -142,6 +164,7 @@ pub fn build(
         info: Arc::new(info),
         sessions,
         schedules,
+        bots,
         accounts,
         store,
         stopping,
@@ -262,6 +285,33 @@ pub fn build(
         )
         .route("/schedules/{id}/run", post(schedules::run_handler))
         .route("/schedules/{id}/runs", get(schedules::runs_handler))
+        .route("/bots", get(bots::list_handler).post(bots::create_handler))
+        .route(
+            "/bots/{id}",
+            get(bots::get_handler)
+                .patch(bots::patch_handler)
+                .delete(bots::delete_handler),
+        )
+        .route("/bots/{id}/tasks", get(bots::tasks_handler))
+        .route("/bots/{id}/plugins", get(bot_plugins::list_handler))
+        .route(
+            "/bots/{id}/plugins/{plugin}",
+            put(bot_plugins::put_handler).delete(bot_plugins::delete_handler),
+        )
+        .route("/bots/{id}/grants", get(bots::grants_handler))
+        .route("/bots/{id}/grants/{tool}", delete(bots::revoke_handler))
+        .route(
+            "/bots/{id}/memories",
+            get(bot_memory::list_handler).post(bot_memory::create_handler),
+        )
+        .route(
+            "/bots/{id}/memories/{memory}",
+            patch(bot_memory::patch_handler).delete(bot_memory::delete_handler),
+        )
+        .route(
+            "/bots/{id}/tasks/{task}/stop",
+            post(bots::stop_task_handler),
+        )
         .route("/agents/accounts", get(accounts::list_handler))
         .route(
             "/agents/{agent}/models",
@@ -336,13 +386,17 @@ mod tests {
             crate::agent::AgentSettings::default(),
             PathBuf::from("/tmp/orcd/data/worktrees"),
         );
+        let bots = Bots::new(store.clone(), sessions.clone());
         build(
             info,
             Arc::from(TOKEN),
             store.clone(),
-            sessions.clone(),
-            Schedules::new(store, sessions),
-            Accounts::new(crate::agent::AgentSettings::default()),
+            Services {
+                schedules: Schedules::new(store.clone(), sessions.clone(), bots.clone()),
+                bots,
+                accounts: Accounts::new(crate::agent::AgentSettings::default()),
+                sessions,
+            },
             Stopping::never(),
         )
     }

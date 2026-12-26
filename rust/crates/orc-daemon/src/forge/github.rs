@@ -11,6 +11,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 use url::Url;
 
@@ -50,7 +52,7 @@ impl GitHub {
                     .into(),
             )
         })?;
-        let out = run(&program, args).await?;
+        let out = run(&program, args, None).await?;
         serde_json::from_slice(&out)
             .map_err(|e| ForgeError::Failed(format!("Could not read what gh answered: {e}")))
     }
@@ -66,15 +68,7 @@ impl Forge for GitHub {
         if !matches!(host, HOST | "www.github.com" | "ssh.github.com") {
             return None;
         }
-        let (owner, name) = path.split_once('/')?;
-        let valid = |part: &str| {
-            !part.is_empty()
-                && !part.starts_with('-')
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        };
-        (valid(owner) && valid(name)).then(|| Repo {
+        valid_repo(path).then(|| Repo {
             host: HOST.into(),
             path: path.into(),
         })
@@ -145,6 +139,78 @@ impl Forge for GitHub {
     }
 }
 
+/// Whether `path` is an `owner/name` GitHub could have.
+pub(crate) fn valid_repo(path: &str) -> bool {
+    let valid = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && !part.starts_with('-')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    path.split_once('/')
+        .is_some_and(|(owner, name)| valid(owner) && valid(name))
+}
+
+/// A request to GitHub's REST API.
+pub(crate) struct Api {
+    pub method: &'static str,
+    /// After `https://api.github.com/`, with its query.
+    pub path: String,
+    pub accept: &'static str,
+    pub body: Option<Value>,
+}
+
+impl Api {
+    pub fn get(path: &str) -> Self {
+        Self {
+            method: "GET",
+            path: path.into(),
+            accept: "application/vnd.github+json",
+            body: None,
+        }
+    }
+
+    pub fn send(method: &'static str, path: &str, body: Value) -> Self {
+        Self {
+            method,
+            body: Some(body),
+            ..Self::get(path)
+        }
+    }
+}
+
+/// Sends it with the user's `gh` login, and returns the answer's body.
+pub(crate) async fn api(request: &Api) -> Result<Vec<u8>, ForgeError> {
+    let program = find_gh().ok_or_else(|| ForgeError::NotInstalled("gh is missing.".into()))?;
+    let accept = format!("Accept: {}", request.accept);
+    let mut args = vec![
+        "api",
+        "--hostname",
+        HOST,
+        "--method",
+        request.method,
+        "-H",
+        &accept,
+    ];
+    if request.body.is_some() {
+        args.extend(["--input", "-"]);
+    }
+    args.push(&request.path);
+    let body = request.body.as_ref().map(|b| b.to_string().into_bytes());
+    run(&program, &args, body).await
+}
+
+/// Whether `gh` is there and has a login; asks GitHub nothing.
+pub(crate) async fn signed_in() -> Result<(), ForgeError> {
+    let program = find_gh().ok_or_else(|| ForgeError::NotInstalled("gh is missing.".into()))?;
+    // Prints the token, which goes nowhere. It fails only when there is none.
+    run(&program, &["auth", "token", "--hostname", HOST], None)
+        .await
+        .map(drop)
+        .map_err(|_| ForgeError::NotSignedIn("Nobody is signed in.".into()))
+}
+
 fn slug(repo: &Repo) -> String {
     format!("{}/{}", repo.host, repo.path)
 }
@@ -162,10 +228,15 @@ fn find_gh() -> Option<PathBuf> {
     })
 }
 
-async fn run(program: &Path, args: &[&str]) -> Result<Vec<u8>, ForgeError> {
+/// Runs `gh`, with `input` on its stdin.
+async fn run(program: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, ForgeError> {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GH_PROMPT_DISABLED", "1")
@@ -179,7 +250,15 @@ async fn run(program: &Path, args: &[&str]) -> Result<Vec<u8>, ForgeError> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    match tokio::time::timeout(TIMEOUT, cmd.output()).await {
+    let output = async {
+        let mut child = cmd.spawn()?;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(&input).await?;
+            // Dropped here, which ends the input.
+        }
+        child.wait_with_output().await
+    };
+    match tokio::time::timeout(TIMEOUT, output).await {
         Err(_) => Err(ForgeError::Failed("GitHub did not answer in time.".into())),
         Ok(Err(e)) => Err(ForgeError::Failed(format!("Could not run gh: {e}"))),
         Ok(Ok(out)) if out.status.success() => Ok(out.stdout),

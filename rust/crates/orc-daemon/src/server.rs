@@ -74,7 +74,9 @@ pub async fn serve(
     sessions.recover().await?;
     // Chats marked done end once their time comes, also those due while the daemon was down.
     sessions.spawn_end_sweeper();
-    let schedules = crate::schedules::Schedules::new(store.clone(), sessions.clone());
+    let bots = crate::bots::Bots::new(store.clone(), sessions.clone());
+    bots.load_plugins().await?;
+    let schedules = crate::schedules::Schedules::new(store.clone(), sessions.clone(), bots.clone());
 
     let token = match opts.token {
         Some(t) if t.len() >= MIN_TOKEN_LEN => t,
@@ -112,6 +114,7 @@ pub async fn serve(
     // Scheduled prompts fire from here on, also runs that came due while the
     // daemon was down. After the tools are set, so their chats have them.
     schedules.spawn_runner();
+    bots.spawn_watcher();
 
     // Raised when shutdown begins, so long-lived streams end and the graceful
     // shutdown is not held open by them.
@@ -128,9 +131,12 @@ pub async fn serve(
         },
         Arc::from(token),
         store,
-        sessions.clone(),
-        schedules,
-        crate::accounts::Accounts::new(opts.agents.clone()),
+        router::Services {
+            sessions: sessions.clone(),
+            schedules,
+            bots,
+            accounts: crate::accounts::Accounts::new(opts.agents.clone()),
+        },
         router::Stopping(stopping_rx),
     );
 

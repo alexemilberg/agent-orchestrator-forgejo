@@ -1129,6 +1129,48 @@ body {
 	}
 }
 
+/* A bot's eyes (BotAvatar): they look from side to side while it works, and a
+   large idle one blinks now and then. Transforms only; still under reduced motion. */
+@keyframes bot-look {
+	0%,
+	40%,
+	100% {
+		transform: translateX(0);
+	}
+	50%,
+	90% {
+		transform: translateX(-9px);
+	}
+}
+
+@keyframes bot-blink {
+	0%,
+	94%,
+	100% {
+		transform: scaleY(1);
+	}
+	97% {
+		transform: scaleY(0.1);
+	}
+}
+
+.bot-eyes-working {
+	animation: bot-look 2.4s ease-in-out infinite;
+}
+
+.bot-eyes-lively {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: bot-blink 5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.bot-eyes-working,
+	.bot-eyes-lively {
+		animation: none;
+	}
+}
+
 /* While a theme change swaps the tokens (lib/theme.ts), nothing tweens from
    the old palette: the switch is one cut. */
 :root[data-theme-transition],

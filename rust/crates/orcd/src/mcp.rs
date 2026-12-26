@@ -10,8 +10,9 @@ use orc_daemon::agent_tools::{KEY_ENV, URL_ENV};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// Longer than the daemon waits for a code host.
-const TIMEOUT: Duration = Duration::from_secs(120);
+/// Longer than any tool takes: two minutes for a command on a server, and a
+/// little more for sending a mail. The daemon's own answer says what happened.
+const TIMEOUT: Duration = Duration::from_secs(240);
 
 pub fn run() -> Result<ExitCode> {
     let missing = "is not set: the orc daemon starts this for a chat's agent";

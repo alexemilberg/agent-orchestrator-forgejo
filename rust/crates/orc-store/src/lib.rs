@@ -7,6 +7,7 @@
 //! stream in `seq` order, which the SSE endpoint relies on to drop
 //! duplicates between replay and live delivery.
 
+pub mod bots;
 pub mod conversation;
 pub mod device_tokens;
 mod migrations;
@@ -84,6 +85,14 @@ impl Store {
     /// Opens (creating if needed) the database file and migrates it.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        // It holds chats and bots' tokens. SQLite gives its other files the
+        // same permissions.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("make {} private", path.display()))?;
+        }
         // Before any other statement. A daemon that just released this file
         // can still be checkpointing WAL, and the next open's first pragma
         // then fails at once with "database is locked" unless a busy timeout

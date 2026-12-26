@@ -206,6 +206,32 @@ pub fn main_chain(entries: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
+/// What each web search in the transcript found, as Claude Code's own
+/// structured result.
+pub fn searches(entries: &[Value]) -> Vec<&Value> {
+    let blocks = |e: &'_ Value| e["message"]["content"].as_array().cloned();
+    let asked: std::collections::HashSet<String> = entries
+        .iter()
+        .filter(|e| e["type"] == "assistant")
+        .flat_map(|e| blocks(e).unwrap_or_default())
+        .filter(|b| b["type"] == "tool_use" && b["name"] == "WebSearch")
+        .filter_map(|b| b["id"].as_str().map(str::to_string))
+        .collect();
+    entries
+        .iter()
+        .filter(|e| e["type"] == "user" && e["toolUseResult"].is_object())
+        .filter(|e| {
+            blocks(e).unwrap_or_default().iter().any(|b| {
+                b["type"] == "tool_result"
+                    && b["tool_use_id"]
+                        .as_str()
+                        .is_some_and(|id| asked.contains(id))
+            })
+        })
+        .map(|e| &e["toolUseResult"])
+        .collect()
+}
+
 /// Tags local commands wrap their name and output in, as `claude-agent-acp`
 /// strips them.
 const MARKERS: &[&str] = &[

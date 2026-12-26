@@ -24,6 +24,7 @@ describe("parseAppMode", () => {
 		expect(parseAppMode(null)).toBe("code");
 		expect(parseAppMode("bogus")).toBe("code");
 		expect(parseAppMode("chat")).toBe("chat");
+		expect(parseAppMode("bots")).toBe("bots");
 	});
 });
 
@@ -37,5 +38,6 @@ describe("chatsFor", () => {
 	it("never mixes the modes' chats, and keeps their order", () => {
 		expect(chatsFor("code", sessions).map((s) => s.id)).toEqual(["local:app-1", "local:old-1"]);
 		expect(chatsFor("chat", sessions).map((s) => s.id)).toEqual(["local:chat-1", "srv:chat-1"]);
+		expect(chatsFor("bots", sessions)).toEqual([]);
 	});
 });

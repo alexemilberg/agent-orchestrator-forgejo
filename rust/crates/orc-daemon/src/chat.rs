@@ -26,6 +26,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -34,6 +35,7 @@ use orc_acp::{
     PermissionOutcome, PermissionResponder, Prompt, SessionUpdate, StopReason, ToolCall,
     ToolCallUpdate,
 };
+use orc_store::bots;
 use orc_store::conversation::{self, ActivityPatch, NewActivity, NewMessage};
 use orc_store::sessions::{self, SessionPatch, activity};
 use orc_store::{NewEvent, Store};
@@ -41,7 +43,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{commands, diff_stats, file_diff};
+use crate::{commands, diff_stats, file_diff, plugins};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::agent::Harness;
@@ -79,6 +81,10 @@ pub enum Command {
         change: Change,
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
+    /// Restarts the agent as soon as no turn runs, before what waits, and
+    /// reopens the conversation. It is launched as the session is then: what
+    /// a bot is told can change until the turn's end.
+    Relaunch,
     Terminate {
         reply: oneshot::Sender<()>,
     },
@@ -124,6 +130,17 @@ pub struct AgentLaunch {
     pub mcp_servers: Vec<McpServer>,
 }
 
+/// How the agent is launched as its session is stored now; `None` if that
+/// cannot be read.
+pub type Renew =
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Option<AgentLaunch>> + Send>> + Send + Sync>;
+
+/// How the chat's agent is started, now and when it is started anew.
+pub struct Launch {
+    pub first: AgentLaunch,
+    pub renew: Renew,
+}
+
 /// The chat's task, for the caller to spawn. With `resume`, the agent reopens
 /// that earlier conversation (its provider session id) instead of starting a
 /// new one. `on_exit` runs once the agent is gone; afterwards the task answers
@@ -133,7 +150,7 @@ pub struct AgentLaunch {
 pub fn task(
     session_id: String,
     store: Store,
-    agent: AgentLaunch,
+    agent: Launch,
     resume: Option<String>,
     first_turn: Option<(String, Prompt)>,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -144,7 +161,8 @@ pub fn task(
         spec: launch,
         session_meta,
         mcp_servers,
-    } = agent;
+    } = agent.first;
+    let renew = agent.renew;
     let actor = Actor {
         session_id,
         store,
@@ -159,6 +177,8 @@ pub fn task(
         running: None,
         approvals: HashMap::new(),
         catalog: Vec::new(),
+        renew,
+        relaunch: false,
         dirty: false,
     };
     actor.run(launch, commands, on_exit)
@@ -180,6 +200,8 @@ struct Approval {
     /// Set when the agent asks the user questions (Claude Code's
     /// `AskUserQuestion`): an `allow` choice then needs answers.
     questions: Option<Value>,
+    /// A bot's plugin tool: "always" is remembered for the bot.
+    tool: Option<String>,
     responder: PermissionResponder,
 }
 
@@ -202,6 +224,9 @@ struct Actor {
     approvals: HashMap<String, Approval>,
     /// The agent's settings catalog, as it last reported it.
     catalog: Vec<ConfigOption>,
+    renew: Renew,
+    /// Launch the agent anew once the running turn has ended.
+    relaunch: bool,
     /// Written but not yet announced.
     dirty: bool,
 }
@@ -295,7 +320,14 @@ impl Actor {
         // Reopen the earlier conversation when there is one. The daemon keeps
         // its own history, so `session/resume` (no replay) is preferred; with
         // `session/load` the replayed updates are dropped below.
-        let meta = self.session_meta.clone();
+        let mut meta = self.session_meta.clone();
+        if let Some(orc) = meta.as_mut().map(|m| &mut m["orc"])
+            && orc["profile"] == "bot"
+            && orc["guardPages"] == true
+            && self.resume.is_some()
+        {
+            orc["given"] = json!(self.given_addresses().await);
+        }
         let meta = meta.as_ref();
         let servers = self.mcp_servers.clone();
         let mut lost = false;
@@ -416,6 +448,16 @@ impl Actor {
         let mut flush = tokio::time::interval(FLUSH_INTERVAL);
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            if self.running.is_none()
+                && std::mem::take(&mut self.relaunch)
+                && let Some(agent) = (self.renew)().await
+            {
+                if let Err(message) = self.restart(process, agent, Change::default()).await {
+                    self.fail_start(&message).await;
+                    return;
+                }
+                stderr = process.stderr_handle();
+            }
             self.start_next_turn().await;
             // Biased. Commands come first: each stored update is a write, so
             // a fast agent on a slow disk can run ahead of this loop, and a
@@ -465,6 +507,7 @@ impl Actor {
                         }
                     }
                 }
+                Next::Command(Some(Command::Relaunch)) => self.relaunch = true,
                 Next::Command(Some(command)) => self.command(command).await,
                 Next::Command(None) => {
                     process.kill().await;
@@ -641,6 +684,8 @@ impl Actor {
             | Command::Restart { reply, .. } => {
                 let _ = reply.send(Err(driver_unavailable()));
             }
+            // The next message starts it anew anyway.
+            Command::Relaunch => {}
             Command::Terminate { reply } => {
                 let id = self.session_id.clone();
                 self.commit(move |c| {
@@ -708,6 +753,19 @@ impl Actor {
             .map(|_| ())
         })
         .await;
+    }
+
+    /// The addresses the user wrote in this chat, for an agent that reopens it.
+    async fn given_addresses(&self) -> String {
+        let id = self.session_id.clone();
+        let read = self.store.read(move |c| conversation::said_by_user(c, &id));
+        match read.await {
+            Ok(texts) => addresses(&texts),
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "could not read what the user wrote");
+                String::new()
+            }
+        }
     }
 
     /// Gives a freshly opened agent the chat's model and mode, where they
@@ -862,6 +920,8 @@ impl Actor {
                 // Handled in `serve`, which owns the process.
                 let _ = reply.send(Err(driver_unavailable()));
             }
+            // Handled in `serve`, which owns the process.
+            Command::Relaunch => {}
             Command::Terminate { reply } => {
                 // Handled in `serve`, which owns the process.
                 let _ = reply.send(());
@@ -913,6 +973,11 @@ impl Actor {
             }
             None => None,
         };
+        let always = approval
+            .options
+            .iter()
+            .any(|(id, kind)| id == option_id && kind == "allow_always");
+        let grant = approval.tool.filter(|_| always);
         approval.responder.respond(match &answers {
             Some(answers) => PermissionOutcome::Answered {
                 option_id: option_id.to_string(),
@@ -932,6 +997,11 @@ impl Actor {
             detail["decision"] = json!(option);
             if let Some(answers) = answers {
                 detail["answers"] = answers;
+            }
+            if let Some(tool) = grant
+                && let Some(bot) = bots::owner(c, &id)?
+            {
+                bots::grant(c, &bot, &tool, now)?;
             }
             conversation::update_activity(
                 c,
@@ -1386,13 +1456,37 @@ impl Actor {
         }
     }
 
+    /// Whether the user said the bot this session belongs to may always use `tool`.
+    async fn is_granted(&self, tool: String) -> bool {
+        let id = self.session_id.clone();
+        self.store
+            .read(move |c| match bots::owner(c, &id)? {
+                Some(bot) => bots::is_granted(c, &bot, &tool),
+                None => Ok(false),
+            })
+            .await
+            .unwrap_or(false)
+    }
+
     async fn permission(&mut self, request: orc_acp::PermissionRequest) {
-        let (facts, responder) = request.into_parts();
+        let (mut facts, responder) = request.into_parts();
+        let every_time = facts.tool.as_deref().is_some_and(plugins::asks_every_time);
+        if every_time {
+            facts.options.retain(|o| o.kind != "allow_always");
+        }
         // Questions are never answered for the user, whatever the mode.
         if facts.questions.is_none()
             && let Some(option) = self.auto_approval(&facts)
         {
             responder.respond(PermissionOutcome::Selected(option));
+            return;
+        }
+        if let Some(tool) = facts.tool.clone()
+            && !every_time
+            && self.is_granted(tool).await
+            && let Some(option) = facts.options.iter().find(|o| o.kind == "allow_once")
+        {
+            responder.respond(PermissionOutcome::Selected(option.option_id.clone()));
             return;
         }
         let request_id = new_id("req");
@@ -1422,6 +1516,21 @@ impl Actor {
         if let Some(questions) = &facts.questions {
             detail["questions"] = questions.clone();
         }
+        // The user judges by what it does, not by the tool's name.
+        let input = facts.tool_call.raw_input.as_ref().unwrap_or(&Value::Null);
+        let described = facts
+            .tool
+            .as_deref()
+            .and_then(|t| plugins::describe(t, input));
+        let summary = match described {
+            Some(described) => {
+                if !described.text.is_empty() {
+                    detail["preview"] = json!(described.text);
+                }
+                described.summary
+            }
+            None => summary,
+        };
         self.approvals.insert(
             request_id.clone(),
             Approval {
@@ -1433,6 +1542,7 @@ impl Actor {
                     .map(|o| (o.option_id.clone(), o.kind.clone()))
                     .collect(),
                 questions: facts.questions.clone(),
+                tool: facts.tool.clone(),
                 responder,
             },
         );
@@ -1525,11 +1635,31 @@ fn close_thought(c: &Connection, thought: Option<String>) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// A step's title; a tool of a bot's plugin in words. In a coding chat a tool
+/// server of the user's own can have a plugin's name.
+fn titled(c: &Connection, session: &str, title: &str) -> anyhow::Result<String> {
+    Ok(match plugins::label(title) {
+        Some(label) if bots::owner(c, session)?.is_some() => label,
+        _ => title.to_string(),
+    })
+}
+
+/// The words that can be web addresses in what the user wrote, the newest
+/// first and not without end.
+fn addresses(texts: &[String]) -> String {
+    let words = texts.iter().flat_map(|text| text.split_whitespace());
+    words
+        .filter(|word| word.contains('.') && word.len() <= 2_000)
+        .take(1_000)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn insert_tool(c: &Connection, session: &str, turn: &str, call: &ToolCall) -> anyhow::Result<()> {
     let summary = if call.title.trim().is_empty() {
         "Tool call".to_string()
     } else {
-        call.title.clone()
+        titled(c, session, &call.title)?
     };
     conversation::insert_activity(
         c,
@@ -1590,6 +1720,8 @@ fn update_tool(
         detail["diff"] = diff_stats::tool_files_value(diffs);
         detail["edits"] = file_diff::tool_edits_value(diffs);
     }
+    let title = change.title.as_deref().filter(|t| !t.trim().is_empty());
+    let summary = title.map(|t| titled(c, session, t)).transpose()?;
     conversation::update_activity(
         c,
         &existing.id,
@@ -1602,7 +1734,7 @@ fn update_tool(
                 .status
                 .as_deref()
                 .map(|s| tool_status(Some(s)).to_string()),
-            summary: change.title.clone().filter(|t| !t.trim().is_empty()),
+            summary,
             detail: Some(detail),
         },
         Utc::now(),
@@ -1677,6 +1809,27 @@ mod tests {
         ] {
             assert!(check_answers(&questions, &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_a_bots_tools_are_named_after_its_plugins() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE bots (id TEXT);
+             CREATE TABLE bot_tasks (id TEXT, bot_id TEXT);
+             INSERT INTO bots VALUES ('bot-1');
+             INSERT INTO bot_tasks VALUES ('task-2', 'bot-1');",
+        )
+        .unwrap();
+        let tool = "mcp__github__read_issue";
+        for (session, title) in [
+            ("bot-1", "GitHub: read issue"),
+            ("task-2", "GitHub: read issue"),
+            ("app-3", tool),
+        ] {
+            assert_eq!(titled(&c, session, tool).unwrap(), title);
+        }
+        assert_eq!(titled(&c, "bot-1", "Read a.md").unwrap(), "Read a.md");
     }
 
     #[test]

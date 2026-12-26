@@ -17,6 +17,10 @@
 //! - A schedule that sends to a chat skips its runs while that chat is
 //!   archived or marked done, and resumes when the chat is reopened. Running
 //!   it by hand still sends, which reopens the chat like any message.
+//! - A bot's schedule is a routine: each run is a background task of the bot's,
+//!   whose result it tells in its chat. It skips a run while its previous one
+//!   works, or while the bot has as many tasks as it can. One that runs only
+//!   once has no next run, so it waits instead, [`MISSED_RUN_GRACE`] at most.
 //! - A schedule whose project was removed, or whose chat ended, turns off.
 
 use std::collections::HashMap;
@@ -40,9 +44,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use crate::agent::{self, Harness};
+use crate::bots::Bots;
 use crate::envelope::ApiError;
 use crate::projects::MAX_DISPLAY_NAME_LEN;
-use crate::sessions::{SendInput, Sessions, SpawnInput};
+use crate::sessions::{self, SendInput, Sessions, SpawnInput};
 
 /// How late a run may be and still fire; later runs are skipped.
 pub const MISSED_RUN_GRACE: TimeDelta = TimeDelta::hours(6);
@@ -51,7 +56,7 @@ pub const MISSED_RUN_GRACE: TimeDelta = TimeDelta::hours(6);
 const MAX_SLEEP: Duration = Duration::from_secs(60);
 
 /// How long the scheduler waits before looking again when a schedule is still
-/// due after a pass (it could not be read or saved).
+/// due after a pass (it waits for its bot, or could not be read or saved).
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// How far in the past a one-off time may be when it is set (clock skew
@@ -68,6 +73,7 @@ const APPROVAL_MODES: &[&str] = &["default", "accept-edits", "auto", "bypass-per
 pub struct Schedules {
     store: Store,
     sessions: Arc<Sessions>,
+    bots: Arc<Bots>,
     /// Wakes the scheduler when a schedule changes.
     wake: Notify,
     /// Held while a schedule is changed or a run recorded, so neither
@@ -83,6 +89,8 @@ pub struct Schedules {
 struct Started {
     schedule: Schedule,
     run: ScheduleRun,
+    /// It waits when the bot turns out to have no room for it.
+    waits: bool,
     sending: Sending,
 }
 
@@ -120,7 +128,8 @@ pub struct CreateInput {
     #[serde(default)]
     pub project_id: String,
     /// `chat` for a schedule of plain chats: no project, and it starts (or
-    /// sends to) a plain chat. A coding schedule in a project otherwise.
+    /// sends to) a plain chat. `bot` for a routine of the bot `sessionId`. A
+    /// coding schedule in a project otherwise.
     #[serde(default)]
     pub kind: Option<String>,
     #[serde(default)]
@@ -178,7 +187,7 @@ pub struct PatchInput {
 #[serde(rename_all = "camelCase")]
 struct ScheduleView<'a> {
     id: &'a str,
-    /// `chat` (plain chats, no project) or `code`.
+    /// `chat` (plain chats, no project), `bot` (a bot's routine) or `code`.
     kind: &'static str,
     project_id: &'a str,
     name: &'a str,
@@ -209,7 +218,13 @@ struct ScheduleView<'a> {
 pub fn schedule_view(s: &Schedule) -> Value {
     serde_json::to_value(ScheduleView {
         id: &s.id,
-        kind: if is_plain(s) { KIND_CHAT } else { "code" },
+        kind: if is_routine(s) {
+            KIND_BOT
+        } else if is_plain(s) {
+            KIND_CHAT
+        } else {
+            "code"
+        },
         project_id: &s.project_id,
         name: &s.name,
         prompt: &s.prompt,
@@ -346,6 +361,8 @@ fn sleep_for(next: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
     }
 }
 
+/// What [`Bots::start_routine`] refuses a run with when the bot is full.
+const TOO_MANY_TASKS: &str = "TOO_MANY_TASKS";
 const SKIP_BUSY: &str = "The chat from the previous run is still working.";
 const SKIP_ARCHIVED: &str = "The chat is archived. Reopen it to resume.";
 const SKIP_DONE: &str = "The chat is marked done. Reopen it to resume.";
@@ -355,16 +372,24 @@ const SKIP_DONE: &str = "The chat is marked done. Reopen it to resume.";
 enum Due {
     Fire,
     Skip(&'static str),
+    /// Leave it due, and look again soon.
+    Wait,
 }
 
-/// `blocked`: why the schedule cannot run right now, if anything.
-fn triage(due_at: DateTime<Utc>, now: DateTime<Utc>, blocked: Option<&'static str>) -> Due {
-    if now - due_at > MISSED_RUN_GRACE {
-        Due::Skip("Missed: the daemon was not running when this run was due.")
-    } else if let Some(why) = blocked {
-        Due::Skip(why)
-    } else {
-        Due::Fire
+/// `blocked`: why the schedule cannot run right now, if anything; `waits`:
+/// whether it then waits until it can.
+fn triage(
+    due_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    blocked: Option<&'static str>,
+    waits: bool,
+) -> Due {
+    let late = now - due_at > MISSED_RUN_GRACE;
+    match blocked {
+        Some(_) if waits && !late => Due::Wait,
+        Some(why) if waits || !late => Due::Skip(why),
+        _ if late => Due::Skip("Missed: the daemon was not running when this run was due."),
+        _ => Due::Fire,
     }
 }
 
@@ -399,11 +424,19 @@ fn check_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_prompt(prompt: &str) -> Result<(), ApiError> {
+/// A `routine`'s prompt is what its tasks are told, so it has their limit.
+fn check_prompt(prompt: &str, routine: bool) -> Result<(), ApiError> {
     if prompt.trim().is_empty() {
         return Err(ApiError::bad_request(
             "SCHEDULE_PROMPT_REQUIRED",
             "The schedule needs a prompt to send.",
+        ));
+    }
+    let most = crate::bots::MAX_TASK_INSTRUCTIONS;
+    if routine && prompt.trim().chars().count() > most {
+        return Err(ApiError::bad_request(
+            "SCHEDULE_PROMPT_TOO_LONG",
+            format!("Keep what the routine should do to {most} characters."),
         ));
     }
     Ok(())
@@ -434,7 +467,32 @@ fn check_agent(harness: &str, permission_mode: &str) -> Result<(), ApiError> {
 /// `kind` for a schedule of plain chats.
 const KIND_CHAT: &str = "chat";
 
-/// A schedule of plain chats: stored without a project.
+/// `kind` for a bot's routine.
+pub(crate) const KIND_BOT: &str = "bot";
+
+/// A bot's routine: its `session_id` is the bot, and runs are its tasks.
+fn is_routine(s: &Schedule) -> bool {
+    s.project_id.is_empty() && s.session_id.as_deref().is_some_and(sessions::is_bot_id)
+}
+
+/// Whether a run that finds the bot busy waits for it: a routine that runs
+/// only once has no next run.
+fn waits(s: &Schedule) -> bool {
+    is_routine(s) && s.cron.is_none()
+}
+
+/// Makes a one-off due again after a run of it (`before`) that did not happen,
+/// unless it was changed meanwhile.
+fn due_again(s: &mut Schedule, before: &Schedule, due_at: DateTime<Utc>) -> bool {
+    let same = s.updated_at.timestamp_millis() == before.updated_at.timestamp_millis();
+    if same {
+        s.enabled = true;
+        s.next_run_at = Some(due_at);
+    }
+    same
+}
+
+/// A schedule of plain chats or of a bot: stored without a project.
 fn is_plain(s: &Schedule) -> bool {
     s.project_id.is_empty()
 }
@@ -442,6 +500,12 @@ fn is_plain(s: &Schedule) -> bool {
 /// A plain chat's agent: only one that can drop its coding tools, and no
 /// permission or plan mode (its tools only read the web).
 fn check_plain_agent(s: &Schedule) -> Result<(), ApiError> {
+    if is_routine(s) && !s.model.is_empty() {
+        return Err(ApiError::bad_request(
+            "MODEL_NOT_OFFERED",
+            "A routine runs on its bot's model.",
+        ));
+    }
     let harness = Harness::parse(&s.harness).unwrap_or(Harness::ClaudeCode);
     if !s.harness.is_empty() && !agent::supports_chat(harness) {
         return Err(ApiError::bad_request(
@@ -492,15 +556,16 @@ fn arm(s: &Schedule, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, ApiErr
 fn permanent(err: &ApiError) -> bool {
     matches!(
         err.code,
-        "PROJECT_NOT_FOUND" | "SESSION_NOT_FOUND" | "SESSION_TERMINATED"
+        "PROJECT_NOT_FOUND" | "SESSION_NOT_FOUND" | "SESSION_TERMINATED" | "BOT_NOT_FOUND"
     )
 }
 
 impl Schedules {
-    pub fn new(store: Store, sessions: Arc<Sessions>) -> Arc<Self> {
+    pub fn new(store: Store, sessions: Arc<Sessions>, bots: Arc<Bots>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             store,
             sessions,
+            bots,
             wake: Notify::new(),
             lock: Mutex::new(()),
             sending: Arc::default(),
@@ -521,6 +586,7 @@ impl Schedules {
         &self,
         project_id: &str,
         session_id: Option<&str>,
+        routine: bool,
     ) -> Result<(), ApiError> {
         // No project: a schedule of plain chats, whose chat (if any) is a
         // plain chat too (it has no project either).
@@ -548,6 +614,14 @@ impl Schedules {
                 };
                 return Err(ApiError::bad_request("SESSION_PROJECT_MISMATCH", message));
             }
+            if routine != sessions::is_bot(&session) || sessions::is_bot_task(&session) {
+                let message = if routine {
+                    "A routine is for a bot."
+                } else {
+                    "This is a bot: give it a routine (kind \"bot\")."
+                };
+                return Err(ApiError::bad_request("SESSION_PROJECT_MISMATCH", message));
+            }
             if session.is_terminated {
                 return Err(ApiError::conflict(
                     "SESSION_TERMINATED",
@@ -559,17 +633,18 @@ impl Schedules {
     }
 
     pub async fn create(&self, input: CreateInput) -> Result<Value, ApiError> {
-        let plain = match input.kind.as_deref().map(str::trim) {
-            None | Some("" | "code") => false,
-            Some(KIND_CHAT) => true,
+        let (plain, routine) = match input.kind.as_deref().map(str::trim) {
+            None | Some("" | "code") => (false, false),
+            Some(KIND_CHAT) => (true, false),
+            Some(KIND_BOT) => (true, true),
             Some(other) => {
                 return Err(ApiError::bad_request(
                     "KIND_NOT_SUPPORTED",
-                    format!("Unknown schedule kind {other:?}: use \"code\" or \"chat\"."),
+                    format!("Unknown schedule kind {other:?}: use \"code\", \"chat\" or \"bot\"."),
                 ));
             }
         };
-        // Plain chats have no project: it is stored empty.
+        // Plain chats and bots have no project: it is stored empty.
         let project_id = if plain {
             String::new()
         } else {
@@ -581,13 +656,19 @@ impl Schedules {
                 "projectId is required",
             ));
         }
-        check_prompt(&input.prompt)?;
+        check_prompt(&input.prompt, routine)?;
         let name = match trimmed(input.name) {
             n if n.is_empty() => default_name(&input.prompt),
             n => n,
         };
         check_name(&name)?;
         let session_id = Some(trimmed(input.session_id)).filter(|s| !s.is_empty());
+        if routine && session_id.is_none() {
+            return Err(ApiError::bad_request(
+                "SESSION_ID_REQUIRED",
+                "Say which bot the routine is for (sessionId).",
+            ));
+        }
         let now = Utc::now();
         let mut schedule = Schedule {
             id: uuid::Uuid::new_v4().to_string(),
@@ -615,8 +696,12 @@ impl Schedules {
             check_plain_agent(&schedule)?;
         }
         schedule.next_run_at = arm(&schedule, now)?;
-        self.check_target(&schedule.project_id, schedule.session_id.as_deref())
-            .await?;
+        self.check_target(
+            &schedule.project_id,
+            schedule.session_id.as_deref(),
+            routine,
+        )
+        .await?;
 
         let _guard = self.lock.lock().await;
         let saved = schedule.clone();
@@ -658,7 +743,7 @@ impl Schedules {
             check_name(&s.name)?;
         }
         if let Some(prompt) = input.prompt {
-            check_prompt(&prompt)?;
+            check_prompt(&prompt, is_routine(&s))?;
             s.prompt = prompt;
         }
         if let Some(h) = input.harness {
@@ -772,6 +857,31 @@ impl Schedules {
         }
     }
 
+    /// Deletes a removed bot's routines.
+    pub async fn delete_session(&self, session_id: &str) {
+        let _guard = self.lock.lock().await;
+        let session = session_id.to_string();
+        let result = self
+            .store
+            .write(move |c| {
+                let ids = store::delete_for_session(c, &session)?;
+                let events = ids
+                    .into_iter()
+                    .map(|id| NewEvent {
+                        project_id: String::new(),
+                        session_id: None,
+                        event_type: "schedule_deleted",
+                        payload: json!({ "scheduleId": id }),
+                    })
+                    .collect();
+                Ok(((), events))
+            })
+            .await;
+        if let Err(err) = result {
+            tracing::warn!(error = %format!("{err:#}"), "could not delete the removed bot's routines");
+        }
+    }
+
     pub async fn runs(&self, id: &str, limit: Option<usize>) -> Result<Vec<Value>, ApiError> {
         self.load(id).await?;
         let limit = limit.unwrap_or(DEFAULT_RUNS_LIMIT).clamp(1, MAX_RUNS_LIMIT);
@@ -815,7 +925,8 @@ impl Schedules {
             };
             let due_at = latest_due(&s, s.next_run_at.unwrap_or(now), now);
             let blocked = self.blocked(&s).await;
-            let result = match triage(due_at, now, blocked) {
+            let result = match triage(due_at, now, blocked, waits(&s)) {
+                Due::Wait => continue,
                 Due::Fire => match self.begin(s, due_at, now, true).await {
                     Ok(started) => {
                         drop(guard);
@@ -836,6 +947,17 @@ impl Schedules {
     /// Why a due schedule should not run now: the chat it sends to is put
     /// away, or the chat it last started is still at work.
     async fn blocked(&self, s: &Schedule) -> Option<&'static str> {
+        if let Some(bot) = s.session_id.as_deref().filter(|_| is_routine(s)) {
+            let id = s.id.clone();
+            let last = self
+                .store
+                .read(move |c| store::last_started(c, &id))
+                .await
+                .ok()
+                .flatten()
+                .and_then(|run| run.session_id);
+            return self.bots.routine_blocked(bot, last.as_deref()).await;
+        }
         if let Some(sid) = s.session_id.clone() {
             // Messages to one chat queue up behind each other, so a busy one
             // is fine. An ended one is not skipped: the run fails and turns
@@ -946,7 +1068,8 @@ impl Schedules {
             id: 0,
             schedule_id: s.id.clone(),
             status: "started".into(),
-            session_id: s.session_id.clone(),
+            // A routine's run is a task, which is not there yet.
+            session_id: s.session_id.clone().filter(|_| !is_routine(&s)),
             due_at,
             fired_at: now,
             note: String::new(),
@@ -963,6 +1086,7 @@ impl Schedules {
             .map_err(internal)?;
         let sending = Sending::new(&self.sending, &run);
         Ok(Started {
+            waits: advance && waits(&s),
             schedule: s,
             run,
             sending,
@@ -974,9 +1098,11 @@ impl Schedules {
         let Started {
             schedule: s,
             mut run,
+            waits,
             sending: _sending,
         } = started;
         let outcome = match &s.session_id {
+            Some(bot) if is_routine(&s) => self.bots.start_routine(bot, &s).await,
             Some(sid) => self
                 .sessions
                 .send(
@@ -1015,11 +1141,17 @@ impl Schedules {
                 }),
         };
 
+        // The bot filled its last place after it was looked at.
+        let waits = waits && matches!(&outcome, Err(err) if err.code == TOO_MANY_TASKS);
         let turn_off = outcome.as_ref().err().is_some_and(permanent);
         match &outcome {
             Ok(sid) => {
                 run.session_id = Some(sid.clone());
                 tracing::info!(schedule = %s.id, session = %sid, "ran a schedule");
+            }
+            Err(_) if waits => {
+                run.status = "skipped".into();
+                run.note = "The bot had no room for another task. It is tried again.".into();
             }
             Err(err) => {
                 run.status = "failed".into();
@@ -1029,6 +1161,7 @@ impl Schedules {
         }
         let finished = run.clone();
         let id = s.id.clone();
+        let before = s;
         // An edit reads and writes the schedule under the lock: without it
         // here, the edit could put back what this turns off.
         let _guard = self.lock.lock().await;
@@ -1046,6 +1179,10 @@ impl Schedules {
                     return Ok(((), vec![]));
                 };
                 let mut events = vec![ran(&s, &finished)];
+                if waits && due_again(&mut s, &before, finished.due_at) {
+                    store::save(c, &s)?;
+                    events.push(changed(&s));
+                }
                 if turn_off {
                     s.enabled = false;
                     s.next_run_at = None;
@@ -1232,15 +1369,41 @@ mod tests {
     }
 
     #[test]
+    fn a_run_without_room_is_due_again() {
+        let now = utc(2026, 12, 20, 12, 0);
+        let mut fired = schedule(None, Some(now));
+        Schedules::advance(&mut fired, now);
+        let mut s = fired.clone();
+        assert!(due_again(&mut s, &fired, now));
+        assert!(s.enabled && s.next_run_at == Some(now));
+        // Not when the user turned it off or moved it in the meantime.
+        let mut s = fired.clone();
+        s.updated_at = now + TimeDelta::seconds(1);
+        assert!(!due_again(&mut s, &fired, now));
+        assert!(!s.enabled);
+    }
+
+    #[test]
     fn late_or_overlapping_runs_are_skipped() {
         let now = utc(2026, 12, 20, 12, 0);
-        assert_eq!(triage(now - TimeDelta::minutes(5), now, None), Due::Fire);
-        assert_eq!(triage(now - TimeDelta::hours(5), now, None), Due::Fire);
+        assert_eq!(
+            triage(now - TimeDelta::minutes(5), now, None, false),
+            Due::Fire
+        );
+        assert_eq!(
+            triage(now - TimeDelta::hours(5), now, None, false),
+            Due::Fire
+        );
         assert!(matches!(
-            triage(now - TimeDelta::hours(7), now, None),
+            triage(now - TimeDelta::hours(7), now, None, false),
             Due::Skip(why) if why.starts_with("Missed")
         ));
-        assert_eq!(triage(now, now, Some(SKIP_BUSY)), Due::Skip(SKIP_BUSY));
+        let busy = |due_at, waits| triage(due_at, now, Some(SKIP_BUSY), waits);
+        assert_eq!(busy(now, false), Due::Skip(SKIP_BUSY));
+        // A bot's one-off waits, but not for ever.
+        assert_eq!(busy(now - TimeDelta::hours(5), true), Due::Wait);
+        assert_eq!(busy(now - TimeDelta::hours(7), true), Due::Skip(SKIP_BUSY));
+        assert_eq!(triage(now, now, None, true), Due::Fire);
     }
 
     #[test]
@@ -1250,13 +1413,13 @@ mod tests {
         let hourly = schedule(Some("0 * * * *"), None);
         let due = latest_due(&hourly, utc(2026, 12, 20, 3, 0), now);
         assert_eq!(due, utc(2026, 12, 20, 12, 0));
-        assert_eq!(triage(due, now, None), Due::Fire);
+        assert_eq!(triage(due, now, None, false), Due::Fire);
 
         // Daily at 03:00, down for days: today's run is too late as well.
         let daily = schedule(Some("0 3 * * *"), None);
         let due = latest_due(&daily, utc(2026, 12, 17, 3, 0), now);
         assert_eq!(due, utc(2026, 12, 20, 3, 0));
-        assert!(matches!(triage(due, now, None), Due::Skip(_)));
+        assert!(matches!(triage(due, now, None, false), Due::Skip(_)));
 
         // Due this very minute, and in the schedule's own timezone.
         let mut stockholm = schedule(Some("0 9 * * *"), None);

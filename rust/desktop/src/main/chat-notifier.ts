@@ -13,7 +13,10 @@ import { qualify } from "../shared/daemon-ids";
 import type { ChatToOpen, NotificationSettings } from "../shared/notifications";
 
 export interface ChatNotice {
+	/** Whom it is about: a chat has one notification at a time. */
 	chat: ChatToOpen;
+	/** What a click opens, when not that chat: a bot's task is answered in the bot's. */
+	open?: ChatToOpen;
 	title: string;
 	body: string;
 	/** Shown without a sound: the user was told of it before. */
@@ -205,6 +208,8 @@ export class ChatNotifier {
 		if (!current() || this.deps.focused()) return true;
 		if (!read) return false;
 		const { session, conversation } = read;
+		// A bot's task: the bot itself tells the user what came of it.
+		if (session.workspace?.kind === "bot_task") return true;
 		// The user is already done with it.
 		if (session.isTerminated || session.doneAt || session.endsAt) return true;
 		// Only a turn that ended in this stretch of work: an agent that merely
@@ -214,14 +219,19 @@ export class ChatNotifier {
 			this.show(target, session, `Failed: ${turn.errorMessage || "The agent stopped."}`);
 		} else if (turn?.state === "completed") {
 			const reply = conversation.messages.filter((m) => m.role === "assistant" && m.turnId === turn.id && m.text.trim()).at(-1);
-			this.show(target, session, reply ? `Finished: ${plainText(reply.text)}` : "Finished");
+			// A bot writes to the user, as people do; a chat reports on its work.
+			const isBot = session.workspace?.kind === "bot";
+			if (reply) this.show(target, session, isBot ? plainText(reply.text) : `Finished: ${plainText(reply.text)}`);
+			else if (!isBot) this.show(target, session, "Finished");
 		}
 		// Otherwise interrupted or cancelled: the user did that.
 		return true;
 	}
 
 	private show(target: Target, session: SessionView, body: string, silent = false): void {
+		const { botId } = session.workspace ?? {};
 		this.deps.show({
+			...(botId ? { open: { sessionId: qualify(target.daemonId, botId), projectId: "" } } : {}),
 			chat: { sessionId: qualify(target.daemonId, target.id), projectId: target.projectId ? qualify(target.daemonId, target.projectId) : "" },
 			title: oneLine(session.displayName) || "Chat",
 			body: oneLine(body),

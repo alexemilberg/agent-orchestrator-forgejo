@@ -16,7 +16,7 @@ function hoursAhead(hours: number): string {
 	return at.toISOString();
 }
 
-export function createPreviewSchedules(emit: Emit, projectIds: string[]) {
+export function createPreviewSchedules(emit: Emit, projectIds: string[], botRoutines = false) {
 	const schedules = new Map<string, Schedule>();
 	const runs = new Map<string, ScheduleRun[]>();
 	let n = 0;
@@ -39,6 +39,9 @@ export function createPreviewSchedules(emit: Emit, projectIds: string[]) {
 		runs.set(missed, [{ id: ++runIds, scheduleId: missed, status: "skipped", dueAt: hoursAhead(-9), firedAt: hoursAhead(-1), note: "Missed: the daemon was not running when this run was due." }]);
 	}
 	if (second) add({ projectId: second, name: "Check the deploy", prompt: "Is the deploy from this afternoon healthy?", runAt: hoursAhead(3), nextRunAt: hoursAhead(3), permissionMode: "default" });
+
+	// The seeded bot's (see preview-bots.ts).
+	if (first && botRoutines) add({ projectId: "", kind: "bot", sessionId: "bot-1", name: "Morning briefing", prompt: "What happened overnight in home appliances, in five lines with links.", cron: "0 8 * * 1-5", nextRunAt: hoursAhead(9), lastRunAt: hoursAhead(-15) });
 
 	const changed = (s: Schedule, type = "schedule_updated") => emit(type, s.projectId);
 

@@ -5,6 +5,7 @@ import { DEFAULT_NOTIFICATIONS } from "../shared/notifications";
 import type { OpenTarget } from "../shared/open-in";
 import type { DesktopWindowState } from "../shared/window-chrome";
 import type { CloseAction } from "../shared/window-close";
+import { createPreviewBots } from "./preview-bots";
 import { createPreviewChats } from "./preview-chats";
 import { createPreviewSchedules } from "./preview-schedules";
 
@@ -14,6 +15,7 @@ import { createPreviewSchedules } from "./preview-schedules";
  * bridge with in-memory daemons. `?daemon=starting|ready|failed` picks the
  * daemon state, `?projects=0` starts with no projects, and `?servers=1` adds
  * a second daemon (a server with projects of its own) beside the first.
+ * `?bots=0` starts without bots.
  */
 export function getBridge(): OrcBridge {
 	if (window.orc) return window.orc;
@@ -66,8 +68,11 @@ function previewBridge(): OrcBridge {
 			projects.set(id, { id, name: id, kind: "single_repo", path: `/home/me/code/${id}`, repo, defaultBranch, folderMissing, agent: "claude-code" });
 		}
 		const chats = createPreviewChats((type, projectId, sessionId) => emit(type, projectId, sessionId));
-		const schedules = createPreviewSchedules((type, projectId) => emit(type, projectId), seeds.filter((s) => !s[3]).map(([id]) => id));
+		const bots = createPreviewBots((type, sessionId) => emit(type, "", sessionId), chats, daemonId !== "box" && params.get("bots") !== "0");
+		const schedules = createPreviewSchedules((type, projectId) => emit(type, projectId), seeds.filter((s) => !s[3]).map(([id]) => id), daemonId !== "box" && params.get("bots") !== "0");
 		return (req: DaemonRequest): DaemonResponse => {
+			const bot = bots.handle(req);
+			if (bot) return bot;
 			const chat = chats.handle(req);
 			if (chat) return chat as DaemonResponse;
 			const schedule = schedules.handle(req);
@@ -114,7 +119,7 @@ function previewBridge(): OrcBridge {
 			}
 			if (req.path === "/api/v1/projects/clone/cleanup") return reply(204, null);
 			if (req.path === "/api/v1/daemon") {
-				return reply(200, { service: "orcd", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data`, features: ["firstMessageAttachments"] });
+				return reply(200, { service: "orcd", version: "0.1.0", pid: 4242, startedAt: new Date().toISOString(), home, dataDir: `${home}/data`, features: ["firstMessageAttachments", "bots"] });
 			}
 			if (req.path === "/api/v1/projects" && req.method === "GET") {
 				const list = [...projects.values()]

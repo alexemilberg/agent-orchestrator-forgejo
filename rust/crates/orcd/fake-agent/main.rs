@@ -5,14 +5,17 @@
 //! - contains "edits": reports that many edits (the first number in the
 //!   prompt, else 7) to `src/module_<n>.rs` as `diff` content, without
 //!   writing them; the first file is new;
-//! - contains "permission": asks before an edit, then reports the outcome;
+//! - contains "permission": asks before an edit, then reports the outcome; as
+//!   "permission <tool> <json>" before that call of a plugin's tool;
 //! - contains "slow": streams "tick" every 50 ms until cancelled (10 s max);
 //! - contains "fail": answers the prompt with a JSON-RPC error;
 //! - contains "exit": exits mid-turn, as a crashed agent would;
 //! - contains "child": starts a long-lived child process (this binary with
 //!   `--sleep`) and replies "child <pid>", to test process-tree cleanup;
 //! - starts with "tool ": calls a tool of the session's first MCP server
-//!   (`tool <name> [<pull_request argument>]`) and replies with its answer;
+//!   (`tool <name> [<pull_request argument>]`, or its arguments as a JSON
+//!   object) and replies with its answer;
+//! - starts with "plugin ": the same with the session's last MCP server;
 //! - contains "exitplan": leaves plan mode on its own (`current_mode_update`
 //!   and `config_option_update` to `default`), as Claude Code does;
 //! - anything else: a thought, a file read, then streamed text echoing the
@@ -73,6 +76,10 @@ struct Settings {
     auto_mode: bool,
     /// `_meta.orc.profile` on the session's last open (orc's plain chats).
     profile: String,
+    /// `_meta.orc.instructions`, the same (orc's bots).
+    instructions: String,
+    /// `_meta.orc` as a whole.
+    orc: Value,
     /// `mcpServers` on the session's last open.
     mcp_servers: Value,
 }
@@ -86,6 +93,8 @@ impl Default for Settings {
             used: 0,
             auto_mode: false,
             profile: String::new(),
+            instructions: String::new(),
+            orc: Value::Null,
             mcp_servers: Value::Null,
         }
     }
@@ -104,6 +113,7 @@ impl Default for Settings {
 /// A prompt containing "flags" is answered with the arguments the agent was
 /// started with and whether its session had `_meta.autoMode`; one containing
 /// "profile" with the session's `_meta.orc.profile` (empty when it had none);
+/// one containing "webguard" with its `guardPages` and `given`;
 /// one containing "sentnote" is echoed with its own `_meta.orc.context`.
 struct Persona {
     modes: Vec<(String, String)>,
@@ -115,9 +125,9 @@ struct Persona {
     saves_on_prompt: bool,
 }
 
-/// `_meta.orc.profile` on a `session/new`, `session/load` or `session/resume`.
-fn meta_profile(message: &Value) -> String {
-    message["params"]["_meta"]["orc"]["profile"]
+/// `_meta.orc.<key>` on a `session/new`, `session/load` or `session/resume`.
+fn meta_text(message: &Value, key: &str) -> String {
+    message["params"]["_meta"]["orc"][key]
         .as_str()
         .unwrap_or("")
         .to_string()
@@ -209,6 +219,10 @@ async fn call_tool(server: &Value, call: &str) -> String {
         return "no tools".into();
     };
     let (name, argument) = call.split_once(' ').unwrap_or((call, ""));
+    let arguments = serde_json::from_str::<Value>(argument)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "pull_request": argument }));
     let mut child = tokio::process::Command::new(command)
         .args(
             server["args"]
@@ -235,7 +249,7 @@ async fn call_tool(server: &Value, call: &str) -> String {
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "fake", "version": "1" } } }),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": { "pull_request": argument } } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": arguments } }),
     ] {
         let _ = stdin.write_all(format!("{message}\n").as_bytes()).await;
     }
@@ -343,6 +357,16 @@ impl Agent {
         if persona().saves_on_prompt {
             remember(&session);
         }
+        if let Some(call) = prompt.strip_prefix("plugin ") {
+            let servers = self
+                .with_settings(&session, |s| s.mcp_servers.clone())
+                .await;
+            let last = servers.as_array().and_then(|s| s.last()).cloned();
+            let reply = call_tool(&last.unwrap_or_default(), call).await;
+            self.text(&session, "agent_message_chunk", &reply).await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
         if let Some(call) = prompt.strip_prefix("tool ") {
             let servers = self
                 .with_settings(&session, |s| s.mcp_servers.clone())
@@ -360,6 +384,21 @@ impl Agent {
                 &format!("profile: {profile}"),
             )
             .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("webguard") {
+            let orc = self.with_settings(&session, |s| s.orc.clone()).await;
+            let said = format!("guard: {} given: {}", orc["guardPages"], orc["given"]);
+            self.text(&session, "agent_message_chunk", &said).await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("persona") {
+            let persona = self
+                .with_settings(&session, |s| s.instructions.clone())
+                .await;
+            self.text(&session, "agent_message_chunk", &persona).await;
             self.answer(&id, json!({ "stopReason": "end_turn" })).await;
             return;
         }
@@ -486,6 +525,28 @@ impl Agent {
             let tool = format!("tool-{}", self.next());
             self.update(&session, json!({ "sessionUpdate": "tool_call", "toolCallId": tool, "title": "Edit README.md", "kind": "edit", "status": "pending" }))
                 .await;
+            // A bot's own: a plugin's tool, which can be allowed for good.
+            let bot = self
+                .with_settings(&session, |s| s.profile.starts_with("bot"))
+                .await;
+            let mut options = json!([
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+            ]);
+            let mut meta = json!({});
+            let mut input_of = Value::Null;
+            if bot {
+                options.as_array_mut().unwrap().insert(
+                    1,
+                    json!({ "optionId": "allow_always", "name": "Always allow", "kind": "allow_always" }),
+                );
+                let asked = prompt.strip_prefix("permission ");
+                let (name, input) = asked
+                    .and_then(|a| a.split_once(' '))
+                    .unwrap_or(("mcp__notes__edit_note", "null"));
+                input_of = serde_json::from_str(input).unwrap_or(Value::Null);
+                meta = json!({ "orc": { "tool": name } });
+            }
             let request_id = format!("perm-{}", self.next());
             let (tx, rx) = oneshot::channel();
             self.waiting.lock().await.insert(request_id.clone(), tx);
@@ -493,11 +554,9 @@ impl Agent {
                 "jsonrpc": "2.0", "id": request_id, "method": "session/request_permission",
                 "params": {
                     "sessionId": session,
-                    "toolCall": { "toolCallId": tool, "title": "Edit README.md", "kind": "edit" },
-                    "options": [
-                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-                        { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
-                    ]
+                    "toolCall": { "toolCallId": tool, "title": "Edit README.md", "kind": "edit", "rawInput": input_of },
+                    "options": options,
+                    "_meta": meta
                 }
             }))
             .await;
@@ -509,7 +568,7 @@ impl Agent {
                 self.answer(&id, json!({ "stopReason": "cancelled" })).await;
                 return;
             }
-            if outcome["optionId"] == "allow" {
+            if outcome["optionId"] == "allow" || outcome["optionId"] == "allow_always" {
                 self.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed" }))
                     .await;
                 self.text(&session, "agent_message_chunk", "Edited README.md.")
@@ -701,12 +760,15 @@ async fn serve() {
                     remember(&session);
                 }
                 let auto = message["params"]["_meta"]["autoMode"] == true;
-                let profile = meta_profile(&message);
+                let profile = meta_text(&message, "profile");
+                let instructions = meta_text(&message, "instructions");
                 let options = agent
                     .with_settings(&session, |s| {
                         s.auto_mode = auto;
                         s.profile = profile;
+                        s.instructions = instructions;
                         s.mcp_servers = message["params"]["mcpServers"].clone();
+                        s.orc = message["params"]["_meta"]["orc"].clone();
                         catalog(s)
                     })
                     .await;
@@ -740,12 +802,15 @@ async fn serve() {
                     }
                     agent.resumed.lock().await.insert(session.clone());
                     let auto = message["params"]["_meta"]["autoMode"] == true;
-                    let profile = meta_profile(&message);
+                    let profile = meta_text(&message, "profile");
+                    let instructions = meta_text(&message, "instructions");
                     let options = agent
                         .with_settings(&session, |s| {
                             s.auto_mode = auto;
                             s.profile = profile;
+                            s.instructions = instructions;
                             s.mcp_servers = message["params"]["mcpServers"].clone();
+                            s.orc = message["params"]["_meta"]["orc"].clone();
                             catalog(s)
                         })
                         .await;

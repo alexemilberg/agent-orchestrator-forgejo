@@ -19,7 +19,7 @@ import { actionMenuDestructiveItemClass } from "./ui/context-menu";
 import { OptionMenu, OptionMenuContent, OptionMenuItem, OptionMenuSeparator } from "./ui/option-menu";
 
 /** Re-render once a minute, so "Today 09:00" turns into "Tomorrow 09:00" on time. */
-function useMinute(): Date {
+export function useMinute(): Date {
 	const [now, setNow] = useState(() => new Date());
 	useEffect(() => {
 		const timer = setInterval(() => setNow(new Date()), 60_000);
@@ -218,7 +218,8 @@ function ScheduleRow({
 	);
 }
 
-function DeleteScheduleDialog({ schedule, onClose }: { schedule: Schedule | null; onClose: () => void }) {
+/** Asks before a schedule (or a bot's routine) is deleted; open while `schedule` is set. */
+export function DeleteScheduleDialog({ schedule, onClose }: { schedule: Schedule | null; onClose: () => void }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const remove = async () => {
@@ -243,7 +244,7 @@ function DeleteScheduleDialog({ schedule, onClose }: { schedule: Schedule | null
 			<DialogContent className="max-w-md" showCloseButton={false}>
 				<DialogHeader>
 					<DialogTitle className="text-subtitle">Delete “{schedule?.name}”?</DialogTitle>
-					<DialogDescription className="text-body">It stops running and its run history goes. Chats it started stay.</DialogDescription>
+					<DialogDescription className="text-body">{schedule?.kind === "bot" ? "It stops running. What it found so far stays in the chat." : "It stops running and its run history goes. Chats it started stay."}</DialogDescription>
 				</DialogHeader>
 				{error ? (
 					<p role="alert" className="m-0 text-label text-destructive">

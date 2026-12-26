@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
+	Bot,
 	CalendarClock,
 	ChevronRight,
 	Code2,
@@ -62,12 +63,15 @@ export function Sidebar({
 	onSelectSession,
 	onAdd,
 	mode,
+	bots,
 	onNewPlainChat,
 	peek,
 }: {
+	/** What bots mode lists (see BotsSidebar). */
+	bots: ReactNode;
 	/** Set while the sidebar is hidden: it overlays the page and slides in from the edge (see EdgePeek). */
 	peek?: PeekOverlay;
-	/** Coding chats in projects, or plain chats; `sessions` holds only this mode's chats. */
+	/** Coding chats in projects, plain chats, or bots (which list themselves); `sessions` holds only this mode's chats. */
 	mode: AppMode;
 	/** Chat mode: opens the page that starts a plain chat. */
 	onNewPlainChat: () => void;
@@ -278,7 +282,9 @@ export function Sidebar({
 				<ModeSwitch mode={mode} />
 			</div>
 
-			{chatMode ? (
+			{mode === "bots" ? (
+				bots
+			) : chatMode ? (
 				<>
 					<div className="shrink-0 px-1.5 pb-1">{schedulesLink}</div>
 					<div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
@@ -422,14 +428,15 @@ export function Sidebar({
 	);
 }
 
-/** Code or Chat: which chats the app shows. The two never mix. */
+/** Code, Chat or Bots: which chats the app shows. They never mix. */
 function ModeSwitch({ mode }: { mode: AppMode }) {
 	const options: { value: AppMode; label: string; Icon: typeof Code2 }[] = [
 		{ value: "code", label: "Code", Icon: Code2 },
 		{ value: "chat", label: "Chat", Icon: MessagesSquare },
+		{ value: "bots", label: "Bots", Icon: Bot },
 	];
 	return (
-		<div role="radiogroup" aria-label="Mode" className="flex h-8 items-center gap-0.5 rounded-md bg-foreground/[0.05] p-0.5">
+		<div role="radiogroup" aria-label="Mode" className="@container flex h-8 items-center gap-0.5 rounded-md bg-foreground/[0.05] p-0.5">
 			{options.map(({ value, label, Icon }) => {
 				const checked = value === mode;
 				return (
@@ -444,7 +451,8 @@ function ModeSwitch({ mode }: { mode: AppMode }) {
 							checked ? "bg-interactive-active text-foreground" : "hover:text-foreground",
 						)}
 					>
-						<Icon aria-hidden size={14} />
+						{/* The narrowest sidebar has room for the words only. */}
+						<Icon aria-hidden size={14} className="hidden @min-[190px]:block" />
 						{label}
 					</button>
 				);

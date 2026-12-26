@@ -14,11 +14,13 @@ use tokio::sync::{mpsc, oneshot};
 use crate::background::{self, Background};
 use crate::cli::{self, Claude, Event, Start};
 use crate::convert::{Converter, text_chunk};
+use crate::fence;
 use crate::settings::{
     self, EFFORT_CONFIG_ID, FAST_CONFIG_ID, MODE_CONFIG_ID, MODEL_CONFIG_ID, Settings,
     fast_off_explanation,
 };
 use crate::transcript;
+use crate::web;
 
 /// The ACP protocol version we speak.
 const PROTOCOL_VERSION: u64 = 1;
@@ -216,11 +218,19 @@ struct Session {
     id: String,
     cwd: PathBuf,
     executable: PathBuf,
-    /// A coding session or a plain chat (`_meta.orc.profile`).
+    /// A coding session, a plain chat or a bot (`_meta.orc.profile`).
     profile: cli::Profile,
+    /// Who a bot is (`_meta.orc.instructions`).
+    instructions: String,
     mcp_servers: Vec<cli::McpServer>,
+    /// The plugins' tools a bot uses without asking (`_meta.orc.allowedTools`).
+    allowed_tools: Vec<String>,
     /// The chat's attached files (`_meta.orc.filesDir`).
     files_dir: Option<PathBuf>,
+    /// A bot that reads private things through its plugins, or did before
+    /// (`_meta.orc.guardPages`): what it read stays in the conversation. The
+    /// user is asked about the web pages it opens (see [`web`]).
+    guard_pages: bool,
     conn: Arc<Conn>,
     state: Mutex<State>,
     /// One prompt at a time; later ones wait their turn.
@@ -234,14 +244,23 @@ impl Session {
         id: String,
         cwd: PathBuf,
         executable: PathBuf,
-        profile: cli::Profile,
+        meta: &Value,
         mcp_servers: Vec<cli::McpServer>,
-        files_dir: Option<PathBuf>,
         conn: Arc<Conn>,
     ) -> Arc<Self> {
+        let orc = &meta["orc"];
+        let profile = cli::Profile::from_meta(meta);
+        let mut converter = Converter::new(cwd.clone());
+        // Addresses the user wrote earlier in this conversation.
+        if profile == cli::Profile::Bot {
+            converter
+                .pages
+                .add_text(orc["given"].as_str().unwrap_or(""));
+        }
+        let has_plugins = mcp_servers.iter().any(|s| s.name != cli::ORC_SERVER);
         Arc::new(Self {
             state: Mutex::new(State {
-                converter: Converter::new(cwd.clone()),
+                converter,
                 turn: None,
                 claude: None,
                 asking: HashMap::new(),
@@ -255,9 +274,20 @@ impl Session {
             id,
             cwd,
             executable,
+            guard_pages: profile.is_bot() && (has_plugins || orc["guardPages"] == true),
             profile,
+            instructions: orc["instructions"].as_str().unwrap_or("").to_string(),
             mcp_servers,
-            files_dir,
+            allowed_tools: orc["allowedTools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect(),
+            files_dir: orc["filesDir"]
+                .as_str()
+                .filter(|d| Path::new(d).is_absolute())
+                .map(PathBuf::from),
             conn,
             prompting: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(0),
@@ -270,7 +300,7 @@ impl Session {
     }
 
     /// Whether the session may switch to `bypassPermissions`: never for a
-    /// plain chat (its tools only read the web). The launch flag and the
+    /// plain chat or a bot (what they may do is fixed). The launch flag and the
     /// modes offered both follow this, so they always agree.
     fn allow_bypass(&self) -> bool {
         self.profile == cli::Profile::Code && settings::allow_bypass()
@@ -280,10 +310,19 @@ impl Session {
     /// the user's own settings can allow Read everywhere, and then no
     /// permission is asked. So does every prompt, to be given its note: in the
     /// prompt itself it would show up in titles and in commands' arguments.
+    /// A bot's file tools come by to be kept to its folder.
     fn hooks(&self) -> Value {
         match self.profile {
             cli::Profile::Chat => json!({
                 "PreToolUse": [{ "matcher": "Read", "hookCallbackIds": [READ_HOOK] }],
+                "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
+            }),
+            cli::Profile::Bot | cli::Profile::BotTask => json!({
+                "PreToolUse": [
+                    { "matcher": fence::FILE_TOOLS, "hookCallbackIds": [FILE_HOOK] },
+                    { "matcher": "mcp__.*", "hookCallbackIds": [PLUGIN_HOOK] },
+                    { "matcher": "WebFetch", "hookCallbackIds": [WEB_HOOK] },
+                ],
                 "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
             }),
             cli::Profile::Code => json!({}),
@@ -299,6 +338,35 @@ impl Session {
                 input["file_path"]
                     .as_str()
                     .is_some_and(|p| is_inside(Path::new(p), dir))
+            })
+    }
+
+    /// Whether a bot's tool call is a file tool that keeps to its folder.
+    fn in_bot_folder(&self, tool: &str, input: &Value) -> bool {
+        self.profile.is_bot() && fence::allows(tool, input, &self.cwd, self.files_dir.as_deref())
+    }
+
+    /// Whether a tool call opens a web page that must be looked at first.
+    fn guards_page(&self, tool: &str) -> bool {
+        self.guard_pages && tool == "WebFetch"
+    }
+
+    fn knows_page(&self, input: &Value) -> bool {
+        let url = input["url"].as_str().unwrap_or("");
+        self.state().converter.pages.has(url)
+    }
+
+    /// Whether a bot's tool is one of a plugin's: a tool server of the session
+    /// other than orc's own. Those act on the world outside, so the user is
+    /// asked, but for the ones that only read.
+    fn is_plugin_tool(&self, tool: &str) -> bool {
+        self.profile.is_bot()
+            && self.mcp_servers.iter().any(|server| {
+                server.name != cli::ORC_SERVER
+                    && tool
+                        .strip_prefix("mcp__")
+                        .and_then(|rest| rest.strip_prefix(server.name.as_str()))
+                        .is_some_and(|rest| rest.starts_with("__"))
             })
     }
 
@@ -322,6 +390,8 @@ impl Session {
             profile: self.profile,
             mcp_servers: self.mcp_servers.clone(),
             files_dir: self.files_dir.clone(),
+            instructions: self.instructions.clone(),
+            guard_pages: self.guard_pages,
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
             RpcError::internal(format!(
@@ -550,19 +620,34 @@ impl Session {
 
     /// Replays the conversation from Claude Code's transcript (`session/load`).
     async fn replay(&self) {
-        let (cwd, id) = (self.cwd.clone(), self.id.clone());
-        let entries = tokio::task::spawn_blocking(move || {
-            transcript::find(&cwd, &id)
-                .map(|p| transcript::read(&p))
-                .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
+        let entries = self.transcript().await;
         let mut converter = Converter::new(self.cwd.clone());
         for entry in transcript::main_chain(&entries) {
             for update in converter.replay(entry) {
                 self.conn.update(&self.id, update);
             }
+        }
+    }
+
+    /// Every entry of Claude Code's transcript of this conversation.
+    async fn transcript(&self) -> Vec<Value> {
+        let (cwd, id) = (self.cwd.clone(), self.id.clone());
+        tokio::task::spawn_blocking(move || {
+            transcript::find(&cwd, &id)
+                .map(|p| transcript::read(&p))
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Takes the pages that searches found before this conversation was
+    /// reopened, so that they still open unasked.
+    async fn recall_searches(&self) {
+        let entries = self.transcript().await;
+        let mut state = self.state();
+        for result in transcript::searches(&entries) {
+            state.converter.pages.add_search(result);
         }
     }
 
@@ -866,6 +951,51 @@ impl Session {
             tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
             return;
         }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == PLUGIN_HOOK {
+            // Asked for whatever the user's own rules and permission mode say:
+            // those were made for coding.
+            let tool = request["input"]["tool_name"].as_str().unwrap_or("");
+            let answer = if self.is_plugin_tool(tool) {
+                let reads = self.allowed_tools.iter().any(|t| t == tool);
+                json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": if reads { "allow" } else { "ask" },
+                } })
+            } else {
+                json!({})
+            };
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == WEB_HOOK {
+            let input = &request["input"];
+            let answer = if self.guards_page(input["tool_name"].as_str().unwrap_or("")) {
+                let known = self.knows_page(&input["tool_input"]);
+                json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": if known { "allow" } else { "ask" },
+                } })
+            } else {
+                json!({})
+            };
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == FILE_HOOK {
+            let input = &request["input"];
+            let tool = input["tool_name"].as_str().unwrap_or("");
+            let mut answer = json!({ "hookEventName": "PreToolUse" });
+            // Allowed here, so no permission mode of the user's asks or refuses.
+            if self.in_bot_folder(tool, &input["tool_input"]) {
+                answer["permissionDecision"] = json!("allow");
+            } else {
+                answer["permissionDecision"] = json!("deny");
+                answer["permissionDecisionReason"] = json!(FILE_REFUSED);
+            }
+            let answer = json!({ "hookSpecificOutput": answer });
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
         if request["subtype"] == "hook_callback" && request["callback_id"] == PROMPT_HOOK {
             let context = self
                 .state()
@@ -916,6 +1046,35 @@ impl Session {
                 "message": READ_REFUSED,
                 "toolUseID": tool_use_id,
             }));
+        }
+        // What a bot may do is settled up front, but for what its plugins do:
+        // anything else that asks (a rule of the user's own, say) is refused.
+        if self.is_plugin_tool(name) && !self.allowed_tools.iter().any(|t| t == name) {
+            return self.ask_for_bot(name, name, input, &tool_use_id).await;
+        }
+        if self.guards_page(name) {
+            if self.knows_page(&input) {
+                return Ok(
+                    json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id }),
+                );
+            }
+            if let Some(site) = web::tool(input["url"].as_str().unwrap_or("")) {
+                return self.ask_for_bot(name, &site, input, &tool_use_id).await;
+            }
+        }
+        if self.profile.is_bot() && !self.is_plugin_tool(name) && !self.in_bot_folder(name, &input)
+        {
+            let message = if fence::is_file_tool(name) {
+                FILE_REFUSED
+            } else {
+                BOT_REFUSED
+            };
+            return Ok(json!({ "behavior": "deny", "message": message, "toolUseID": tool_use_id }));
+        }
+        if self.profile.is_bot() {
+            return Ok(
+                json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id }),
+            );
         }
         let (announce, tool_call) =
             self.state()
@@ -985,6 +1144,52 @@ impl Session {
         };
         result["toolUseID"] = json!(tool_use_id);
         Ok(result)
+    }
+
+    /// A bot's plugin tool or web page. The client is told which it is
+    /// (`_meta.orc.tool`: the tool, or the site), and remembers what is always
+    /// allowed: here every yes is for this once.
+    async fn ask_for_bot(
+        &self,
+        name: &str,
+        asked: &str,
+        input: Value,
+        tool_use_id: &str,
+    ) -> Result<Value, String> {
+        let (announce, tool_call) =
+            self.state()
+                .converter
+                .permission_tool_call(tool_use_id, name, &input);
+        if let Some(announce) = announce {
+            self.conn.update(&self.id, announce);
+        }
+        let answer = self
+            .conn
+            .request(
+                "session/request_permission",
+                json!({
+                    "sessionId": self.id,
+                    "toolCall": tool_call,
+                    "options": [
+                        { "kind": "allow_once", "name": "Allow", "optionId": "allow" },
+                        { "kind": "allow_always", "name": "Always allow", "optionId": "allow_always" },
+                        { "kind": "reject_once", "name": "Deny", "optionId": "reject" },
+                    ],
+                    "_meta": { "orc": { "tool": asked } },
+                }),
+            )
+            .await
+            .map_err(|e| format!("Tool use aborted: {}", e.message))?;
+        let outcome = &answer["outcome"];
+        if outcome["outcome"] != "selected" {
+            return Err("Tool use aborted".into());
+        }
+        Ok(match outcome["optionId"].as_str() {
+            Some("allow" | "allow_always") => {
+                json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id })
+            }
+            _ => json!({ "behavior": "deny", "message": PLUGIN_DENIED, "toolUseID": tool_use_id }),
+        })
     }
 
     /// `AskUserQuestion`: the questions go to the client in the permission
@@ -1110,6 +1315,14 @@ impl Session {
         {
             let mut state = self.state();
             state.converter.begin_turn();
+            // Only the user's own messages to a bot come with a note. A task's
+            // result does not, and what a task is told the bot wrote.
+            if self.profile == cli::Profile::Bot && context.is_some() {
+                for block in content.iter().filter(|b| b["type"] == "text") {
+                    let text = block["text"].as_str().unwrap_or("");
+                    state.converter.pages.add_text(text);
+                }
+            }
             state.turn = Some(Turn {
                 seq,
                 uuid: uuid.clone(),
@@ -1376,6 +1589,15 @@ fn prompt_content(blocks: &Value) -> Vec<Value> {
 const READ_HOOK: &str = "orc-read";
 /// ... and for the one that adds a prompt's note.
 const PROMPT_HOOK: &str = "orc-prompt";
+/// The hook that judges a bot's file tools.
+const FILE_HOOK: &str = "orc-file";
+/// ... and the one that has its plugins' tools ask.
+const PLUGIN_HOOK: &str = "orc-plugin";
+/// The PreToolUse hook callback for a bot's web pages.
+const WEB_HOOK: &str = "orc-web";
+const PLUGIN_DENIED: &str = "The user said no to this. Don't try it again in another way; go on without it, and say it was not done.";
+const FILE_REFUSED: &str = "Files can only be used in this bot's own folder (the working directory); files the user attached can be read too.";
+const BOT_REFUSED: &str = "Bots are not allowed to use this.";
 const READ_REFUSED: &str = "Only files the user attached to this chat can be read.";
 
 /// Whether `path` is a file in `dir`, also once links are followed. The names
@@ -1441,14 +1663,13 @@ impl Agent {
             id.clone(),
             cwd,
             self.config.executable()?,
-            cli::Profile::from_meta(&params["_meta"]),
+            &params["_meta"],
             cli::McpServer::from_params(params),
-            params["_meta"]["orc"]["filesDir"]
-                .as_str()
-                .filter(|d| Path::new(d).is_absolute())
-                .map(PathBuf::from),
             self.conn.clone(),
         );
+        if session.guard_pages && matches!(start, Start::Resume(_)) {
+            session.recall_searches().await;
+        }
         session.start(start).await?;
         let earlier = self
             .sessions
