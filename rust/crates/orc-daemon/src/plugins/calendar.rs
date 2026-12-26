@@ -474,6 +474,11 @@ impl Range {
                 if o.event.has_guests() {
                     line.push_str(", has guests");
                 }
+                if let Some(name) = o.event.unknown_zone() {
+                    line.push_str(&format!(
+                        ", in the timezone {name:?}, which orc does not know, so the time can be wrong"
+                    ));
+                }
                 if !source.id.is_empty() {
                     line.push_str(&format!(", id {}", source.id));
                 }
@@ -786,9 +791,10 @@ impl Account<'_> {
         Ok(files)
     }
 
-    /// The event a call names, its file and the file's version, once it is
-    /// clear that it is the one the user was asked about.
-    async fn event(&self, args: &Value) -> Result<(Url, String, String), String> {
+    /// The event a call names, its file and the file's version (if the server
+    /// has a dependable one), once it is clear that it is the one the user was
+    /// asked about.
+    async fn event(&self, args: &Value) -> Result<(Url, String, Option<String>), String> {
         let zone = ical::timezone(args)?;
         let (id, title) = (needed(args, "id")?, needed(args, "title")?);
         let start = ical::given(&needed(args, "start")?, zone)?;
@@ -831,9 +837,22 @@ impl Account<'_> {
                 span(starts, starts, zone)
             ));
         }
-        // Without a version another change could be lost unnoticed.
         let etag = reply.etag.filter(|e| !e.starts_with("W/"));
-        Ok((url, reply.text, etag.unwrap_or_else(|| "*".into())))
+        Ok((url, reply.text, etag))
+    }
+
+    /// The version that must still be there when the file `text` is replaced.
+    /// Where the server has none, the file is read once more, so that a change
+    /// made elsewhere is not lost unnoticed.
+    async fn version(&self, url: &Url, text: &str, etag: Option<String>) -> Result<String, String> {
+        if let Some(etag) = etag {
+            return Ok(etag);
+        }
+        let now = self.ask("GET", url, &[], String::new()).await?;
+        if !now.status.is_success() || now.text != text {
+            return Err(CHANGED.into());
+        }
+        Ok("*".into())
     }
 
     async fn create(&self, args: &Value) -> Result<String, String> {
@@ -903,12 +922,14 @@ impl Account<'_> {
         }
         let (url, text, etag) = self.event(args).await?;
         let file = ical::changed(&text, Utc::now(), lines);
+        let etag = self.version(&url, &text, etag).await?;
         self.put(&url, ("if-match", &etag), file).await?;
         Ok("Changed it.".into())
     }
 
     async fn delete(&self, args: &Value) -> Result<String, String> {
-        let (url, _, etag) = self.event(args).await?;
+        let (url, text, etag) = self.event(args).await?;
+        let etag = self.version(&url, &text, etag).await?;
         let headers = [("if-match", etag.as_str())];
         let reply = self.ask("DELETE", &url, &headers, String::new()).await?;
         done(&reply)?;
@@ -921,13 +942,13 @@ impl Account<'_> {
     }
 }
 
+const CHANGED: &str = "The event was changed meanwhile. List the events again.";
+
 /// Whether a change was made.
 fn done(reply: &Reply) -> Result<(), String> {
     match reply.status {
         status if status.is_success() => Ok(()),
-        StatusCode::PRECONDITION_FAILED => {
-            Err("The event was changed meanwhile. List the events again.".into())
-        }
+        StatusCode::PRECONDITION_FAILED => Err(CHANGED.into()),
         StatusCode::FORBIDDEN => Err("The user's account may not change that calendar.".into()),
         status => Err(format!("The calendar server answered {status}.")),
     }
@@ -1004,6 +1025,12 @@ mod tests {
                         thing(file, &format!("<C:calendar-data>{text}</C:calendar-data>"))
                     });
                     multistatus(&there.collect::<String>())
+                }
+                // Without a version, and edited elsewhere once it was read.
+                ("GET", _) if files.get(&path).is_some_and(|t| t.contains("X-WEAK")) => {
+                    let text = files[&path].clone();
+                    files.insert(path, text.replace("Bring card", "Bring money"));
+                    ([("etag", "W/\"1\"")], text).into_response()
                 }
                 ("GET", _) => match files.get(&path) {
                     Some(text) => ([("etag", "\"1\"")], text.clone()).into_response(),
@@ -1101,6 +1128,14 @@ mod tests {
             assert!(call("delete_event", this.clone()).await.is_err(), "{line}");
             *files.lock().unwrap() = plain;
         }
+        // What was changed elsewhere at that very moment is not lost.
+        for text in files.lock().unwrap().values_mut() {
+            *text = text.replace("END:VEVENT", "X-WEAK:1\r\nEND:VEVENT");
+        }
+        let gone = call("delete_event", this.clone()).await.unwrap_err();
+        assert_eq!(gone, CHANGED);
+        let list = call("list_events", days.clone()).await.unwrap();
+        assert!(list.contains("Bring money"), "{list}");
         call("delete_event", this).await.unwrap();
         assert_eq!(
             call("list_events", days).await.unwrap(),

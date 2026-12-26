@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_imap::Session;
+use async_imap::imap_proto::{MailboxDatum, Response, Status};
 use async_imap::types::{Fetch, Flag, NameAttribute};
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use futures_util::TryStreamExt;
@@ -19,7 +20,7 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use mail_parser::{Address, HeaderValue, Message, MessageParser, MimeHeaders};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::ring};
@@ -34,7 +35,7 @@ const TIMEOUT: Duration = Duration::from_secs(45);
 /// How long putting a copy of a sent mail away may take.
 const COPY_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 15_000 });
 /// A send that broke off can have gone through.
-const UNSURE: &str = "The server for sending did not answer in time, so the mail may or may not have been sent. Tell the user, and do not send it again unless they say so.";
+const UNSURE: &str = "The server for sending broke off before it said whether it took the mail, so the mail may or may not have been sent. Tell the user, and do not send it again unless they say so.";
 /// The most mails one search lists.
 const MAX_FOUND: usize = 30;
 /// The most of a mail that is fetched, attachments included.
@@ -161,6 +162,20 @@ fn server(text: &str, port: u16) -> Result<String, String> {
     Ok(format!("{host}:{port}"))
 }
 
+/// The servers of an account: those the user gave, else its provider's.
+/// Worked out anew each time and never stored, so that they follow the address.
+fn servers_of(settings: &Value) -> Result<(String, String), String> {
+    let text = |key: &str| word(settings, key).trim();
+    let domain = text("address").rsplit('@').next().unwrap_or("");
+    let known = servers(&domain.to_lowercase());
+    let pick = |given: &str, port: u16, known: Result<String, String>| match given {
+        "" => known,
+        given => server(given, port),
+    };
+    let imap = pick(text("imap"), 993, known.clone().map(|k| k.0))?;
+    Ok((imap, pick(text("smtp"), 587, known.map(|k| k.1))?))
+}
+
 fn parts(server: &str) -> (&str, u16) {
     let (host, port) = server.split_once(':').unwrap_or((server, "0"));
     (host, port.parse().unwrap_or(0))
@@ -234,20 +249,18 @@ impl Plugin for EmailPlugin {
     fn check(&self, settings: &Value) -> Result<Value, String> {
         let text = |key: &str| word(settings, key).trim();
         let address = text("address");
-        let mailbox: lettre::Address = address
-            .parse()
-            .map_err(|_| format!("{address:?} is not an email address."))?;
+        if address.parse::<lettre::Address>().is_err() {
+            return Err(format!("{address:?} is not an email address."));
+        }
         let password = text("password");
         if password.is_empty() {
             return Err("The password is missing.".into());
         }
-        let known = servers(&mailbox.domain().to_lowercase());
-        let pick = |given: &str, port: u16, known: Result<String, String>| match given {
-            "" => known,
-            given => server(given, port),
+        let (imap, smtp) = servers_of(settings)?;
+        let given = |key: &str, server: &str| match text(key) {
+            "" => String::new(),
+            _ => server.to_string(),
         };
-        let imap = pick(text("imap"), 993, known.clone().map(|k| k.0))?;
-        let smtp = pick(text("smtp"), 587, known.map(|k| k.1))?;
         let plain = |t: &str| !t.chars().any(char::is_control);
         if !plain(password) || !plain(text("name")) || !plain(text("user")) {
             return Err("That has something in it that cannot be typed.".into());
@@ -259,7 +272,7 @@ impl Plugin for EmailPlugin {
         };
         Ok(json!({
             "address": address, "password": password, "name": text("name"),
-            "imap": imap, "smtp": smtp, "user": text("user"),
+            "imap": given("imap", &imap), "smtp": given("smtp", &smtp), "user": text("user"),
         }))
     }
 
@@ -396,7 +409,8 @@ impl<'a> Account<'a> {
     }
 
     async fn sign_in(&self) -> Result<Mail, String> {
-        let (host, port) = parts(word(self.0, "imap"));
+        let (imap, _) = servers_of(self.0)?;
+        let (host, port) = parts(&imap);
         let plain = TcpStream::connect((host, port))
             .await
             .map_err(|e| format!("Could not reach {host}: {e}"))?;
@@ -416,7 +430,8 @@ impl<'a> Account<'a> {
     }
 
     fn sender(&self) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
-        let (host, port) = parts(word(self.0, "smtp"));
+        let (_, smtp) = servers_of(self.0)?;
+        let (host, port) = parts(&smtp);
         type Smtp = AsyncSmtpTransport<Tokio1Executor>;
         let builder = match port {
             465 => Smtp::relay(host),
@@ -485,13 +500,20 @@ impl<'a> Account<'a> {
         })
         .await?;
         let sender = self.sender()?;
+        let (_, smtp) = servers_of(self.0)?;
         tokio::time::timeout(TIMEOUT, sender.send(letter.clone()))
             .await
             .map_err(|_| UNSURE)?
-            .map_err(|e| not_sent(&e))?;
+            .map_err(|e| {
+                if unsure(&e) {
+                    UNSURE.into()
+                } else {
+                    not_sent(&e)
+                }
+            })?;
         // From here on it is sent: whatever else fails must not look like it was not.
         let copy = async {
-            let kept = parts(word(self.0, "smtp")).0 == "smtp.gmail.com"
+            let kept = parts(&smtp).0 == "smtp.gmail.com"
                 || keep(&mut mail, NameAttribute::Sent, r"(\Seen)", &letter)
                     .await
                     .is_ok();
@@ -512,10 +534,34 @@ impl<'a> Account<'a> {
     }
 }
 
+/// Whether a send broke off where the server can have taken the mail: not
+/// when it said no, or was never reached.
+fn unsure(e: &lettre::transport::smtp::Error) -> bool {
+    use std::io::ErrorKind::*;
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                TimedOut
+                    | ConnectionReset
+                    | ConnectionAborted
+                    | BrokenPipe
+                    | UnexpectedEof
+                    | NotConnected
+                    | NetworkDown
+            );
+        }
+        source = cause.source();
+    }
+    // An answer that was cut short, or none.
+    e.is_response()
+}
+
 fn not_sent(e: &lettre::transport::smtp::Error) -> String {
     let code = e.status().map(|c| c.to_string()).unwrap_or_default();
     if e.is_timeout() {
-        return UNSURE.into();
+        return "The server for sending did not answer in time.".into();
     }
     if matches!(code.as_str(), "534" | "535") {
         return "The server for sending does not accept the address and password.".into();
@@ -675,10 +721,56 @@ async fn keep(
 
 // ── Mails ───────────────────────────────────────────────────────────────────
 
-/// Text as a search has it, in quotes.
+/// Text as a search has it: in quotes, or where it has letters that quotes
+/// cannot hold, its length and then the text on a line of its own.
 fn quoted(text: &str) -> String {
     let plain = text.replace(|c: char| c.is_control(), " ");
+    if !plain.is_ascii() {
+        return format!("{{{}}}\r\n{plain}", plain.len());
+    }
     format!("\"{}\"", plain.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The mails a [`query`] finds. The server says when it wants the next line of one.
+async fn numbers(mail: &mut Mail, query: &str) -> Result<Vec<u32>, String> {
+    let mut lines = query.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let command = mail.run_command(format!("UID SEARCH {first}")).await;
+    let command = command.map_err(failed)?;
+    let mut found = Vec::new();
+    loop {
+        let answer = mail.read_response().await.map_err(|e| e.to_string())?;
+        let answer = answer.ok_or("The mail server hung up.")?;
+        match answer.parsed() {
+            Response::Continue(_) => {
+                let Some(line) = lines.next() else { continue };
+                let wire = mail.get_mut();
+                let sent = async {
+                    wire.write_all(format!("{line}\r\n").as_bytes()).await?;
+                    wire.flush().await
+                };
+                sent.await.map_err(|e: std::io::Error| e.to_string())?;
+            }
+            Response::MailboxData(MailboxDatum::Search(ids)) => found.extend(ids),
+            Response::Done {
+                tag,
+                status,
+                outcome,
+            } if *tag == command => {
+                return match status {
+                    Status::Ok => Ok(found),
+                    _ => Err(format!(
+                        "The mail server did not do it: {}",
+                        cut(
+                            outcome.information.as_deref().unwrap_or("no reason given"),
+                            300
+                        )
+                    )),
+                };
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What to ask the server for.
@@ -711,8 +803,7 @@ async fn search(mail: &mut Mail, args: &Value) -> Result<String, String> {
     let folder = folder(mail, word(args, "folder").trim()).await?;
     let query = query(args)?;
     mail.examine(&folder).await.map_err(failed)?;
-    let found = mail.uid_search(&query).await.map_err(failed)?;
-    let mut found: Vec<u32> = found.into_iter().collect();
+    let mut found = numbers(mail, &query).await?;
     if found.is_empty() {
         return Ok("Nothing found.".into());
     }
@@ -884,12 +975,19 @@ mod tests {
             EmailPlugin.check(&settings)
         };
         let gmail = check(json!({})).unwrap();
-        assert_eq!(gmail["imap"], "imap.gmail.com:993");
+        assert_eq!(servers_of(&gmail).unwrap().0, "imap.gmail.com:993");
+        // The next address has servers of its own, which get its password.
+        let mut next = gmail.clone();
+        next["address"] = json!("kim@fastmail.com");
+        let next = servers_of(&EmailPlugin.check(&next).unwrap()).unwrap();
+        assert_eq!(next.0, "imap.fastmail.com:993");
+        assert_eq!(next.1, "smtp.fastmail.com:465");
         assert_eq!(gmail["password"], "abcdefgh");
         let own = check(json!({ "address": "kim@Example.org", "smtp": "mail.example.org" }));
         let own = own.unwrap();
-        assert_eq!(own["imap"], "imap.example.org:993");
+        assert_eq!(own["imap"], "");
         assert_eq!(own["smtp"], "mail.example.org:587");
+        assert_eq!(servers_of(&own).unwrap().0, "imap.example.org:993");
         assert_eq!(own["password"], "abcd efgh");
         for bad in [
             json!({ "address": "kim" }),
@@ -906,6 +1004,8 @@ mod tests {
         assert!(check(own).is_ok());
     }
 
+    const HANG_UP: &str = "hang up";
+
     /// Answers each line with what `reply` makes of it; an empty answer is none.
     async fn server(greeting: &'static str, reply: fn(&str) -> String) -> u16 {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -917,7 +1017,8 @@ mod tests {
             write.write_all(greeting.as_bytes()).await.unwrap();
             let mut lines = BufReader::new(read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if write.write_all(reply(&line).as_bytes()).await.is_err() {
+                let reply = reply(&line);
+                if reply == HANG_UP || write.write_all(reply.as_bytes()).await.is_err() {
                     return;
                 }
             }
@@ -955,6 +1056,74 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_send_that_breaks_off_can_have_gone_through() {
+        let settings = |imap: u16, smtp: u16| {
+            json!({ "address": "me@a.org", "password": "x",
+                "imap": format!("127.0.0.1:{imap}"), "smtp": format!("127.0.0.1:{smtp}") })
+        };
+        let imap = || {
+            server("* OK hi\r\n", |line| match line.split_once(' ') {
+                Some((tag, _)) => format!("{tag} OK in\r\n"),
+                None => String::new(),
+            })
+        };
+        fn hello(line: &str) -> &'static str {
+            match line.split(' ').next().unwrap_or("") {
+                "EHLO" => "250-hi\r\n250 AUTH PLAIN\r\n",
+                "AUTH" => "235 in\r\n",
+                "MAIL" | "RCPT" => "250 ok\r\n",
+                "DATA" => "354 go\r\n",
+                "QUIT" => "221 bye\r\n",
+                _ => "",
+            }
+        }
+        let args = json!({ "to": "kim@a.org", "subject": "Hi", "body": "Hello" });
+        // It hangs up once it has the mail.
+        let smtp = server("220 hi\r\n", |line| match line {
+            "." => HANG_UP.into(),
+            _ => hello(line).into(),
+        });
+        let settings_ = settings(imap().await, smtp.await);
+        let said = EmailPlugin.call(&settings_, "send_mail", &args).await;
+        assert_eq!(said, Err(UNSURE.into()));
+        // It says no, or is not there.
+        let smtp = server("220 hi\r\n", |line| match line {
+            "." => "554 spam\r\n".into(),
+            _ => hello(line).into(),
+        });
+        for smtp in [smtp.await, 1] {
+            let settings = settings(imap().await, smtp);
+            let said = EmailPlugin.call(&settings, "send_mail", &args).await;
+            assert!(said.unwrap_err().contains("did not take it"), "{smtp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_sends_other_letters_as_they_must_be() {
+        // Answers only what is right to the letter.
+        let imap = server("* OK hi\r\n", |line| {
+            let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
+            if rest.starts_with("UID SEARCH") {
+                assert_eq!(rest, "UID SEARCH CHARSET UTF-8 TEXT {5}");
+                return "+ go\r\n".into();
+            }
+            match line {
+                "möte SUBJECT {3}" => "* 3 EXISTS\r\n+ go\r\n".into(),
+                "på UNSEEN" => "* SEARCH 4 7\r\nA0002 OK done\r\n".into(),
+                _ => format!("{tag} OK in\r\n"),
+            }
+        })
+        .await;
+        let settings = json!({ "address": "me@a.org", "password": "x",
+            "imap": format!("127.0.0.1:{imap}") });
+        let account = Account(&settings);
+        let mut mail = account.sign_in().await.unwrap();
+        let args = json!({ "text": "möte", "subject": "på", "unread": "yes" });
+        let found = numbers(&mut mail, &query(&args).unwrap()).await;
+        assert_eq!(found, Ok(vec![4, 7]));
+    }
+
     #[test]
     fn a_search_stays_a_search() {
         let q = |args: Value| query(&args).unwrap();
@@ -969,7 +1138,7 @@ mod tests {
         );
         assert_eq!(
             q(json!({ "subject": "möte" })),
-            "CHARSET UTF-8 SUBJECT \"möte\""
+            "CHARSET UTF-8 SUBJECT {5}\r\nmöte"
         );
         assert!(query(&json!({ "since": "monday" })).is_err());
     }

@@ -554,10 +554,21 @@ impl Sessions {
         }
         let me = self.me.clone();
         let id = session.id.clone();
+        let (renewing, renewed) = (self.me.clone(), session.id.clone());
         self.spawn_task(chat::task(
             session.id.clone(),
             self.store.clone(),
-            self.agent_launch(session, &session.permission_mode),
+            chat::Launch {
+                first: self.agent_launch(session, &session.permission_mode),
+                renew: Box::new(move || {
+                    let (me, id) = (renewing.clone(), renewed.clone());
+                    Box::pin(async move {
+                        let me = me.upgrade()?;
+                        let session = me.load(&id).await.ok()?;
+                        Some(me.agent_launch(&session, &session.permission_mode))
+                    })
+                }),
+            },
             resume,
             first_turn,
             rx,
@@ -1602,13 +1613,12 @@ impl Sessions {
     }
 
     /// Has a running agent started again, between turns, with the session as
-    /// it is stored now (its instructions changed). Nothing to do for one
+    /// it is stored then (its instructions changed). Nothing to do for one
     /// that is not running.
     pub(crate) async fn relaunch(&self, id: &str) -> Result<(), ApiError> {
-        let session = self.load(id).await?;
+        self.load(id).await?;
         if let Some(sender) = self.sender(id) {
-            let agent = self.agent_launch(&session, &session.permission_mode);
-            let _ = sender.send(Command::Relaunch { agent });
+            let _ = sender.send(Command::Relaunch);
         }
         Ok(())
     }

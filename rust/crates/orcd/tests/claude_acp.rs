@@ -602,3 +602,76 @@ async fn a_bots_plugin_asks() {
         agent.stop().await;
     }
 }
+
+/// A bot that has a plugin opens the pages a search found or the user wrote
+/// of; any other could carry what it read away, so the user is asked.
+#[tokio::test]
+async fn a_bot_with_a_plugin_asks_for_pages() {
+    let config = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let made = "WebFetch(domain:made.example)";
+    let given = "WebFetch(domain:given.example)";
+    for (profile, note, expected, said) in [
+        ("bot", true, vec![made], "Yes. Yes. No. "),
+        // Not written by the user: a task's result, and what a task is told.
+        ("bot", false, vec![given, made], "Yes. No. No. "),
+        ("botTask", true, vec![given, made], "Yes. No. No. "),
+    ] {
+        let mut agent = Agent::start(config.path());
+        agent
+            .call(
+                "initialize",
+                json!({ "protocolVersion": 1, "clientCapabilities": {} }),
+            )
+            .await;
+        let opened = agent
+            .call(
+                "session/new",
+                json!({
+                    "cwd": work.path().to_string_lossy(),
+                    "mcpServers": [{ "name": "notes", "command": "notes", "args": [], "env": [] }],
+                    "_meta": { "orc": { "profile": profile } },
+                }),
+            )
+            .await;
+        let mut params = json!({ "sessionId": opened["result"]["sessionId"],
+            "prompt": [{ "type": "text", "text": "browse given.example" }] });
+        if note {
+            params["_meta"] = json!({ "orc": { "context": "Sent now." } });
+        }
+        let prompt =
+            json!({ "jsonrpc": "2.0", "id": 99, "method": "session/prompt", "params": params });
+        agent
+            .stdin
+            .write_all(format!("{prompt}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut asked = Vec::new();
+        loop {
+            let message = agent.read().await;
+            if message["method"] == "session/request_permission" {
+                let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": {
+                    "outcome": { "outcome": "selected", "optionId": "reject" } } });
+                agent
+                    .stdin
+                    .write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+                asked.push(message["params"]["_meta"]["orc"]["tool"].clone());
+            } else if message["id"] == 99 {
+                break;
+            } else {
+                agent.seen.push(message);
+            }
+        }
+        assert_eq!(asked, expected, "{profile} {note}");
+        let text: String = agent
+            .take_updates()
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+            .filter_map(|u| u["content"]["text"].as_str())
+            .collect();
+        assert_eq!(text, said, "{profile} {note}");
+        agent.stop().await;
+    }
+}

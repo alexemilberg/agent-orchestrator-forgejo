@@ -26,6 +26,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -80,11 +81,10 @@ pub enum Command {
         change: Change,
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
-    /// Restarts the agent with `agent` as soon as no turn runs, before what
-    /// waits, and reopens the conversation.
-    Relaunch {
-        agent: AgentLaunch,
-    },
+    /// Restarts the agent as soon as no turn runs, before what waits, and
+    /// reopens the conversation. It is launched as the session is then: what
+    /// a bot is told can change until the turn's end.
+    Relaunch,
     Terminate {
         reply: oneshot::Sender<()>,
     },
@@ -130,6 +130,17 @@ pub struct AgentLaunch {
     pub mcp_servers: Vec<McpServer>,
 }
 
+/// How the agent is launched as its session is stored now; `None` if that
+/// cannot be read.
+pub type Renew =
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Option<AgentLaunch>> + Send>> + Send + Sync>;
+
+/// How the chat's agent is started, now and when it is started anew.
+pub struct Launch {
+    pub first: AgentLaunch,
+    pub renew: Renew,
+}
+
 /// The chat's task, for the caller to spawn. With `resume`, the agent reopens
 /// that earlier conversation (its provider session id) instead of starting a
 /// new one. `on_exit` runs once the agent is gone; afterwards the task answers
@@ -139,7 +150,7 @@ pub struct AgentLaunch {
 pub fn task(
     session_id: String,
     store: Store,
-    agent: AgentLaunch,
+    agent: Launch,
     resume: Option<String>,
     first_turn: Option<(String, Prompt)>,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -150,7 +161,8 @@ pub fn task(
         spec: launch,
         session_meta,
         mcp_servers,
-    } = agent;
+    } = agent.first;
+    let renew = agent.renew;
     let actor = Actor {
         session_id,
         store,
@@ -165,7 +177,8 @@ pub fn task(
         running: None,
         approvals: HashMap::new(),
         catalog: Vec::new(),
-        relaunch: None,
+        renew,
+        relaunch: false,
         dirty: false,
     };
     actor.run(launch, commands, on_exit)
@@ -211,8 +224,9 @@ struct Actor {
     approvals: HashMap<String, Approval>,
     /// The agent's settings catalog, as it last reported it.
     catalog: Vec<ConfigOption>,
-    /// The agent to go on with once the running turn has ended.
-    relaunch: Option<AgentLaunch>,
+    renew: Renew,
+    /// Launch the agent anew once the running turn has ended.
+    relaunch: bool,
     /// Written but not yet announced.
     dirty: bool,
 }
@@ -428,7 +442,8 @@ impl Actor {
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             if self.running.is_none()
-                && let Some(agent) = self.relaunch.take()
+                && std::mem::take(&mut self.relaunch)
+                && let Some(agent) = (self.renew)().await
             {
                 if let Err(message) = self.restart(process, agent, Change::default()).await {
                     self.fail_start(&message).await;
@@ -485,7 +500,7 @@ impl Actor {
                         }
                     }
                 }
-                Next::Command(Some(Command::Relaunch { agent })) => self.relaunch = Some(agent),
+                Next::Command(Some(Command::Relaunch)) => self.relaunch = true,
                 Next::Command(Some(command)) => self.command(command).await,
                 Next::Command(None) => {
                     process.kill().await;
@@ -663,7 +678,7 @@ impl Actor {
                 let _ = reply.send(Err(driver_unavailable()));
             }
             // The next message starts it anew anyway.
-            Command::Relaunch { .. } => {}
+            Command::Relaunch => {}
             Command::Terminate { reply } => {
                 let id = self.session_id.clone();
                 self.commit(move |c| {
@@ -886,7 +901,7 @@ impl Actor {
                 let _ = reply.send(Err(driver_unavailable()));
             }
             // Handled in `serve`, which owns the process.
-            Command::Relaunch { .. } => {}
+            Command::Relaunch => {}
             Command::Terminate { reply } => {
                 // Handled in `serve`, which owns the process.
                 let _ = reply.send(());

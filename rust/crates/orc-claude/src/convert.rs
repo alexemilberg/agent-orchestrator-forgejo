@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use crate::tools;
+use crate::web::Pages;
 
 /// The context window assumed until Claude Code says otherwise.
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
@@ -82,6 +83,8 @@ pub struct Converter {
     /// Background launches seen since the session last took them: the
     /// command and the result's text (which names the task and its output).
     pub launches: Vec<(Option<String>, String)>,
+    /// The web pages the user wrote of or a search found.
+    pub pages: Pages,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +115,7 @@ impl Converter {
             tasks: Vec::new(),
             entered_plan_mode: false,
             launches: Vec::new(),
+            pages: Pages::default(),
         }
     }
 
@@ -405,6 +409,9 @@ impl Converter {
                 && self.apply_task(&name, &input, block, structured)
             {
                 out.push(json!({ "sessionUpdate": "plan", "entries": self.plan_entries() }));
+            }
+            if status == "completed" && name == "WebSearch" {
+                self.pages.add_search(structured);
             }
             if name == "Bash" && input["run_in_background"] == true {
                 let text = match &block["content"] {

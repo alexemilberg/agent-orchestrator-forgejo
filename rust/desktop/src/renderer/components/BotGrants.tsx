@@ -17,7 +17,7 @@ export function BotGrants({ bot, state }: { bot: Bot; state: BotGrantsState }) {
 	};
 	return (
 		<div className="flex flex-col gap-3">
-			<p className="m-0 text-label text-muted-foreground">{bot.name} asks before it changes anything outside orc. What you answered with Always allow is listed here.</p>
+			<p className="m-0 text-label text-muted-foreground">{bot.name} asks before it changes anything outside orc and, once it has a plugin, before it opens a web page that neither you nor a search gave it. What you answered with Always allow is listed here.</p>
 			{failed ?? error ? (
 				<p role="alert" className="m-0 text-label text-destructive">
 					{failed ?? error}

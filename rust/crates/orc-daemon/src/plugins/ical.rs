@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Days, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Days, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 
@@ -13,6 +13,7 @@ use super::repos::needed;
 const MAX_REPEATS: u16 = 1000;
 
 /// A line of a calendar: `DTSTART;TZID=Europe/Stockholm:20261226T140000`.
+#[derive(Clone)]
 struct Prop {
     name: String,
     params: Vec<(String, String)>,
@@ -73,53 +74,161 @@ fn local(wall: NaiveDateTime, zone: Tz) -> DateTime<Tz> {
         .unwrap_or_else(|| zone.from_utc_datetime(&wall))
 }
 
+/// Windows' names for timezones, which Outlook uses, and what they are.
+const WINDOWS: &[(&str, &str)] = &[
+    ("Dateline Standard Time", "Etc/GMT+12"),
+    ("UTC-11", "Etc/GMT+11"),
+    ("Aleutian Standard Time", "America/Adak"),
+    ("Hawaiian Standard Time", "Pacific/Honolulu"),
+    ("Marquesas Standard Time", "Pacific/Marquesas"),
+    ("Alaskan Standard Time", "America/Anchorage"),
+    ("UTC-09", "Etc/GMT+9"),
+    ("Pacific Standard Time (Mexico)", "America/Tijuana"),
+    ("UTC-08", "Etc/GMT+8"),
+    ("Pacific Standard Time", "America/Los_Angeles"),
+    ("US Mountain Standard Time", "America/Phoenix"),
+    ("Mountain Standard Time (Mexico)", "America/Mazatlan"),
+    ("Mountain Standard Time", "America/Denver"),
+    ("Yukon Standard Time", "America/Whitehorse"),
+    ("Central America Standard Time", "America/Guatemala"),
+    ("Central Standard Time", "America/Chicago"),
+    ("Easter Island Standard Time", "Pacific/Easter"),
+    ("Central Standard Time (Mexico)", "America/Mexico_City"),
+    ("Canada Central Standard Time", "America/Regina"),
+    ("SA Pacific Standard Time", "America/Bogota"),
+    ("Eastern Standard Time (Mexico)", "America/Cancun"),
+    ("Eastern Standard Time", "America/New_York"),
+    ("Haiti Standard Time", "America/Port-au-Prince"),
+    ("Cuba Standard Time", "America/Havana"),
+    ("US Eastern Standard Time", "America/Indianapolis"),
+    ("Turks And Caicos Standard Time", "America/Grand_Turk"),
+    ("Paraguay Standard Time", "America/Asuncion"),
+    ("Atlantic Standard Time", "America/Halifax"),
+    ("Venezuela Standard Time", "America/Caracas"),
+    ("Central Brazilian Standard Time", "America/Cuiaba"),
+    ("SA Western Standard Time", "America/La_Paz"),
+    ("Pacific SA Standard Time", "America/Santiago"),
+    ("Newfoundland Standard Time", "America/St_Johns"),
+    ("Tocantins Standard Time", "America/Araguaina"),
+    ("E. South America Standard Time", "America/Sao_Paulo"),
+    ("SA Eastern Standard Time", "America/Cayenne"),
+    ("Argentina Standard Time", "America/Buenos_Aires"),
+    ("Greenland Standard Time", "America/Godthab"),
+    ("Montevideo Standard Time", "America/Montevideo"),
+    ("Magallanes Standard Time", "America/Punta_Arenas"),
+    ("Saint Pierre Standard Time", "America/Miquelon"),
+    ("Bahia Standard Time", "America/Bahia"),
+    ("UTC-02", "Etc/GMT+2"),
+    ("Azores Standard Time", "Atlantic/Azores"),
+    ("Cape Verde Standard Time", "Atlantic/Cape_Verde"),
+    ("Coordinated Universal Time", "UTC"),
+    ("GMT Standard Time", "Europe/London"),
+    ("Greenwich Standard Time", "Atlantic/Reykjavik"),
+    ("Sao Tome Standard Time", "Africa/Sao_Tome"),
+    ("Morocco Standard Time", "Africa/Casablanca"),
+    ("W. Europe Standard Time", "Europe/Berlin"),
+    ("Central Europe Standard Time", "Europe/Budapest"),
+    ("Romance Standard Time", "Europe/Paris"),
+    ("Central European Standard Time", "Europe/Warsaw"),
+    ("W. Central Africa Standard Time", "Africa/Lagos"),
+    ("Jordan Standard Time", "Asia/Amman"),
+    ("GTB Standard Time", "Europe/Bucharest"),
+    ("Middle East Standard Time", "Asia/Beirut"),
+    ("Egypt Standard Time", "Africa/Cairo"),
+    ("E. Europe Standard Time", "Europe/Chisinau"),
+    ("Syria Standard Time", "Asia/Damascus"),
+    ("West Bank Standard Time", "Asia/Hebron"),
+    ("South Africa Standard Time", "Africa/Johannesburg"),
+    ("FLE Standard Time", "Europe/Kiev"),
+    ("Israel Standard Time", "Asia/Jerusalem"),
+    ("South Sudan Standard Time", "Africa/Juba"),
+    ("Kaliningrad Standard Time", "Europe/Kaliningrad"),
+    ("Sudan Standard Time", "Africa/Khartoum"),
+    ("Libya Standard Time", "Africa/Tripoli"),
+    ("Namibia Standard Time", "Africa/Windhoek"),
+    ("Arabic Standard Time", "Asia/Baghdad"),
+    ("Turkey Standard Time", "Europe/Istanbul"),
+    ("Arab Standard Time", "Asia/Riyadh"),
+    ("Belarus Standard Time", "Europe/Minsk"),
+    ("Russian Standard Time", "Europe/Moscow"),
+    ("E. Africa Standard Time", "Africa/Nairobi"),
+    ("Iran Standard Time", "Asia/Tehran"),
+    ("Arabian Standard Time", "Asia/Dubai"),
+    ("Astrakhan Standard Time", "Europe/Astrakhan"),
+    ("Azerbaijan Standard Time", "Asia/Baku"),
+    ("Russia Time Zone 3", "Europe/Samara"),
+    ("Mauritius Standard Time", "Indian/Mauritius"),
+    ("Saratov Standard Time", "Europe/Saratov"),
+    ("Georgian Standard Time", "Asia/Tbilisi"),
+    ("Volgograd Standard Time", "Europe/Volgograd"),
+    ("Caucasus Standard Time", "Asia/Yerevan"),
+    ("Afghanistan Standard Time", "Asia/Kabul"),
+    ("West Asia Standard Time", "Asia/Tashkent"),
+    ("Ekaterinburg Standard Time", "Asia/Yekaterinburg"),
+    ("Pakistan Standard Time", "Asia/Karachi"),
+    ("Qyzylorda Standard Time", "Asia/Qyzylorda"),
+    ("India Standard Time", "Asia/Kolkata"),
+    ("Sri Lanka Standard Time", "Asia/Colombo"),
+    ("Nepal Standard Time", "Asia/Kathmandu"),
+    ("Central Asia Standard Time", "Asia/Bishkek"),
+    ("Bangladesh Standard Time", "Asia/Dhaka"),
+    ("Omsk Standard Time", "Asia/Omsk"),
+    ("Myanmar Standard Time", "Asia/Rangoon"),
+    ("SE Asia Standard Time", "Asia/Bangkok"),
+    ("Altai Standard Time", "Asia/Barnaul"),
+    ("W. Mongolia Standard Time", "Asia/Hovd"),
+    ("North Asia Standard Time", "Asia/Krasnoyarsk"),
+    ("N. Central Asia Standard Time", "Asia/Novosibirsk"),
+    ("Tomsk Standard Time", "Asia/Tomsk"),
+    ("China Standard Time", "Asia/Shanghai"),
+    ("North Asia East Standard Time", "Asia/Irkutsk"),
+    ("Singapore Standard Time", "Asia/Singapore"),
+    ("W. Australia Standard Time", "Australia/Perth"),
+    ("Taipei Standard Time", "Asia/Taipei"),
+    ("Ulaanbaatar Standard Time", "Asia/Ulaanbaatar"),
+    ("Aus Central W. Standard Time", "Australia/Eucla"),
+    ("Transbaikal Standard Time", "Asia/Chita"),
+    ("Tokyo Standard Time", "Asia/Tokyo"),
+    ("North Korea Standard Time", "Asia/Pyongyang"),
+    ("Korea Standard Time", "Asia/Seoul"),
+    ("Yakutsk Standard Time", "Asia/Yakutsk"),
+    ("Cen. Australia Standard Time", "Australia/Adelaide"),
+    ("AUS Central Standard Time", "Australia/Darwin"),
+    ("E. Australia Standard Time", "Australia/Brisbane"),
+    ("AUS Eastern Standard Time", "Australia/Sydney"),
+    ("West Pacific Standard Time", "Pacific/Port_Moresby"),
+    ("Tasmania Standard Time", "Australia/Hobart"),
+    ("Vladivostok Standard Time", "Asia/Vladivostok"),
+    ("Lord Howe Standard Time", "Australia/Lord_Howe"),
+    ("Bougainville Standard Time", "Pacific/Bougainville"),
+    ("Russia Time Zone 10", "Asia/Srednekolymsk"),
+    ("Magadan Standard Time", "Asia/Magadan"),
+    ("Norfolk Standard Time", "Pacific/Norfolk"),
+    ("Sakhalin Standard Time", "Asia/Sakhalin"),
+    ("Central Pacific Standard Time", "Pacific/Guadalcanal"),
+    ("Russia Time Zone 11", "Asia/Kamchatka"),
+    ("New Zealand Standard Time", "Pacific/Auckland"),
+    ("UTC+12", "Etc/GMT-12"),
+    ("Fiji Standard Time", "Pacific/Fiji"),
+    ("Chatham Islands Standard Time", "Pacific/Chatham"),
+    ("UTC+13", "Etc/GMT-13"),
+    ("Tonga Standard Time", "Pacific/Tongatapu"),
+    ("Samoa Standard Time", "Pacific/Apia"),
+    ("Line Islands Standard Time", "Pacific/Kiritimati"),
+];
+
 /// The timezone a calendar names, also as Outlook and some others do.
 fn zone_named(name: &str) -> Option<Tz> {
     if let Ok(tz) = name.parse() {
         return Some(tz);
     }
-    let windows = match name {
-        "GMT Standard Time" => "Europe/London",
-        "Greenwich Standard Time" => "Atlantic/Reykjavik",
-        "W. Europe Standard Time" => "Europe/Berlin",
-        "Romance Standard Time" => "Europe/Paris",
-        "Central Europe Standard Time" => "Europe/Budapest",
-        "Central European Standard Time" => "Europe/Warsaw",
-        "FLE Standard Time" => "Europe/Kiev",
-        "GTB Standard Time" => "Europe/Bucharest",
-        "E. Europe Standard Time" => "Europe/Chisinau",
-        "Turkey Standard Time" => "Europe/Istanbul",
-        "Russian Standard Time" => "Europe/Moscow",
-        "Israel Standard Time" => "Asia/Jerusalem",
-        "South Africa Standard Time" => "Africa/Johannesburg",
-        "Arabian Standard Time" => "Asia/Dubai",
-        "India Standard Time" => "Asia/Kolkata",
-        "SE Asia Standard Time" => "Asia/Bangkok",
-        "China Standard Time" => "Asia/Shanghai",
-        "Singapore Standard Time" => "Asia/Singapore",
-        "Tokyo Standard Time" => "Asia/Tokyo",
-        "Korea Standard Time" => "Asia/Seoul",
-        "AUS Eastern Standard Time" => "Australia/Sydney",
-        "E. Australia Standard Time" => "Australia/Brisbane",
-        "New Zealand Standard Time" => "Pacific/Auckland",
-        "Atlantic Standard Time" => "America/Halifax",
-        "Eastern Standard Time" => "America/New_York",
-        "Central Standard Time" => "America/Chicago",
-        "Mountain Standard Time" => "America/Denver",
-        "US Mountain Standard Time" => "America/Phoenix",
-        "Pacific Standard Time" => "America/Los_Angeles",
-        "Alaskan Standard Time" => "America/Anchorage",
-        "Hawaiian Standard Time" => "Pacific/Honolulu",
-        "E. South America Standard Time" => "America/Sao_Paulo",
-        "Argentina Standard Time" => "America/Buenos_Aires",
-        _ => {
-            // `/example.org/20260101/Europe/Stockholm`
-            let mut parts = name.rsplit('/');
-            let (city, area) = (parts.next()?, parts.next()?);
-            return format!("{area}/{city}").parse().ok();
-        }
-    };
-    windows.parse().ok()
+    if let Some((_, tz)) = WINDOWS.iter().find(|(windows, _)| *windows == name) {
+        return tz.parse().ok();
+    }
+    // `/example.org/20260101/Europe/Stockholm`
+    let mut parts = name.rsplit('/');
+    let (city, area) = (parts.next()?, parts.next()?);
+    format!("{area}/{city}").parse().ok()
 }
 
 fn day(text: &str) -> Option<NaiveDate> {
@@ -212,14 +321,116 @@ fn unfolded(text: &str) -> Vec<String> {
     lines
 }
 
+/// The timezones a calendar describes itself and that are not known by their
+/// name: each as the known one that has the same time all through these years.
+fn described(lines: &[Prop]) -> HashMap<String, Tz> {
+    let mut found = HashMap::new();
+    let mut name = String::new();
+    // Its changes of the clock, each with the time that follows.
+    let mut parts: Vec<Event> = Vec::new();
+    let mut within = false;
+    for line in lines {
+        let value = line.value.trim();
+        match line.name.as_str() {
+            "BEGIN" if value == "VTIMEZONE" => {
+                (within, name) = (true, String::new());
+                parts.clear();
+            }
+            "END" if value == "VTIMEZONE" => {
+                within = false;
+                if zone_named(&name).is_none()
+                    && let Some(zone) = alike(&parts)
+                {
+                    found.insert(std::mem::take(&mut name), zone);
+                }
+            }
+            _ if !within => {}
+            "BEGIN" => parts.push(Event { props: Vec::new() }),
+            "TZID" => name = value.to_string(),
+            _ => {
+                if let Some(part) = parts.last_mut() {
+                    part.props.push(line.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// `+0530` or `-080000`, in seconds.
+fn offset(text: &str) -> Option<i32> {
+    let (sign, digits) = match text.trim().split_at_checked(1)? {
+        ("-", digits) => (-1, digits),
+        ("+", digits) => (1, digits),
+        _ => return None,
+    };
+    let two = |at: usize| digits.get(at..at + 2)?.parse::<i32>().ok();
+    Some(sign * (two(0)? * 3600 + two(2)? * 60 + two(4).unwrap_or(0)))
+}
+
+/// The timezone whose clock goes as these changes say.
+fn alike(parts: &[Event]) -> Option<Tz> {
+    let from = Utc::now() - Duration::days(400);
+    let to = from + Duration::days(800);
+    let mut changes: Vec<(NaiveDateTime, i32)> = Vec::new();
+    for part in parts {
+        let after = offset(&part.prop("TZOFFSETTO")?.value)?;
+        let mut part = Event {
+            props: part.props.clone(),
+        };
+        // Outlook's rules start in 1601, which is a long way to count from.
+        for start in part.props.iter_mut().filter(|p| p.name == "DTSTART") {
+            if let Some(rest) = start.value.trim().get(4..)
+                && start.value.trim() < "1970"
+            {
+                start.value = format!("1970{rest}");
+            }
+        }
+        // A rule can begin before the years that are looked at.
+        let starts = part.starts(from - Duration::days(400), to, Tz::UTC);
+        changes.extend(
+            starts
+                .iter()
+                .map(|s| (s.instant(Tz::UTC).naive_utc(), after)),
+        );
+    }
+    changes.sort_unstable();
+    // Noon, as clocks change at night.
+    let days = (0..80).filter_map(|n| {
+        let day = (from + Duration::days(n * 10)).date_naive();
+        let noon = day.and_hms_opt(12, 0, 0)?;
+        let last = changes.iter().rev().find(|(at, _)| *at <= noon)?;
+        Some((noon, last.1))
+    });
+    let days: Vec<(NaiveDateTime, i32)> = days.collect();
+    if days.is_empty() {
+        return None;
+    }
+    let same = |zone: &&Tz| {
+        days.iter().all(|(noon, after)| {
+            let at = zone.from_local_datetime(noon).earliest();
+            at.is_some_and(|at| at.offset().fix().local_minus_utc() == *after)
+        })
+    };
+    chrono_tz::TZ_VARIANTS.iter().find(same).copied()
+}
+
 /// Every event in a calendar's text.
 pub fn events(text: &str) -> Vec<Event> {
+    let lines: Vec<Prop> = unfolded(text).iter().filter_map(|l| prop(l)).collect();
+    let described = described(&lines);
     let mut events = Vec::new();
     let mut open: Option<Event> = None;
     // An event's reminders have properties of the same names.
     let mut inner = 0;
-    for line in unfolded(text) {
-        let Some(prop) = prop(&line) else { continue };
+    for mut prop in lines {
+        for (name, value) in &mut prop.params {
+            if name == "TZID"
+                && let Some(zone) = described.get(value)
+            {
+                *value = zone.name().to_string();
+            }
+        }
         match (prop.name.as_str(), open.as_mut()) {
             ("BEGIN", None) if prop.value.trim() == "VEVENT" => {
                 open = Some(Event { props: Vec::new() });
@@ -259,6 +470,15 @@ impl Event {
         self.prop(name)
             .map(|p| unescaped(p.value.trim()))
             .unwrap_or_default()
+    }
+
+    /// The timezone its start is in, when orc does not know that one and took
+    /// the time as the user's.
+    pub fn unknown_zone(&self) -> Option<&str> {
+        let start = self.prop("DTSTART")?;
+        let local = wall(start.value.trim()).is_some();
+        let name = start.param("TZID").filter(|_| local)?;
+        zone_named(name).is_none().then_some(name)
     }
 
     pub fn repeats(&self) -> bool {
@@ -597,6 +817,39 @@ mod tests {
                 "Sat 2026-12-26 12:00 to 13:30 Lunch, with Kim",
             ]
         );
+    }
+
+    #[test]
+    fn every_timezone_has_a_place() {
+        for (windows, _) in WINDOWS {
+            assert!(zone_named(windows).is_some(), "{windows}");
+        }
+        assert_eq!(offset("-0330"), Some(-12_600));
+    }
+
+    #[test]
+    fn a_calendar_describes_its_own_timezones() {
+        let named = |name: &str| {
+            format!(
+                "BEGIN:VEVENT\nUID:1\nSUMMARY:Call\nDTSTART;TZID={name}:20270710T090000\nDURATION:PT1H\nEND:VEVENT"
+            )
+        };
+        let on = |body: &str| spans(body, "2027-07-10", "2027-07-11");
+        // As Outlook writes them; New York in its summer.
+        let zone = "BEGIN:VTIMEZONE\nTZID:Head office\nBEGIN:STANDARD\nDTSTART:16010101T020000\nTZOFFSETFROM:-0400\nTZOFFSETTO:-0500\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=11\nEND:STANDARD\n\
+            BEGIN:DAYLIGHT\nDTSTART:16010101T020000\nTZOFFSETFROM:-0500\nTZOFFSETTO:-0400\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=2SU;BYMONTH=3\nEND:DAYLIGHT\nEND:VTIMEZONE\n";
+        let own = format!("{zone}{}", named("Head office"));
+        assert_eq!(on(&own), ["Sat 2027-07-10 15:00 to 16:00 Call"]);
+        assert!(calendar(&own)[0].unknown_zone().is_none());
+        // One without summer time.
+        let fixed = "BEGIN:VTIMEZONE\nTZID:West\nBEGIN:STANDARD\nDTSTART:16010101T000000\nTZOFFSETFROM:+0800\nTZOFFSETTO:+0800\nEND:STANDARD\nEND:VTIMEZONE\n";
+        let west = format!("{fixed}{}", named("West"));
+        assert_eq!(on(&west), ["Sat 2027-07-10 03:00 to 04:00 Call"]);
+        let perth = named("W. Australia Standard Time");
+        assert_eq!(on(&perth), ["Sat 2027-07-10 03:00 to 04:00 Call"]);
+        // One that nothing is known of.
+        let lost = calendar(&named("Nowhere"));
+        assert_eq!(lost[0].unknown_zone(), Some("Nowhere"));
     }
 
     #[test]

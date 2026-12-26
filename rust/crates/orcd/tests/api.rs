@@ -5302,6 +5302,78 @@ async fn a_bot_gets_a_plugin() {
     d.stop().await;
 }
 
+/// "Always" was said of one server, so it does not count for the next.
+#[tokio::test]
+async fn a_plugin_that_moves_asks_again() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Answers everything with an empty list, as a new Forgejo would.
+    async fn forge() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0; 4096]).await;
+                let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]";
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        at
+    }
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let put = |server: String, repos: &'static str| {
+        d.json(
+            reqwest::Method::PUT,
+            format!("/bots/{id}/plugins/forgejo"),
+            Some(json!({ "settings": { "server": server, "token": "t", "repos": repos } })),
+        )
+    };
+    let grants = || async {
+        let path = format!("/bots/{id}/grants");
+        let (_, body) = d.json(reqwest::Method::GET, path, None).await;
+        let grants = body["grants"].as_array().unwrap().clone();
+        let tools = grants
+            .iter()
+            .map(|g| g["tool"].as_str().unwrap().to_string());
+        tools.collect::<Vec<_>>()
+    };
+    let (first, second) = (forge().await, forge().await);
+    let (status, body) = put(first.clone(), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let tools = ["mcp__forgejo__comment", "WebFetch(domain:a.org)"];
+    for (turn, tool) in tools.into_iter().enumerate() {
+        send(&d, &id, &format!("permission {tool} {{}}")).await;
+        let pending = |c: &Value| {
+            let asks = activities(c, "approval");
+            asks.into_iter().find(|a| a["status"] == "pending").cloned()
+        };
+        let conv = wait_for(&d, &id, "the question", |c| pending(c).is_some()).await;
+        let request = pending(&conv).unwrap()["requestId"].clone();
+        let request = request.as_str().unwrap();
+        let (status, body) = d
+            .json(
+                reqwest::Method::POST,
+                format!("/sessions/{id}/conversation/approvals/{request}/resolve"),
+                Some(json!({ "decisionId": "allow_always" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        wait_for(&d, &id, "the turn's end", |c| all_done(c, turn + 1)).await;
+    }
+    let both = ["WebFetch(domain:a.org)", "mcp__forgejo__comment"];
+    assert_eq!(grants().await, both);
+    // Something else about the same server changes nothing.
+    assert_eq!(put(first, "acme/app").await.0, StatusCode::OK);
+    assert_eq!(grants().await, both);
+    assert_eq!(put(second, "acme/app").await.0, StatusCode::OK);
+    assert_eq!(grants().await, both[..1]);
+    d.stop().await;
+}
+
 /// A task that has to ask shows its question to the bot's user; "always" is
 /// remembered for the bot, until it is taken back.
 #[tokio::test]

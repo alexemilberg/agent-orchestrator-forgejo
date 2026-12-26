@@ -6,8 +6,8 @@
 use serde_json::{Value, json};
 
 use super::repos::{
-    self, Allowed, MAX_ANSWER, REPO, checked, encoded, file_path, folder, issue_text, login,
-    needed, number, said_on, word,
+    self, Allowed, MAX_ANSWER, REPO, REVIEWS_ROOM, checked, encoded, file_path, folder, issue_text,
+    login, needed, number, room_after, said_on, word,
 };
 use super::{Answer, Described, Field, Kind, Plugin, Tool};
 use crate::bots::cut;
@@ -329,18 +329,17 @@ async fn json_of(path: String) -> Result<Value, ForgeError> {
 /// An issue or pull request with what was said on it.
 async fn read_issue(repo: &str, number: u64) -> Result<String, String> {
     let at = format!("repos/{repo}/issues/{number}");
-    let (issue, comments) = tokio::join!(
-        json_of(at.clone()),
-        json_of(format!("{at}/comments?per_page=100"))
-    );
-    let issue = issue.map_err(|e| said(&e))?;
+    let issue = json_of(at.clone()).await.map_err(|e| said(&e))?;
+    let total = issue["comments"].as_u64().unwrap_or(0);
+    let mut comments = Ok(Vec::new());
+    for page in last_pages(total) {
+        let page = json_of(format!("{at}/comments?per_page={PAGE}&page={page}")).await;
+        comments = joined(comments, page);
+    }
     let mut out = issue_text(repo, &issue);
     if issue["pull_request"].is_object() {
         let pull = format!("repos/{repo}/pulls/{number}");
-        let (pr, reviews) = tokio::join!(
-            json_of(pull.clone()),
-            json_of(format!("{pull}/reviews?per_page=100"))
-        );
+        let (pr, reviews) = tokio::join!(json_of(pull.clone()), reviews(&pull));
         if let Ok(pr) = pr {
             let sha = word(&pr["head"], "sha");
             let checks = json_of(format!(
@@ -349,10 +348,47 @@ async fn read_issue(repo: &str, number: u64) -> Result<String, String> {
             .await;
             out.push_str(&pull_text(&pr, checks.ok().as_ref()));
         }
-        out.push_str(&said_on("Review", reviews.ok().as_ref()));
+        let reviews = reviews.ok();
+        out.push_str(&said_on("Review", reviews.as_ref(), 0, REVIEWS_ROOM));
     }
-    out.push_str(&said_on("Comment", comments.ok().as_ref()));
+    let (comments, room) = (comments.ok().map(Value::from), room_after(&out));
+    out.push_str(&said_on("Comment", comments.as_ref(), total as usize, room));
     Ok(out)
+}
+
+/// The most GitHub answers at once.
+const PAGE: u64 = 100;
+/// The most pages of reviews that are read.
+const MAX_PAGES: u64 = 10;
+
+/// The pages with the latest of `total` comments, a full one at least: GitHub
+/// starts with the oldest.
+fn last_pages(total: u64) -> std::ops::RangeInclusive<u64> {
+    let last = total.div_ceil(PAGE);
+    last.saturating_sub(1).max(1)..=last
+}
+
+fn joined(
+    all: Result<Vec<Value>, ForgeError>,
+    page: Result<Value, ForgeError>,
+) -> Result<Vec<Value>, ForgeError> {
+    let mut all = all?;
+    all.extend(page?.as_array().into_iter().flatten().cloned());
+    Ok(all)
+}
+
+/// Every review; how many there are is not told beforehand.
+async fn reviews(pull: &str) -> Result<Value, ForgeError> {
+    let mut all = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let before = all.len();
+        let page = json_of(format!("{pull}/reviews?per_page={PAGE}&page={page}")).await;
+        all = joined(Ok(all), page)?;
+        if ((all.len() - before) as u64) < PAGE {
+            break;
+        }
+    }
+    Ok(all.into())
 }
 
 fn pull_text(pr: &Value, checks: Option<&Value>) -> String {
@@ -442,6 +478,24 @@ mod tests {
         let allowed = Allowed::from(&json!({ "repos": "acme/app" }));
         let said = told(&allowed, "search", &json!({}), found.to_string().as_bytes()).unwrap();
         assert!(said.contains("Ours") && !said.contains("Theirs"), "{said}");
+    }
+
+    #[test]
+    fn the_latest_comments_are_read() {
+        let pages = |total| last_pages(total).collect::<Vec<_>>();
+        assert!(pages(0).is_empty());
+        assert_eq!(pages(100), [1]);
+        assert_eq!(pages(140), [1, 2]);
+        assert_eq!(pages(1000), [9, 10]);
+
+        let comments: Vec<Value> = (100..200)
+            .map(|n| json!({ "body": format!("No {n} {}", "x".repeat(1000)) }))
+            .collect();
+        let said = said_on("Comment", Some(&json!(comments)), 200, 10_000);
+        assert!(said.contains("No 199 ") && !said.contains("No 180 "));
+        assert!(said.find("No 198 ") < said.find("No 199 "));
+        let shown = said.matches("Comment by").count();
+        assert!(said.contains(&format!("({} earlier comments", 200 - shown)));
     }
 
     #[test]

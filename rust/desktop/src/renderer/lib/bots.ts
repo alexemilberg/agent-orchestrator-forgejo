@@ -66,8 +66,10 @@ export interface BotTask {
 /** Plugins whose name is not their id with a capital. */
 const PLUGIN_NAMES: Record<string, string> = { github: "GitHub", calendarlink: "Calendar link", ssh: "Servers" };
 
-/** A plugin's tool in words: `mcp__github__create_issue` is "GitHub: create issue". */
+/** A plugin's tool in words: `mcp__github__create_issue` is "GitHub: create issue", and a site's pages `WebFetch(domain:svt.se)` are "Web pages: svt.se". */
 export function toolLabel(tool: string): string {
+	const site = /^WebFetch\(domain:(.+)\)$/.exec(tool)?.[1];
+	if (site) return `Web pages: ${site}`;
 	const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? [];
 	if (!server || !name) return tool;
 	return `${PLUGIN_NAMES[server] ?? server[0]!.toUpperCase() + server.slice(1)}: ${name.replaceAll("_", " ")}`;

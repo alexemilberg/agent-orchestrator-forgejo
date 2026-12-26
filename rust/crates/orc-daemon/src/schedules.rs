@@ -89,6 +89,8 @@ pub struct Schedules {
 struct Started {
     schedule: Schedule,
     run: ScheduleRun,
+    /// It waits when the bot turns out to have no room for it.
+    waits: bool,
     sending: Sending,
 }
 
@@ -359,6 +361,8 @@ fn sleep_for(next: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
     }
 }
 
+/// What [`Bots::start_routine`] refuses a run with when the bot is full.
+const TOO_MANY_TASKS: &str = "TOO_MANY_TASKS";
 const SKIP_BUSY: &str = "The chat from the previous run is still working.";
 const SKIP_ARCHIVED: &str = "The chat is archived. Reopen it to resume.";
 const SKIP_DONE: &str = "The chat is marked done. Reopen it to resume.";
@@ -461,6 +465,23 @@ pub(crate) const KIND_BOT: &str = "bot";
 /// A bot's routine: its `session_id` is the bot, and runs are its tasks.
 fn is_routine(s: &Schedule) -> bool {
     s.project_id.is_empty() && s.session_id.as_deref().is_some_and(sessions::is_bot_id)
+}
+
+/// Whether a run that finds the bot busy waits for it: a routine that runs
+/// only once has no next run.
+fn waits(s: &Schedule) -> bool {
+    is_routine(s) && s.cron.is_none()
+}
+
+/// Makes a one-off due again after a run of it (`before`) that did not happen,
+/// unless it was changed meanwhile.
+fn due_again(s: &mut Schedule, before: &Schedule, due_at: DateTime<Utc>) -> bool {
+    let same = s.updated_at.timestamp_millis() == before.updated_at.timestamp_millis();
+    if same {
+        s.enabled = true;
+        s.next_run_at = Some(due_at);
+    }
+    same
 }
 
 /// A schedule of plain chats or of a bot: stored without a project.
@@ -896,8 +917,7 @@ impl Schedules {
             };
             let due_at = latest_due(&s, s.next_run_at.unwrap_or(now), now);
             let blocked = self.blocked(&s).await;
-            let waits = is_routine(&s) && s.cron.is_none();
-            let result = match triage(due_at, now, blocked, waits) {
+            let result = match triage(due_at, now, blocked, waits(&s)) {
                 Due::Wait => continue,
                 Due::Fire => match self.begin(s, due_at, now, true).await {
                     Ok(started) => {
@@ -1058,6 +1078,7 @@ impl Schedules {
             .map_err(internal)?;
         let sending = Sending::new(&self.sending, &run);
         Ok(Started {
+            waits: advance && waits(&s),
             schedule: s,
             run,
             sending,
@@ -1069,6 +1090,7 @@ impl Schedules {
         let Started {
             schedule: s,
             mut run,
+            waits,
             sending: _sending,
         } = started;
         let outcome = match &s.session_id {
@@ -1111,11 +1133,17 @@ impl Schedules {
                 }),
         };
 
+        // The bot filled its last place after it was looked at.
+        let waits = waits && matches!(&outcome, Err(err) if err.code == TOO_MANY_TASKS);
         let turn_off = outcome.as_ref().err().is_some_and(permanent);
         match &outcome {
             Ok(sid) => {
                 run.session_id = Some(sid.clone());
                 tracing::info!(schedule = %s.id, session = %sid, "ran a schedule");
+            }
+            Err(_) if waits => {
+                run.status = "skipped".into();
+                run.note = "The bot had no room for another task. It is tried again.".into();
             }
             Err(err) => {
                 run.status = "failed".into();
@@ -1125,6 +1153,7 @@ impl Schedules {
         }
         let finished = run.clone();
         let id = s.id.clone();
+        let before = s;
         // An edit reads and writes the schedule under the lock: without it
         // here, the edit could put back what this turns off.
         let _guard = self.lock.lock().await;
@@ -1142,6 +1171,10 @@ impl Schedules {
                     return Ok(((), vec![]));
                 };
                 let mut events = vec![ran(&s, &finished)];
+                if waits && due_again(&mut s, &before, finished.due_at) {
+                    store::save(c, &s)?;
+                    events.push(changed(&s));
+                }
                 if turn_off {
                     s.enabled = false;
                     s.next_run_at = None;
@@ -1325,6 +1358,21 @@ mod tests {
             parse_timezone("Mars/Olympus").unwrap_err().code,
             "INVALID_TIMEZONE"
         );
+    }
+
+    #[test]
+    fn a_run_without_room_is_due_again() {
+        let now = utc(2026, 12, 20, 12, 0);
+        let mut fired = schedule(None, Some(now));
+        Schedules::advance(&mut fired, now);
+        let mut s = fired.clone();
+        assert!(due_again(&mut s, &fired, now));
+        assert!(s.enabled && s.next_run_at == Some(now));
+        // Not when the user turned it off or moved it in the meantime.
+        let mut s = fired.clone();
+        s.updated_at = now + TimeDelta::seconds(1);
+        assert!(!due_again(&mut s, &fired, now));
+        assert!(!s.enabled);
     }
 
     #[test]

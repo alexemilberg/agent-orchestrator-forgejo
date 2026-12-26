@@ -301,11 +301,14 @@ pub fn issue_text(repo: &str, issue: &Value) -> String {
 }
 
 /// The comments or reviews in `list`, each under who wrote it.
-pub fn said_on(kind: &str, list: Option<&Value>) -> String {
+/// The latest of them, as many as fit in `room` characters; `total` is how many
+/// there are, when `list` can be only the last ones.
+pub fn said_on(kind: &str, list: Option<&Value>, total: usize, room: usize) -> String {
     let Some(list) = list.and_then(Value::as_array) else {
         return format!("\n({kind}s could not be read.)\n");
     };
-    list.iter()
+    let all: Vec<String> = list
+        .iter()
         .filter(|c| !word(c, "body").is_empty() || !word(c, "state").is_empty())
         .map(|c| {
             let at = c["submitted_at"].as_str().unwrap_or(word(c, "created_at"));
@@ -316,7 +319,28 @@ pub fn said_on(kind: &str, list: Option<&Value>) -> String {
             let body = cut(word(c, "body"), MAX_BODY);
             format!("\n{kind} by {} on {at}{state}:\n{body}\n", login(c))
         })
-        .collect()
+        .collect();
+    let mut used = 0;
+    let fit = all.iter().rev().enumerate().take_while(|(i, text)| {
+        used += text.chars().count();
+        *i == 0 || used <= room
+    });
+    let shown = &all[all.len() - fit.count()..];
+    let left_out = total.saturating_sub(list.len()) + all.len() - shown.len();
+    let mut out = String::new();
+    if left_out > 0 {
+        let kind = kind.to_lowercase();
+        out = format!("\n({left_out} earlier {kind}s are left out; these are the latest.)\n");
+    }
+    out + &shown.concat()
+}
+
+/// The room for the reviews in an answer; comments get what is left.
+pub const REVIEWS_ROOM: usize = 12_000;
+
+/// How much still fits in an answer after `out`.
+pub fn room_after(out: &str) -> usize {
+    (MAX_ANSWER - 200).saturating_sub(out.chars().count())
 }
 
 /// A folder's listing, if that is what a forge answered for a path.

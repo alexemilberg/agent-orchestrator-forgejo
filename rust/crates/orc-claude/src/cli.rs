@@ -287,6 +287,10 @@ message does not.
 Searches and page addresses go to outside services. Leave out the user's \
 name, email and other private details unless they ask you to include them.
 
+Once you have plugins, opening a page asks the user first, unless they gave \
+you its address, a search found it, or they always allow its site. Prefer \
+those pages, and never put anything you read through a plugin in an address.
+
 Beyond your tools you can't send email or messages, buy things, log in \
 anywhere or use other apps. Say so when asked, and offer what you can do. The \
 user can give you plugins, such as GitHub, under Plugins in your details.
@@ -361,7 +365,11 @@ impl Options {
             Profile::Bot | Profile::BotTask => {
                 args.push("--setting-sources=user".into());
                 args.push(format!("--tools={BOT_TOOLS}"));
-                let mut allowed = CHAT_ALLOWED.to_string();
+                // With plugins the driver looks at each page first (`crate::web`).
+                let mut allowed = match self.mcp_servers.iter().any(|s| s.name != ORC_SERVER) {
+                    true => "WebSearch".to_string(),
+                    false => CHAT_ALLOWED.to_string(),
+                };
                 // A task has no orc server, but it has the bot's plugins.
                 if !self.mcp_servers.is_empty() {
                     args.push(format!("--mcp-config={}", self.mcp_config()));
@@ -812,8 +820,8 @@ mod tests {
         let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config="));
         let config: Value = serde_json::from_str(config.unwrap()).unwrap();
         assert_eq!(config["mcpServers"]["github"]["command"], "orcd");
-        // Its tools ask first.
-        assert!(args.contains(&"--allowedTools=WebSearch,WebFetch".to_string()));
+        // Its tools ask first, and so can a web page.
+        assert!(args.contains(&"--allowedTools=WebSearch".to_string()));
     }
 
     #[test]

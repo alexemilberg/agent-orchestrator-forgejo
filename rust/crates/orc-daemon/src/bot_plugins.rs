@@ -12,6 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use chrono::Utc;
 use orc_store::bots as store;
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -27,6 +28,16 @@ pub struct PluginInput {
 
 fn find(id: &str) -> Result<&'static dyn Plugin, ApiError> {
     plugins::find(id).ok_or_else(|| ApiError::not_found("PLUGIN_NOT_FOUND", "Unknown plugin"))
+}
+
+/// Takes back what was always allowed of a plugin.
+fn revoke_all(c: &Connection, bot: &str, plugin: &str) -> anyhow::Result<()> {
+    for (tool, _) in store::grants(c, bot)? {
+        if tool.starts_with(&plugins::prefix(plugin)) {
+            store::revoke(c, bot, &tool)?;
+        }
+    }
+    Ok(())
 }
 
 impl Bots {
@@ -64,7 +75,8 @@ impl Bots {
         Ok(views)
     }
 
-    /// Gives the bot a plugin, or changes the settings of one it has.
+    /// Gives the bot a plugin, or changes the settings of one it has. What was
+    /// always allowed on one account or server is asked again on another.
     pub async fn add_plugin(&self, bot: &str, id: &str, settings: &Value) -> Result<(), ApiError> {
         self.load(bot).await?;
         let plugin = find(id)?;
@@ -74,10 +86,15 @@ impl Bots {
             plugins::with_secrets(plugin, settings.clone(), stored.as_ref()).map_err(wrong)?;
         let settings = plugin.check(&settings).map_err(wrong)?;
         plugin.try_out(&settings).await.map_err(wrong)?;
-        let (sid, plugin, text) = (bot.to_string(), plugin.id(), settings.to_string());
+        let sid = bot.to_string();
         self.store
             .write(move |c| {
-                store::put_plugin(c, &sid, plugin, &text, Utc::now())?;
+                let before = store::plugin(c, &sid, plugin.id())?;
+                let before = before.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+                if before.is_some_and(|before| plugins::moved(plugin, &before, &settings)) {
+                    revoke_all(c, &sid, plugin.id())?;
+                }
+                store::put_plugin(c, &sid, plugin.id(), &settings.to_string(), Utc::now())?;
                 Ok(((), vec![event("bot_updated", &sid)]))
             })
             .await
@@ -92,11 +109,7 @@ impl Bots {
         self.store
             .write(move |c| {
                 store::delete_plugin(c, &sid, plugin)?;
-                for (tool, _) in store::grants(c, &sid)? {
-                    if tool.starts_with(&plugins::prefix(plugin)) {
-                        store::revoke(c, &sid, &tool)?;
-                    }
-                }
+                revoke_all(c, &sid, plugin)?;
                 Ok(((), vec![event("bot_updated", &sid)]))
             })
             .await

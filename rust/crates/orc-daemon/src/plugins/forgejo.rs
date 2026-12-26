@@ -8,8 +8,8 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 
 use super::repos::{
-    self, Allowed, MAX_ANSWER, REPO, checked, encoded, file_path, folder, issue_text, needed,
-    number, said_on, word,
+    self, Allowed, MAX_ANSWER, REPO, REVIEWS_ROOM, checked, encoded, file_path, folder, issue_text,
+    needed, number, room_after, said_on, word,
 };
 use super::{Answer, Described, Field, Kind, Plugin, Tool, web};
 use crate::bots::cut;
@@ -514,8 +514,7 @@ async fn read_issue(server: &Server<'_>, repo: &str, number: u64) -> Result<Stri
     let mut out = issue_text(repo, &issue);
     if issue["pull_request"].is_object() {
         let pull = format!("repos/{repo}/pulls/{number}");
-        let reviews = format!("{pull}/reviews?limit=50");
-        let (pr, reviews) = tokio::join!(server.json(&pull), server.json(&reviews));
+        let (pr, reviews) = tokio::join!(server.json(&pull), reviews(server, &pull));
         if let Ok(pr) = pr {
             let sha = word(&pr["head"], "sha");
             let checks = server
@@ -523,10 +522,28 @@ async fn read_issue(server: &Server<'_>, repo: &str, number: u64) -> Result<Stri
                 .await;
             out.push_str(&pull_text(&pr, checks.ok().as_ref()));
         }
-        out.push_str(&said_on("Review", reviews.ok().as_ref()));
+        let reviews = reviews.ok();
+        out.push_str(&said_on("Review", reviews.as_ref(), 0, REVIEWS_ROOM));
     }
-    out.push_str(&said_on("Comment", comments.ok().as_ref()));
+    // All of them: Forgejo has no pages here.
+    let (comments, room) = (comments.ok(), room_after(&out));
+    out.push_str(&said_on("Comment", comments.as_ref(), 0, room));
     Ok(out)
+}
+
+async fn reviews(server: &Server<'_>, pull: &str) -> Result<Value, Refused> {
+    let mut all = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let path = format!("{pull}/reviews?limit={MAX_FOUND}&page={page}");
+        let found = server.json(&path).await?;
+        let found = found.as_array().cloned().unwrap_or_default();
+        let last = found.len() < MAX_FOUND;
+        all.extend(found);
+        if last {
+            break;
+        }
+    }
+    Ok(all.into())
 }
 
 fn pull_text(pr: &Value, checks: Option<&Value>) -> String {

@@ -23,6 +23,7 @@ pub mod fence;
 pub mod settings;
 pub mod tools;
 pub mod transcript;
+pub mod web;
 
 pub use agent::{Config, run};
 

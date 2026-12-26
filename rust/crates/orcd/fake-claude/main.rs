@@ -17,6 +17,9 @@
 //!   for permission: "Yes." or "No." for each;
 //! - contains "plugged": asks for permission for a tool of the server `notes`
 //!   and one of a server `other`: "Yes." or "No." for each;
+//! - contains "browse": a web search, then asks for permission to open the page
+//!   it found, `https://given.example/` and the address the search was for:
+//!   "Yes." or "No." for each;
 //! - contains "noted": asks the UserPromptSubmit hook twice and echoes the
 //!   context each answer adds;
 //! - contains "edit": an Edit (with Claude Code's structured patch) of
@@ -72,6 +75,7 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("hooked", include_str!("scenarios/hooked.jsonl")),
     ("fenced", include_str!("scenarios/fenced.jsonl")),
     ("plugged", include_str!("scenarios/plugged.jsonl")),
+    ("browse", include_str!("scenarios/browse.jsonl")),
     ("noted", include_str!("scenarios/noted.jsonl")),
     ("elsewhere", include_str!("scenarios/elsewhere.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),

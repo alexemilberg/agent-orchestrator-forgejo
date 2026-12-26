@@ -122,8 +122,21 @@ fn split(name: &str) -> Option<(&'static dyn Plugin, &str)> {
     Some((find(plugin)?, tool))
 }
 
+/// The site in `WebFetch(domain:example.org)`: a page a bot with plugins wants
+/// to open, as the driver names it (`orc_claude::web`).
+fn site(name: &str) -> Option<&str> {
+    name.strip_prefix("WebFetch(domain:")?.strip_suffix(')')
+}
+
 /// What a call of `name` is about to do, in words.
 pub fn describe(name: &str, args: &Value) -> Option<Described> {
+    if let Some(site) = site(name) {
+        return Some(Described {
+            summary: format!("open a web page on {site}"),
+            // In full: what is in it reaches the site.
+            text: text(args, "url").into(),
+        });
+    }
     let (plugin, tool) = split(name)?;
     plugin.describe(tool, args)
 }
@@ -168,6 +181,16 @@ pub fn listed(plugin: &dyn Plugin) -> Vec<Value> {
         .collect()
 }
 
+fn text<'a>(settings: &'a Value, id: &str) -> &'a str {
+    settings[id].as_str().unwrap_or("").trim()
+}
+
+/// Whether two settings are for different accounts or servers.
+pub fn moved(plugin: &dyn Plugin, before: &Value, after: &Value) -> bool {
+    let mut places = plugin.fields().iter().filter(|f| f.kind == Kind::Address);
+    places.any(|f| text(before, f.id) != text(after, f.id))
+}
+
 /// What the user filled in, with the secrets `stored` before where they left
 /// them empty (the app never has them to send back).
 pub fn with_secrets(
@@ -178,10 +201,8 @@ pub fn with_secrets(
     let Some(stored) = stored else {
         return Ok(given);
     };
-    let text = |of: &Value, id: &str| of[id].as_str().unwrap_or("").trim().to_string();
-    let of = |kind: Kind| plugin.fields().iter().filter(move |f| f.kind == kind);
-    let moved = of(Kind::Address).any(|f| text(&given, f.id) != text(stored, f.id));
-    for field in of(Kind::Secret) {
+    let moved = moved(plugin, stored, &given);
+    for field in plugin.fields().iter().filter(|f| f.kind == Kind::Secret) {
         if !text(&given, field.id).is_empty() || text(stored, field.id).is_empty() {
             continue;
         }
@@ -253,6 +274,23 @@ mod tests {
         assert_eq!(new["token"], "new");
         assert!(with_secrets(plugin, given("https://b.org", ""), Some(&stored)).is_err());
         assert!(with_secrets(plugin, Value::Null, Some(&stored)).is_err());
+    }
+
+    #[test]
+    fn another_account_is_another_place() {
+        let mail = |address: &str, name: &str| json!({ "address": address, "name": name });
+        let plugin = &email::EmailPlugin;
+        let kim = mail("kim@a.org", "Kim");
+        assert!(!moved(plugin, &kim, &mail("kim@a.org ", "Kim Doe")));
+        assert!(moved(plugin, &kim, &mail("work@a.org", "Kim")));
+    }
+
+    #[test]
+    fn a_page_is_shown_with_its_whole_address() {
+        let url = "https://a.org/?d=secret";
+        let page = describe("WebFetch(domain:a.org)", &json!({ "url": url })).unwrap();
+        assert_eq!(page.summary, "open a web page on a.org");
+        assert_eq!(page.text, url);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::settings::{
     fast_off_explanation,
 };
 use crate::transcript;
+use crate::web;
 
 /// The ACP protocol version we speak.
 const PROTOCOL_VERSION: u64 = 1;
@@ -306,6 +307,7 @@ impl Session {
                 "PreToolUse": [
                     { "matcher": fence::FILE_TOOLS, "hookCallbackIds": [FILE_HOOK] },
                     { "matcher": "mcp__.*", "hookCallbackIds": [PLUGIN_HOOK] },
+                    { "matcher": "WebFetch", "hookCallbackIds": [WEB_HOOK] },
                 ],
                 "UserPromptSubmit": [{ "hookCallbackIds": [PROMPT_HOOK] }],
             }),
@@ -328,6 +330,19 @@ impl Session {
     /// Whether a bot's tool call is a file tool that keeps to its folder.
     fn in_bot_folder(&self, tool: &str, input: &Value) -> bool {
         self.profile.is_bot() && fence::allows(tool, input, &self.cwd, self.files_dir.as_deref())
+    }
+
+    /// Whether a web page is asked for, by a bot that reads private things
+    /// through its plugins (see [`web`]).
+    fn guards_page(&self, tool: &str) -> bool {
+        self.profile.is_bot()
+            && tool == "WebFetch"
+            && self.mcp_servers.iter().any(|s| s.name != cli::ORC_SERVER)
+    }
+
+    fn knows_page(&self, input: &Value) -> bool {
+        let url = input["url"].as_str().unwrap_or("");
+        self.state().converter.pages.has(url)
     }
 
     /// Whether a bot's tool is one of a plugin's: a tool server of the session
@@ -925,6 +940,20 @@ impl Session {
             tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
             return;
         }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == WEB_HOOK {
+            let input = &request["input"];
+            let answer = if self.guards_page(input["tool_name"].as_str().unwrap_or("")) {
+                let known = self.knows_page(&input["tool_input"]);
+                json!({ "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": if known { "allow" } else { "ask" },
+                } })
+            } else {
+                json!({})
+            };
+            tokio::spawn(async move { claude.respond(&request_id, Ok(answer)).await });
+            return;
+        }
         if request["subtype"] == "hook_callback" && request["callback_id"] == FILE_HOOK {
             let input = &request["input"];
             let tool = input["tool_name"].as_str().unwrap_or("");
@@ -994,7 +1023,17 @@ impl Session {
         // What a bot may do is settled up front, but for what its plugins do:
         // anything else that asks (a rule of the user's own, say) is refused.
         if self.is_plugin_tool(name) && !self.allowed_tools.iter().any(|t| t == name) {
-            return self.ask_plugin(name, input, &tool_use_id).await;
+            return self.ask_for_bot(name, name, input, &tool_use_id).await;
+        }
+        if self.guards_page(name) {
+            if self.knows_page(&input) {
+                return Ok(
+                    json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id }),
+                );
+            }
+            if let Some(site) = web::tool(input["url"].as_str().unwrap_or("")) {
+                return self.ask_for_bot(name, &site, input, &tool_use_id).await;
+            }
         }
         if self.profile.is_bot() && !self.is_plugin_tool(name) && !self.in_bot_folder(name, &input)
         {
@@ -1080,12 +1119,13 @@ impl Session {
         Ok(result)
     }
 
-    /// A bot's plugin tool. The client is told which tool it is
-    /// (`_meta.orc.tool`), and remembers what is always allowed: here every
-    /// yes is for this once.
-    async fn ask_plugin(
+    /// A bot's plugin tool or web page. The client is told which it is
+    /// (`_meta.orc.tool`: the tool, or the site), and remembers what is always
+    /// allowed: here every yes is for this once.
+    async fn ask_for_bot(
         &self,
         name: &str,
+        asked: &str,
         input: Value,
         tool_use_id: &str,
     ) -> Result<Value, String> {
@@ -1108,7 +1148,7 @@ impl Session {
                         { "kind": "allow_always", "name": "Always allow", "optionId": "allow_always" },
                         { "kind": "reject_once", "name": "Deny", "optionId": "reject" },
                     ],
-                    "_meta": { "orc": { "tool": name } },
+                    "_meta": { "orc": { "tool": asked } },
                 }),
             )
             .await
@@ -1248,6 +1288,14 @@ impl Session {
         {
             let mut state = self.state();
             state.converter.begin_turn();
+            // Only the user's own messages to a bot come with a note. A task's
+            // result does not, and what a task is told the bot wrote.
+            if self.profile == cli::Profile::Bot && context.is_some() {
+                for block in content.iter().filter(|b| b["type"] == "text") {
+                    let text = block["text"].as_str().unwrap_or("");
+                    state.converter.pages.add_text(text);
+                }
+            }
             state.turn = Some(Turn {
                 seq,
                 uuid: uuid.clone(),
@@ -1518,6 +1566,8 @@ const PROMPT_HOOK: &str = "orc-prompt";
 const FILE_HOOK: &str = "orc-file";
 /// ... and the one that has its plugins' tools ask.
 const PLUGIN_HOOK: &str = "orc-plugin";
+/// The PreToolUse hook callback for a bot's web pages.
+const WEB_HOOK: &str = "orc-web";
 const PLUGIN_DENIED: &str = "The user said no to this. Don't try it again in another way; go on without it, and say it was not done.";
 const FILE_REFUSED: &str = "Files can only be used in this bot's own folder (the working directory); files the user attached can be read too.";
 const BOT_REFUSED: &str = "Bots are not allowed to use this.";

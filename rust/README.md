@@ -520,8 +520,11 @@ user attached can be read. Whatever else of Claude Code's own asks is refused, n
 is an MCP server of its agents', named by the plugin's id and answered by the
 daemon. A tool that only reads runs at once (`_meta.orc.allowedTools` tells the
 driver which do); any other **asks first**, whatever the user's Claude Code settings
-allow, and the request says in words what it would do, with the whole text it would
-send (`detail.preview`).
+allow. So does opening a web page once a bot has a plugin, since what it read could be in
+the address: only pages the user wrote the address of, or that a web search found, open
+unasked, and "always" is for that one site (`orc-claude/src/web.rs`). The request says in words what it would do, with the whole text it would
+send (`detail.preview`). What is always allowed of a plugin is forgotten when it is moved
+to another account or server.
 
 - **GitHub** uses the `gh` login of the daemon's computer, on github.com only. It can be
   limited to some repositories, which the daemon checks on every call.
