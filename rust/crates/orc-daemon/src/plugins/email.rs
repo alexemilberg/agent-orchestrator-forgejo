@@ -501,6 +501,12 @@ impl<'a> Account<'a> {
         .await?;
         let sender = self.sender()?;
         let (_, smtp) = servers_of(self.0)?;
+        // Signs in first, on a connection of its own: until that works nothing
+        // was sent, however it fails.
+        tokio::time::timeout(TIMEOUT, sender.test_connection())
+            .await
+            .map_err(|_| "The server for sending did not answer in time.")?
+            .map_err(|e| not_sent(&e))?;
         tokio::time::timeout(TIMEOUT, sender.send(letter.clone()))
             .await
             .map_err(|_| UNSURE)?
@@ -1007,19 +1013,24 @@ mod tests {
     const HANG_UP: &str = "hang up";
 
     /// Answers each line with what `reply` makes of it; an empty answer is none.
+    /// One connection after the other.
     async fn server(greeting: &'static str, reply: fn(&str) -> String) -> u16 {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let (read, mut write) = stream.split();
-            write.write_all(greeting.as_bytes()).await.unwrap();
-            let mut lines = BufReader::new(read).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let reply = reply(&line);
-                if reply == HANG_UP || write.write_all(reply.as_bytes()).await.is_err() {
-                    return;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if greeting == HANG_UP {
+                    continue;
+                }
+                let (read, mut write) = stream.split();
+                write.write_all(greeting.as_bytes()).await.unwrap();
+                let mut lines = BufReader::new(read).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let reply = reply(&line);
+                    if reply == HANG_UP || write.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
                 }
             }
         });
@@ -1039,7 +1050,7 @@ mod tests {
             match word {
                 "EHLO" => "250-hi\r\n250 AUTH PLAIN\r\n",
                 "AUTH" => "235 in\r\n",
-                "MAIL" | "RCPT" | "." => "250 ok\r\n",
+                "NOOP" | "MAIL" | "RCPT" | "." => "250 ok\r\n",
                 "DATA" => "354 go\r\n",
                 "QUIT" => "221 bye\r\n",
                 _ => "",
@@ -1072,7 +1083,7 @@ mod tests {
             match line.split(' ').next().unwrap_or("") {
                 "EHLO" => "250-hi\r\n250 AUTH PLAIN\r\n",
                 "AUTH" => "235 in\r\n",
-                "MAIL" | "RCPT" => "250 ok\r\n",
+                "NOOP" | "MAIL" | "RCPT" => "250 ok\r\n",
                 "DATA" => "354 go\r\n",
                 "QUIT" => "221 bye\r\n",
                 _ => "",
@@ -1087,6 +1098,12 @@ mod tests {
         let settings_ = settings(imap().await, smtp.await);
         let said = EmailPlugin.call(&settings_, "send_mail", &args).await;
         assert_eq!(said, Err(UNSURE.into()));
+        // Gone before the mail was given to it.
+        let gone = server(HANG_UP, |_| String::new()).await;
+        let said = EmailPlugin
+            .call(&settings(imap().await, gone), "send_mail", &args)
+            .await;
+        assert!(said.unwrap_err().contains("did not take it"));
         // It says no, or is not there.
         let smtp = server("220 hi\r\n", |line| match line {
             "." => "554 spam\r\n".into(),

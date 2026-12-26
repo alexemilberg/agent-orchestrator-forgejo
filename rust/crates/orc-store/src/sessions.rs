@@ -269,14 +269,17 @@ pub fn due_to_end(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<String>> 
         .context("sessions due to end")
 }
 
-/// The settings catalog a `harness` agent reported most recently, across
-/// chats (JSON, as stored); `None` before any chat with it has started.
-pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<String>> {
+/// The settings catalog a `harness` agent reported most recently (JSON, as
+/// stored), and whether that was in a coding chat; `None` before any chat with
+/// it has started. A coding chat's goes first: plain chats and bots are not
+/// offered every permission mode.
+pub fn latest_config_options(conn: &Connection, harness: &str) -> Result<Option<(String, bool)>> {
     conn.query_row(
-        "SELECT config_options FROM sessions WHERE harness = ?1 AND config_options != ''
-         ORDER BY updated_at DESC LIMIT 1",
+        "SELECT config_options, workspace_kind NOT IN ('chat', 'bot', 'bot_task') AS coding
+         FROM sessions WHERE harness = ?1 AND config_options != ''
+         ORDER BY coding DESC, updated_at DESC LIMIT 1",
         [harness],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()
     .context("latest config options")

@@ -106,7 +106,7 @@ are listed in this file.
 | `GET /api/v1/schedules/{id}/runs[?limit=]` | token | Rust-only: `{runs: [{id, scheduleId, status, sessionId?, dueAt, firedAt, note?}]}`, newest first (20 by default, 200 at most) |
 | `GET /api/v1/bots` | token | Rust-only: `{bots: Bot[]}`. See [Bots](#bots) |
 | `POST /api/v1/bots` | token | Rust-only: `{name, role?, instructions?, color?, shape?}` → 201 `{bot}` |
-| `GET /api/v1/bots/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{bot}`; `PATCH` takes the same fields, `pinned` and `readSequence` (how far the user has read; it only moves forward) → `{bot}`; `DELETE` ends the bot and its tasks and removes its folder |
+| `GET /api/v1/bots/{id}`, `PATCH`, `DELETE` | token | Rust-only: `{bot}`; `PATCH` takes the same fields, `pinned` and `readSequence` (how far the user has read; it only moves forward) → `{bot}`; `DELETE` ends the bot and its tasks and removes its folder and all that was said in them (Claude Code's own transcripts stay, until it clears them) |
 | `GET /api/v1/bots/{id}/tasks` | token | Rust-only: `{tasks: [{id, botId, title, instructions, state, createdAt, finishedAt?, result?, step?, approvals?}]}`, newest first; `state` is `running`, `completed`, `failed` or `stopped` |
 | `GET /api/v1/bots/{id}/plugins` | token | Rust-only: `{plugins: [{id, name, about, fields, added, settings?, problem?}]}`: every plugin there is, with the bot's `settings` if it has it, and why it cannot work here (`problem`) |
 | `PUT /api/v1/bots/{id}/plugins/{plugin}`, `DELETE` | token | Rust-only: `{settings}` gives the bot the plugin or changes it; `DELETE` takes it away with its grants |
@@ -520,8 +520,8 @@ user attached can be read. Whatever else of Claude Code's own asks is refused, n
 is an MCP server of its agents', named by the plugin's id and answered by the
 daemon. A tool that only reads runs at once (`_meta.orc.allowedTools` tells the
 driver which do); any other **asks first**, whatever the user's Claude Code settings
-allow. So does opening a web page once a bot has a plugin, since what it read could be in
-the address: only pages the user wrote the address of, or that a web search found, open
+allow. So does opening a web page once a bot has or had a plugin (`_meta.orc.guardPages`),
+since what it read could be in the address: only pages the user wrote the address of, or that a web search found, open
 unasked, and "always" is for that one site (`orc-claude/src/web.rs`). The request says in words what it would do, with the whole text it would
 send (`detail.preview`). What is always allowed of a plugin is forgotten when it is moved
 to another account or server.
@@ -600,7 +600,7 @@ changes. Rules:
 Changes are on the event stream as `schedule_created`, `schedule_updated`
 (`{schedule}`), `schedule_deleted` (`{scheduleId}`) and `schedule_run`
 (`{scheduleId, run}`). Error codes: `PROJECT_ID_REQUIRED`,
-`SCHEDULE_PROMPT_REQUIRED`, `SCHEDULE_NAME_REQUIRED`, `SCHEDULE_NAME_TOO_LONG`,
+`SCHEDULE_PROMPT_REQUIRED`, `SCHEDULE_PROMPT_TOO_LONG` (a routine's), `SCHEDULE_NAME_REQUIRED`, `SCHEDULE_NAME_TOO_LONG`,
 `SCHEDULE_TRIGGER_REQUIRED` (neither or both of `cron` and `runAt`),
 `INVALID_CRON`, `INVALID_TIMEZONE`, `RUN_AT_IN_PAST`, `UNKNOWN_HARNESS`,
 `INVALID_PERMISSION_MODE`, `PROJECT_NOT_FOUND`, `SESSION_NOT_FOUND`,

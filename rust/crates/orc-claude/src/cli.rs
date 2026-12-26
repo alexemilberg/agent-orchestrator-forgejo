@@ -61,6 +61,8 @@ pub struct Options {
     /// Who a bot is and how it should work (`_meta.orc.instructions`), after
     /// its profile's system prompt.
     pub instructions: String,
+    /// The driver looks at each web page a bot opens first (`crate::web`).
+    pub guard_pages: bool,
 }
 
 /// A tool server on stdio, as ACP's `mcpServers` names it.
@@ -287,7 +289,7 @@ message does not.
 Searches and page addresses go to outside services. Leave out the user's \
 name, email and other private details unless they ask you to include them.
 
-Once you have plugins, opening a page asks the user first, unless they gave \
+Once you have had a plugin, opening a page asks the user first, unless they gave \
 you its address, a search found it, or they always allow its site. Prefer \
 those pages, and never put anything you read through a plugin in an address.
 
@@ -365,8 +367,7 @@ impl Options {
             Profile::Bot | Profile::BotTask => {
                 args.push("--setting-sources=user".into());
                 args.push(format!("--tools={BOT_TOOLS}"));
-                // With plugins the driver looks at each page first (`crate::web`).
-                let mut allowed = match self.mcp_servers.iter().any(|s| s.name != ORC_SERVER) {
+                let mut allowed = match self.guard_pages {
                     true => "WebSearch".to_string(),
                     false => CHAT_ALLOWED.to_string(),
                 };
@@ -734,6 +735,7 @@ mod tests {
             allow_bypass: false,
             files_dir: None,
             instructions: String::new(),
+            guard_pages: false,
             profile: Profile::Code,
             mcp_servers: Vec::new(),
         }
@@ -820,8 +822,10 @@ mod tests {
         let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config="));
         let config: Value = serde_json::from_str(config.unwrap()).unwrap();
         assert_eq!(config["mcpServers"]["github"]["command"], "orcd");
-        // Its tools ask first, and so can a web page.
-        assert!(args.contains(&"--allowedTools=WebSearch".to_string()));
+        assert!(args.contains(&"--allowedTools=WebSearch,WebFetch".to_string()));
+        // A web page can ask first.
+        o.guard_pages = true;
+        assert!(strings(o.args()).contains(&"--allowedTools=WebSearch".to_string()));
     }
 
     #[test]

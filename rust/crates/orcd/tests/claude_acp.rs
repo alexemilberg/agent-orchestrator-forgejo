@@ -634,44 +634,100 @@ async fn a_bot_with_a_plugin_asks_for_pages() {
                 }),
             )
             .await;
-        let mut params = json!({ "sessionId": opened["result"]["sessionId"],
-            "prompt": [{ "type": "text", "text": "browse given.example" }] });
-        if note {
-            params["_meta"] = json!({ "orc": { "context": "Sent now." } });
-        }
-        let prompt =
-            json!({ "jsonrpc": "2.0", "id": 99, "method": "session/prompt", "params": params });
-        agent
-            .stdin
-            .write_all(format!("{prompt}\n").as_bytes())
-            .await
-            .unwrap();
-        let mut asked = Vec::new();
-        loop {
-            let message = agent.read().await;
-            if message["method"] == "session/request_permission" {
-                let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": {
-                    "outcome": { "outcome": "selected", "optionId": "reject" } } });
-                agent
-                    .stdin
-                    .write_all(format!("{answer}\n").as_bytes())
-                    .await
-                    .unwrap();
-                asked.push(message["params"]["_meta"]["orc"]["tool"].clone());
-            } else if message["id"] == 99 {
-                break;
-            } else {
-                agent.seen.push(message);
-            }
-        }
+        let sid = &opened["result"]["sessionId"];
+        let (asked, text) = pages_asked_for(&mut agent, sid, "browse given.example", note).await;
         assert_eq!(asked, expected, "{profile} {note}");
-        let text: String = agent
-            .take_updates()
-            .iter()
-            .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
-            .filter_map(|u| u["content"]["text"].as_str())
-            .collect();
         assert_eq!(text, said, "{profile} {note}");
+        agent.stop().await;
+    }
+}
+
+/// Sends a prompt and says no to every page. Returns what was asked for and
+/// what the agent said.
+async fn pages_asked_for(
+    agent: &mut Agent,
+    sid: &Value,
+    text: &str,
+    note: bool,
+) -> (Vec<Value>, String) {
+    let mut params = json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] });
+    if note {
+        params["_meta"] = json!({ "orc": { "context": "Sent now." } });
+    }
+    let prompt =
+        json!({ "jsonrpc": "2.0", "id": 99, "method": "session/prompt", "params": params });
+    agent
+        .stdin
+        .write_all(format!("{prompt}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut asked = Vec::new();
+    loop {
+        let message = agent.read().await;
+        if message["method"] == "session/request_permission" {
+            let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": {
+                "outcome": { "outcome": "selected", "optionId": "reject" } } });
+            agent
+                .stdin
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+            asked.push(message["params"]["_meta"]["orc"]["tool"].clone());
+        } else if message["id"] == 99 {
+            break;
+        } else {
+            agent.seen.push(message);
+        }
+    }
+    let updates = agent.take_updates();
+    let said = updates
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|u| u["content"]["text"].as_str());
+    (asked, said.collect())
+}
+
+/// A bot whose last plugin was taken away still knows what it read, so pages
+/// go on asking; those it knew before it was reopened go on opening.
+#[tokio::test]
+async fn a_reopened_bot_still_asks_for_pages() {
+    let config = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let start = json!({ "protocolVersion": 1, "clientCapabilities": {} });
+    let mut agent = Agent::start(config.path());
+    agent.call("initialize", start.clone()).await;
+    let opened = agent
+        .call(
+            "session/new",
+            json!({ "cwd": cwd, "mcpServers": [], "_meta": { "orc": { "profile": "bot" } } }),
+        )
+        .await;
+    let sid = opened["result"]["sessionId"].clone();
+    // It never had a plugin: nothing asks.
+    let (asked, _) = pages_asked_for(&mut agent, &sid, "browse", true).await;
+    assert!(asked.is_empty(), "{asked:?}");
+    agent.stop().await;
+
+    let found = "WebFetch(domain:found.example)";
+    let given = "WebFetch(domain:given.example)";
+    let made = "WebFetch(domain:made.example)";
+    for (profile, written, expected) in [
+        ("bot", "(https://given.example)", vec![made]),
+        ("bot", "", vec![given, made]),
+        // What a task is told the bot wrote.
+        ("botTask", "https://given.example", vec![given, made]),
+    ] {
+        let mut agent = Agent::start(config.path());
+        agent.call("initialize", start.clone()).await;
+        let meta = json!({ "profile": profile, "guardPages": true, "given": written });
+        let params = json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [],
+            "_meta": { "orc": meta } });
+        let opened = agent.call("session/resume", params).await;
+        assert!(opened["error"].is_null(), "{opened}");
+        let (asked, _) = pages_asked_for(&mut agent, &sid, "revisit", true).await;
+        assert_eq!(asked, expected, "{profile} {written}");
+        assert!(!asked.contains(&json!(found)));
         agent.stop().await;
     }
 }

@@ -30,10 +30,19 @@ pub fn allows(tool: &str, input: &Value, home: &Path, files: Option<&Path>) -> b
     }
 }
 
+/// Whether Claude Code opens `path` as it is written. It leaves out space
+/// around a path (as JavaScript's `trim` does, so a byte order mark too) and
+/// takes a `~` in front for the user's own folder: `~/.ssh` looks like a name
+/// in the bot's folder, but is not opened there.
+fn is_literal(path: &str) -> bool {
+    let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+    !path.starts_with(space) && !path.ends_with(space) && !path.starts_with('~')
+}
+
 /// Whether a Glob pattern only looks below the folder it starts in.
 fn stays_below(pattern: &str) -> bool {
-    let rooted = pattern.starts_with(['/', '\\', '~']) || pattern.as_bytes().get(1) == Some(&b':');
-    !rooted && !pattern.contains("..")
+    let rooted = pattern.starts_with(['/', '\\']) || pattern.as_bytes().get(1) == Some(&b':');
+    !rooted && is_literal(pattern) && !pattern.contains("..")
 }
 
 /// Whether `path` (as the agent wrote it; relative to `home`) is `dir` or
@@ -41,6 +50,9 @@ fn stays_below(pattern: &str) -> bool {
 /// are compared first, so a path elsewhere (a network share, say) is not even
 /// looked up.
 fn within(path: &str, home: &Path, dir: &Path) -> bool {
+    if !is_literal(path) {
+        return false;
+    }
     let path = home.join(path);
     if path.components().any(|c| c == Component::ParentDir) {
         return false;
@@ -130,7 +142,16 @@ mod tests {
             "Glob",
             json!({ "pattern": "*.md", "path": at(&files, "") })
         ));
-        for pattern in ["../*", "/etc/*", "C:/Users/*", "~/*", "a/../../b"] {
+        for pattern in [
+            "../*",
+            "/etc/*",
+            " /etc/*",
+            "\u{feff}/etc/*",
+            "C:/Users/*",
+            "~/*",
+            " ~/*",
+            "a/../../b",
+        ] {
             assert!(!allowed("Glob", json!({ "pattern": pattern })), "{pattern}");
         }
         assert!(!allowed(
@@ -142,6 +163,28 @@ mod tests {
             "Grep",
             json!({ "pattern": "x", "path": at(&other, "") })
         ));
+        // What Claude Code reads as another place than the name says.
+        for place in [
+            "~",
+            "~/.ssh",
+            "~\\.ssh",
+            " ~/.ssh",
+            "\u{feff}~/.ssh",
+            "a.txt ",
+        ] {
+            for (tool, key) in [
+                ("Read", "file_path"),
+                ("Write", "file_path"),
+                ("Edit", "file_path"),
+                ("Glob", "path"),
+                ("Grep", "path"),
+            ] {
+                let mut input = json!({ "pattern": "*" });
+                input[key] = json!(place);
+                assert!(!allowed(tool, input), "{tool} {place:?}");
+            }
+        }
+        assert!(allowed("Read", json!({ "file_path": "notes/~a.md" })));
         assert!(!allowed("Bash", json!({ "command": "ls" })));
     }
 

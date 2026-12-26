@@ -320,7 +320,14 @@ impl Actor {
         // Reopen the earlier conversation when there is one. The daemon keeps
         // its own history, so `session/resume` (no replay) is preferred; with
         // `session/load` the replayed updates are dropped below.
-        let meta = self.session_meta.clone();
+        let mut meta = self.session_meta.clone();
+        if let Some(orc) = meta.as_mut().map(|m| &mut m["orc"])
+            && orc["profile"] == "bot"
+            && orc["guardPages"] == true
+            && self.resume.is_some()
+        {
+            orc["given"] = json!(self.given_addresses().await);
+        }
         let meta = meta.as_ref();
         let servers = self.mcp_servers.clone();
         let mut lost = false;
@@ -746,6 +753,19 @@ impl Actor {
             .map(|_| ())
         })
         .await;
+    }
+
+    /// The addresses the user wrote in this chat, for an agent that reopens it.
+    async fn given_addresses(&self) -> String {
+        let id = self.session_id.clone();
+        let read = self.store.read(move |c| conversation::said_by_user(c, &id));
+        match read.await {
+            Ok(texts) => addresses(&texts),
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "could not read what the user wrote");
+                String::new()
+            }
+        }
     }
 
     /// Gives a freshly opened agent the chat's model and mode, where they
@@ -1615,16 +1635,31 @@ fn close_thought(c: &Connection, thought: Option<String>) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// A step's title, with a plugin's tool in words.
-fn titled(title: &str) -> String {
-    plugins::label(title).unwrap_or_else(|| title.to_string())
+/// A step's title; a tool of a bot's plugin in words. In a coding chat a tool
+/// server of the user's own can have a plugin's name.
+fn titled(c: &Connection, session: &str, title: &str) -> anyhow::Result<String> {
+    Ok(match plugins::label(title) {
+        Some(label) if bots::owner(c, session)?.is_some() => label,
+        _ => title.to_string(),
+    })
+}
+
+/// The words that can be web addresses in what the user wrote, the newest
+/// first and not without end.
+fn addresses(texts: &[String]) -> String {
+    let words = texts.iter().flat_map(|text| text.split_whitespace());
+    words
+        .filter(|word| word.contains('.') && word.len() <= 2_000)
+        .take(1_000)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn insert_tool(c: &Connection, session: &str, turn: &str, call: &ToolCall) -> anyhow::Result<()> {
     let summary = if call.title.trim().is_empty() {
         "Tool call".to_string()
     } else {
-        titled(&call.title)
+        titled(c, session, &call.title)?
     };
     conversation::insert_activity(
         c,
@@ -1685,6 +1720,8 @@ fn update_tool(
         detail["diff"] = diff_stats::tool_files_value(diffs);
         detail["edits"] = file_diff::tool_edits_value(diffs);
     }
+    let title = change.title.as_deref().filter(|t| !t.trim().is_empty());
+    let summary = title.map(|t| titled(c, session, t)).transpose()?;
     conversation::update_activity(
         c,
         &existing.id,
@@ -1697,11 +1734,7 @@ fn update_tool(
                 .status
                 .as_deref()
                 .map(|s| tool_status(Some(s)).to_string()),
-            summary: change
-                .title
-                .as_deref()
-                .filter(|t| !t.trim().is_empty())
-                .map(titled),
+            summary,
             detail: Some(detail),
         },
         Utc::now(),
@@ -1776,6 +1809,27 @@ mod tests {
         ] {
             assert!(check_answers(&questions, &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_a_bots_tools_are_named_after_its_plugins() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE bots (id TEXT);
+             CREATE TABLE bot_tasks (id TEXT, bot_id TEXT);
+             INSERT INTO bots VALUES ('bot-1');
+             INSERT INTO bot_tasks VALUES ('task-2', 'bot-1');",
+        )
+        .unwrap();
+        let tool = "mcp__github__read_issue";
+        for (session, title) in [
+            ("bot-1", "GitHub: read issue"),
+            ("task-2", "GitHub: read issue"),
+            ("app-3", tool),
+        ] {
+            assert_eq!(titled(&c, session, tool).unwrap(), title);
+        }
+        assert_eq!(titled(&c, "bot-1", "Read a.md").unwrap(), "Read a.md");
     }
 
     #[test]

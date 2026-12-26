@@ -17,6 +17,7 @@
 //!   for permission: "Yes." or "No." for each;
 //! - contains "plugged": asks for permission for a tool of the server `notes`
 //!   and one of a server `other`: "Yes." or "No." for each;
+//! - contains "revisit": as "browse", without the search;
 //! - contains "browse": a web search, then asks for permission to open the page
 //!   it found, `https://given.example/` and the address the search was for:
 //!   "Yes." or "No." for each;
@@ -76,6 +77,7 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("fenced", include_str!("scenarios/fenced.jsonl")),
     ("plugged", include_str!("scenarios/plugged.jsonl")),
     ("browse", include_str!("scenarios/browse.jsonl")),
+    ("revisit", include_str!("scenarios/revisit.jsonl")),
     ("noted", include_str!("scenarios/noted.jsonl")),
     ("elsewhere", include_str!("scenarios/elsewhere.jsonl")),
     ("edit", include_str!("scenarios/edit.jsonl")),

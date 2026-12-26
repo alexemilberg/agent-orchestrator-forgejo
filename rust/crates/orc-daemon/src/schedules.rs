@@ -424,11 +424,19 @@ fn check_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_prompt(prompt: &str) -> Result<(), ApiError> {
+/// A `routine`'s prompt is what its tasks are told, so it has their limit.
+fn check_prompt(prompt: &str, routine: bool) -> Result<(), ApiError> {
     if prompt.trim().is_empty() {
         return Err(ApiError::bad_request(
             "SCHEDULE_PROMPT_REQUIRED",
             "The schedule needs a prompt to send.",
+        ));
+    }
+    let most = crate::bots::MAX_TASK_INSTRUCTIONS;
+    if routine && prompt.trim().chars().count() > most {
+        return Err(ApiError::bad_request(
+            "SCHEDULE_PROMPT_TOO_LONG",
+            format!("Keep what the routine should do to {most} characters."),
         ));
     }
     Ok(())
@@ -648,7 +656,7 @@ impl Schedules {
                 "projectId is required",
             ));
         }
-        check_prompt(&input.prompt)?;
+        check_prompt(&input.prompt, routine)?;
         let name = match trimmed(input.name) {
             n if n.is_empty() => default_name(&input.prompt),
             n => n,
@@ -735,7 +743,7 @@ impl Schedules {
             check_name(&s.name)?;
         }
         if let Some(prompt) = input.prompt {
-            check_prompt(&prompt)?;
+            check_prompt(&prompt, is_routine(&s))?;
             s.prompt = prompt;
         }
         if let Some(h) = input.harness {

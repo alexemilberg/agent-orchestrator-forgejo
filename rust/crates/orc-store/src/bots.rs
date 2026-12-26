@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{format_time, parse_time};
+use crate::{conversation, format_time, parse_time};
 
 /// What became of a task.
 pub mod task_state {
@@ -128,8 +128,18 @@ pub fn update(conn: &Connection, bot: &BotRecord) -> Result<()> {
     Ok(())
 }
 
-/// Forgets a bot, its tasks and its memory. Their sessions stay, ended.
+/// Forgets a bot, its tasks and its memory, with all that was said. Their
+/// sessions stay, ended and empty.
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
+    for session in tasks(conn, id)?.iter().map(|t| t.id.as_str()).chain([id]) {
+        conversation::erase(conn, session)?;
+        // Those hold its memory; a task's name says what it was about.
+        conn.execute(
+            "UPDATE sessions SET instructions = '', display_name = '' WHERE id = ?1",
+            [session],
+        )
+        .context("empty the bot's session")?;
+    }
     conn.execute("DELETE FROM bot_memories WHERE bot_id = ?1", [id])
         .context("delete the bot's memory")?;
     conn.execute("DELETE FROM bot_plugins WHERE bot_id = ?1", [id])
@@ -406,6 +416,14 @@ pub fn all_plugins(conn: &Connection) -> Result<Vec<(String, String, String)>> {
         .context("list the bots' plugins")
 }
 
+/// The bots that have a plugin or ever had one.
+pub fn with_plugins_ever(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT id FROM bots WHERE had_plugins = 1 ORDER BY id")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list the bots that had plugins")
+}
+
 /// The settings of a bot's plugin, if it has it.
 pub fn plugin(conn: &Connection, bot_id: &str, plugin: &str) -> Result<Option<String>> {
     conn.query_row(
@@ -430,6 +448,8 @@ pub fn put_plugin(
         params![bot_id, plugin, settings, format_time(now)],
     )
     .context("give a bot a plugin")?;
+    conn.execute("UPDATE bots SET had_plugins = 1 WHERE id = ?1", [bot_id])
+        .context("note that a bot had a plugin")?;
     Ok(())
 }
 

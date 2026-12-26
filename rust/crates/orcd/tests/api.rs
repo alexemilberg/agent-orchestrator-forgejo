@@ -4700,6 +4700,48 @@ async fn a_bot_is_made_changed_and_removed() {
     d.stop().await;
 }
 
+/// What was said to a bot goes with it, and what its tasks did.
+#[tokio::test]
+async fn a_deleted_bots_conversation_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    let id = new_bot(&d, json!({ "name": "Ada" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // With a picture, whose row belongs to its message.
+    let (status, body) = d
+        .json(
+            reqwest::Method::POST,
+            format!("/sessions/{id}/conversation/messages"),
+            Some(json!({ "text": "look at this", "attachments": [
+                { "mimeType": "image/png", "data": "iVBORw0KGgo=" } ] })),
+        )
+        .await;
+    assert!(status.is_success(), "{body}");
+    let start = json!({ "title": "Secret", "instructions": "look it up" });
+    send(&d, &id, &format!("tool start_task {start}")).await;
+    wait_for(&d, &id, "the task's result", |c| {
+        results(c).len() == 1 && all_done(c, 3)
+    })
+    .await;
+    let task = bot_tasks(&d, &id).await[0]["id"].clone();
+    let task = task.as_str().unwrap();
+    assert!(!texts(&conversation(&d, task).await, "assistant").is_empty());
+
+    let (status, body) = d
+        .json(reqwest::Method::DELETE, format!("/bots/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for sid in [id.as_str(), task] {
+        let conv = conversation(&d, sid).await;
+        for part in ["messages", "activities", "turns"] {
+            assert_eq!(conv[part], json!([]), "{sid} {part}");
+        }
+    }
+    d.stop().await;
+}
+
 /// A bot hands work to a task and stays free to talk; the result comes to it
 /// as a message of its own.
 #[tokio::test]
@@ -4974,6 +5016,11 @@ async fn a_bots_routine_runs_as_a_task() {
             json!({ "permissionMode": "auto" }),
             "INVALID_PERMISSION_MODE",
         ),
+        // More than a task can be told: it would fail at every run.
+        (
+            json!({ "prompt": "x".repeat(30_001) }),
+            "SCHEDULE_PROMPT_TOO_LONG",
+        ),
     ] {
         let (_, body) = create_schedule(&d, routine(change)).await;
         assert_eq!(body["code"], code, "{body}");
@@ -4983,6 +5030,14 @@ async fn a_bots_routine_runs_as_a_task() {
     assert_eq!(body["schedule"]["kind"], "bot");
     assert_eq!(body["schedule"]["sessionId"], id);
     let sid = body["schedule"]["id"].as_str().unwrap().to_string();
+    let (_, body) = d
+        .json(
+            reqwest::Method::PATCH,
+            format!("/schedules/{sid}"),
+            Some(json!({ "prompt": "x".repeat(30_001) })),
+        )
+        .await;
+    assert_eq!(body["code"], "SCHEDULE_PROMPT_TOO_LONG", "{body}");
 
     // Now: a task does it, and the bot is told.
     let run = |sid: String| {
@@ -5299,6 +5354,25 @@ async fn a_bot_gets_a_plugin() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(github().await["added"], false);
+
+    // What it read stays in the conversation, so web pages go on asking, but
+    // for those the user wrote the address of.
+    let after = conversation(&d, &id).await;
+    let turns = after["turns"].as_array().unwrap().len();
+    send(&d, &id, "read acme.example/news").await;
+    wait_for(&d, &id, "an answer", |c| all_done(c, turns + 1)).await;
+    d.stop().await;
+    let d = Daemon::start_in(home.path().join("orcd"), bot_agent()).await;
+    send(&d, &id, "webguard").await;
+    let conv = wait_for(&d, &id, "the guard", |c| all_done(c, turns + 2)).await;
+    let said = texts(&conv, "assistant").last().unwrap().clone();
+    assert!(said.starts_with("guard: true"), "{said}");
+    assert!(said.contains("acme.example/news"), "{said}");
+    let other = new_bot(&d, json!({ "name": "Eve" })).await["id"].clone();
+    let other = other.as_str().unwrap();
+    send(&d, other, "webguard").await;
+    let conv = wait_for(&d, other, "no guard", |c| all_done(c, 1)).await;
+    assert_eq!(texts(&conv, "assistant"), ["guard: false given: null"]);
     d.stop().await;
 }
 

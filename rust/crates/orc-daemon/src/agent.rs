@@ -249,13 +249,15 @@ pub fn chat_session_meta(harness: Harness, files: &Path) -> Option<Value> {
 /// The same for a bot (`profile` is `bot`) or its background task
 /// (`botTask`): the web, and files in its own folder. `instructions` say who
 /// it is and how it should work; `reading` are the plugins' tools it may use
-/// without asking the user.
+/// without asking the user. With `guard_pages` it asks about web pages: it has
+/// or had plugins, and what it read through them could be in an address.
 pub fn bot_session_meta(
     harness: Harness,
     profile: &str,
     files: &Path,
     instructions: &str,
     reading: &[String],
+    guard_pages: bool,
 ) -> Option<Value> {
     supports_chat(harness).then(|| {
         json!({ "orc": {
@@ -263,6 +265,7 @@ pub fn bot_session_meta(
             "filesDir": files,
             "instructions": instructions,
             "allowedTools": reading,
+            "guardPages": guard_pages,
         } })
     })
 }

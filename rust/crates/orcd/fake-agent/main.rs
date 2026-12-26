@@ -78,6 +78,8 @@ struct Settings {
     profile: String,
     /// `_meta.orc.instructions`, the same (orc's bots).
     instructions: String,
+    /// `_meta.orc` as a whole.
+    orc: Value,
     /// `mcpServers` on the session's last open.
     mcp_servers: Value,
 }
@@ -92,6 +94,7 @@ impl Default for Settings {
             auto_mode: false,
             profile: String::new(),
             instructions: String::new(),
+            orc: Value::Null,
             mcp_servers: Value::Null,
         }
     }
@@ -110,6 +113,7 @@ impl Default for Settings {
 /// A prompt containing "flags" is answered with the arguments the agent was
 /// started with and whether its session had `_meta.autoMode`; one containing
 /// "profile" with the session's `_meta.orc.profile` (empty when it had none);
+/// one containing "webguard" with its `guardPages` and `given`;
 /// one containing "sentnote" is echoed with its own `_meta.orc.context`.
 struct Persona {
     modes: Vec<(String, String)>,
@@ -380,6 +384,13 @@ impl Agent {
                 &format!("profile: {profile}"),
             )
             .await;
+            self.answer(&id, json!({ "stopReason": "end_turn" })).await;
+            return;
+        }
+        if prompt.contains("webguard") {
+            let orc = self.with_settings(&session, |s| s.orc.clone()).await;
+            let said = format!("guard: {} given: {}", orc["guardPages"], orc["given"]);
+            self.text(&session, "agent_message_chunk", &said).await;
             self.answer(&id, json!({ "stopReason": "end_turn" })).await;
             return;
         }
@@ -757,6 +768,7 @@ async fn serve() {
                         s.profile = profile;
                         s.instructions = instructions;
                         s.mcp_servers = message["params"]["mcpServers"].clone();
+                        s.orc = message["params"]["_meta"]["orc"].clone();
                         catalog(s)
                     })
                     .await;
@@ -798,6 +810,7 @@ async fn serve() {
                             s.profile = profile;
                             s.instructions = instructions;
                             s.mcp_servers = message["params"]["mcpServers"].clone();
+                            s.orc = message["params"]["_meta"]["orc"].clone();
                             catalog(s)
                         })
                         .await;

@@ -49,7 +49,7 @@ const MAX_ROLE: usize = 200;
 /// Fits, with everything else, on Windows' command line (32,767 characters).
 const MAX_INSTRUCTIONS: usize = 8_000;
 const MAX_TITLE: usize = 100;
-const MAX_TASK_INSTRUCTIONS: usize = 30_000;
+pub(crate) const MAX_TASK_INSTRUCTIONS: usize = 30_000;
 /// The longest result given to a bot; the whole answer stays in the task.
 const MAX_RESULT: usize = 30_000;
 /// How much of a task's text `check_task` and lists of tasks show.
@@ -464,7 +464,7 @@ impl Bots {
         self.get(id).await
     }
 
-    /// Ends a bot and its tasks and removes its folder.
+    /// Ends a bot and its tasks and removes its folder and what was said.
     pub async fn delete(&self, id: &str) -> Result<(), ApiError> {
         let _tasks = self.lock.lock().await;
         self.load(id).await?;

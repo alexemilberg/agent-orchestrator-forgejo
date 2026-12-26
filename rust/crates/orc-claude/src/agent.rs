@@ -227,6 +227,10 @@ struct Session {
     allowed_tools: Vec<String>,
     /// The chat's attached files (`_meta.orc.filesDir`).
     files_dir: Option<PathBuf>,
+    /// A bot that reads private things through its plugins, or did before
+    /// (`_meta.orc.guardPages`): what it read stays in the conversation. The
+    /// user is asked about the web pages it opens (see [`web`]).
+    guard_pages: bool,
     conn: Arc<Conn>,
     state: Mutex<State>,
     /// One prompt at a time; later ones wait their turn.
@@ -245,9 +249,18 @@ impl Session {
         conn: Arc<Conn>,
     ) -> Arc<Self> {
         let orc = &meta["orc"];
+        let profile = cli::Profile::from_meta(meta);
+        let mut converter = Converter::new(cwd.clone());
+        // Addresses the user wrote earlier in this conversation.
+        if profile == cli::Profile::Bot {
+            converter
+                .pages
+                .add_text(orc["given"].as_str().unwrap_or(""));
+        }
+        let has_plugins = mcp_servers.iter().any(|s| s.name != cli::ORC_SERVER);
         Arc::new(Self {
             state: Mutex::new(State {
-                converter: Converter::new(cwd.clone()),
+                converter,
                 turn: None,
                 claude: None,
                 asking: HashMap::new(),
@@ -261,7 +274,8 @@ impl Session {
             id,
             cwd,
             executable,
-            profile: cli::Profile::from_meta(meta),
+            guard_pages: profile.is_bot() && (has_plugins || orc["guardPages"] == true),
+            profile,
             instructions: orc["instructions"].as_str().unwrap_or("").to_string(),
             mcp_servers,
             allowed_tools: orc["allowedTools"]
@@ -332,12 +346,9 @@ impl Session {
         self.profile.is_bot() && fence::allows(tool, input, &self.cwd, self.files_dir.as_deref())
     }
 
-    /// Whether a web page is asked for, by a bot that reads private things
-    /// through its plugins (see [`web`]).
+    /// Whether a tool call opens a web page that must be looked at first.
     fn guards_page(&self, tool: &str) -> bool {
-        self.profile.is_bot()
-            && tool == "WebFetch"
-            && self.mcp_servers.iter().any(|s| s.name != cli::ORC_SERVER)
+        self.guard_pages && tool == "WebFetch"
     }
 
     fn knows_page(&self, input: &Value) -> bool {
@@ -380,6 +391,7 @@ impl Session {
             mcp_servers: self.mcp_servers.clone(),
             files_dir: self.files_dir.clone(),
             instructions: self.instructions.clone(),
+            guard_pages: self.guard_pages,
         };
         let (claude, events) = cli::spawn(&opts).map_err(|e| {
             RpcError::internal(format!(
@@ -608,19 +620,34 @@ impl Session {
 
     /// Replays the conversation from Claude Code's transcript (`session/load`).
     async fn replay(&self) {
-        let (cwd, id) = (self.cwd.clone(), self.id.clone());
-        let entries = tokio::task::spawn_blocking(move || {
-            transcript::find(&cwd, &id)
-                .map(|p| transcript::read(&p))
-                .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
+        let entries = self.transcript().await;
         let mut converter = Converter::new(self.cwd.clone());
         for entry in transcript::main_chain(&entries) {
             for update in converter.replay(entry) {
                 self.conn.update(&self.id, update);
             }
+        }
+    }
+
+    /// Every entry of Claude Code's transcript of this conversation.
+    async fn transcript(&self) -> Vec<Value> {
+        let (cwd, id) = (self.cwd.clone(), self.id.clone());
+        tokio::task::spawn_blocking(move || {
+            transcript::find(&cwd, &id)
+                .map(|p| transcript::read(&p))
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Takes the pages that searches found before this conversation was
+    /// reopened, so that they still open unasked.
+    async fn recall_searches(&self) {
+        let entries = self.transcript().await;
+        let mut state = self.state();
+        for result in transcript::searches(&entries) {
+            state.converter.pages.add_search(result);
         }
     }
 
@@ -1640,6 +1667,9 @@ impl Agent {
             cli::McpServer::from_params(params),
             self.conn.clone(),
         );
+        if session.guard_pages && matches!(start, Start::Resume(_)) {
+            session.recall_searches().await;
+        }
         session.start(start).await?;
         let earlier = self
             .sessions

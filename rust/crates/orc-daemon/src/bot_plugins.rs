@@ -44,6 +44,9 @@ impl Bots {
     /// Tells the sessions which plugins every bot has. Call before any agent starts.
     pub async fn load_plugins(&self) -> anyhow::Result<()> {
         let mut all = std::collections::HashMap::<String, Vec<String>>::new();
+        for bot in self.store.read(store::with_plugins_ever).await? {
+            all.insert(bot, Vec::new());
+        }
         for (bot, plugin, _) in self.store.read(store::all_plugins).await? {
             all.entry(bot).or_default().push(plugin);
         }

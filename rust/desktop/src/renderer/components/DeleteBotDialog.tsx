@@ -31,7 +31,7 @@ export function DeleteBotDialog({ bot, onClose }: { bot: Bot | null; onClose: ()
 			<DialogContent className="max-w-md" showCloseButton={false}>
 				<DialogHeader>
 					<DialogTitle className="text-subtitle">Delete {last.current?.name}?</DialogTitle>
-					<DialogDescription className="text-body">Its tasks stop, and its conversation and the files it made are gone. This can't be undone.</DialogDescription>
+					<DialogDescription className="text-body">Its tasks stop, and its conversation and the files it made are gone. This can't be undone. Claude Code keeps its own log of the conversation, which it clears after a while.</DialogDescription>
 				</DialogHeader>
 				{error ? (
 					<p role="alert" className="m-0 text-label text-destructive">

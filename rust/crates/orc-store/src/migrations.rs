@@ -336,6 +336,12 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (bot_id, plugin)
     );
     "#,
+    // 23: whether a bot ever had a plugin. What it read through one stays in
+    // its conversation, also once the plugin is taken away.
+    r#"
+    ALTER TABLE bots ADD COLUMN had_plugins INTEGER NOT NULL DEFAULT 0;
+    UPDATE bots SET had_plugins = 1 WHERE id IN (SELECT bot_id FROM bot_plugins);
+    "#,
 ];
 
 /// The schema version this build writes.

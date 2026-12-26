@@ -355,7 +355,8 @@ impl Sessions {
         let _ = self.agent_tools.set(tools);
     }
 
-    /// The plugins each bot has, for its agents started from now on.
+    /// The plugins each bot has, for its agents started from now on. A bot
+    /// that only had some before is there with none.
     pub(crate) fn set_bot_plugins(&self, plugins: HashMap<String, Vec<String>>) {
         *self.bot_plugins.lock().expect("plugins lock") = plugins;
     }
@@ -474,6 +475,7 @@ impl Sessions {
             _ => &session.id,
         };
         let plugins = self.bot_plugins.lock().expect("plugins lock");
+        let guard_pages = plugins.contains_key(bot);
         let plugins = plugins.get(bot).cloned().unwrap_or_default();
         let reading = crate::plugins::reading_tools(plugins.iter());
         let mut mcp_servers = Vec::new();
@@ -493,9 +495,11 @@ impl Sessions {
             session_meta: if is_chat(session) {
                 agent::chat_session_meta(harness, &files)
             } else if is_bot(session) {
-                agent::bot_session_meta(harness, "bot", &files, &session.instructions, &reading)
+                let who = &session.instructions;
+                agent::bot_session_meta(harness, "bot", &files, who, &reading, guard_pages)
             } else if is_bot_task(session) {
-                agent::bot_session_meta(harness, "botTask", &files, &session.instructions, &reading)
+                let who = &session.instructions;
+                agent::bot_session_meta(harness, "botTask", &files, who, &reading, guard_pages)
             } else {
                 agent::session_meta(harness, mode, &files)
             },
@@ -1693,7 +1697,8 @@ impl Sessions {
     // ── Model and permission mode ───────────────────────────────────────────
 
     /// The settings catalog the `harness` agent reported most recently, in
-    /// any chat (empty before one has started).
+    /// any chat (empty before one has started). A plain chat's or a bot's has
+    /// not every permission mode, so of those only the rest counts.
     async fn agent_catalog(&self, harness: &str) -> Result<Vec<orc_acp::ConfigOption>, ApiError> {
         let harness = harness.to_string();
         let stored = self
@@ -1701,10 +1706,14 @@ impl Sessions {
             .read(move |c| sessions::latest_config_options(c, &harness))
             .await
             .map_err(internal)?;
-        Ok(stored
-            .as_deref()
-            .map(settings::parse_stored)
-            .unwrap_or_default())
+        let Some((stored, coding)) = stored else {
+            return Ok(Vec::new());
+        };
+        let mut catalog = settings::parse_stored(&stored);
+        if !coding {
+            catalog.retain(|o| o.id != "mode" && o.category.as_deref() != Some("mode"));
+        }
+        Ok(catalog)
     }
 
     /// The chat's own catalog, else (not started yet) its agent's latest.

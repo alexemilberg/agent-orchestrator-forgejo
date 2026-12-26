@@ -179,6 +179,36 @@ pub fn insert_message(
     get_message(conn, m.id).map(|r| r.expect("just inserted"))
 }
 
+/// What the user wrote in a chat, the newest first.
+pub fn said_by_user(conn: &Connection, session_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT text FROM conversation_messages
+         WHERE session_id = ?1 AND role = 'user' AND origin = 'human' ORDER BY sequence DESC",
+    )?;
+    let rows = stmt.query_map([session_id], |r| r.get(0))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("list what the user wrote")
+}
+
+/// Removes everything that was said and done in a chat.
+pub fn erase(conn: &Connection, session_id: &str) -> Result<()> {
+    // Attachments and files belong to messages, so they go first.
+    for table in [
+        "conversation_attachments",
+        "conversation_files",
+        "conversation_activities",
+        "conversation_messages",
+        "conversation_turns",
+    ] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE session_id = ?1"),
+            [session_id],
+        )
+        .with_context(|| format!("empty {table}"))?;
+    }
+    Ok(())
+}
+
 pub fn get_message(conn: &Connection, id: &str) -> Result<Option<MessageRecord>> {
     conn.query_row(
         "SELECT * FROM conversation_messages WHERE id = ?1",
@@ -655,9 +685,26 @@ mod tests {
                 assert_eq!((got.context_used, got.context_window), (52_000, 200_000));
                 assert_eq!(got.model, "opus", "untouched by another chat");
                 assert_eq!(
-                    sessions::latest_config_options(c, "claude-code")?.as_deref(),
-                    Some(r#"[{"id":"newer"}]"#),
+                    sessions::latest_config_options(c, "claude-code")?,
+                    Some((r#"[{"id":"newer"}]"#.into(), true)),
                     "the most recently updated chat's catalog"
+                );
+                // A bot's is only for when there is no other.
+                let kind = |id: &str, kind: &str| {
+                    c.execute(
+                        "UPDATE sessions SET workspace_kind = ?2 WHERE id = ?1",
+                        [id, kind],
+                    )
+                };
+                kind("p-2", "bot")?;
+                assert_eq!(
+                    sessions::latest_config_options(c, "claude-code")?,
+                    Some((r#"[{"id":"model"}]"#.into(), true))
+                );
+                kind("p-1", "chat")?;
+                assert_eq!(
+                    sessions::latest_config_options(c, "claude-code")?,
+                    Some((r#"[{"id":"newer"}]"#.into(), false))
                 );
                 assert_eq!(sessions::latest_config_options(c, "codex")?, None);
                 Ok(((), Vec::<NewEvent>::new()))
