@@ -1307,7 +1307,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orc-acp"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "process-wrap",
  "serde_json",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "orc-claude"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -1331,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "orc-daemon"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "async-imap",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "orc-store"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "orcd"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "chrono",
