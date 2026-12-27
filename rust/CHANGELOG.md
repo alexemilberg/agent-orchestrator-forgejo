@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.1](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.39.0...orc-v0.39.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **desktop:** look for updates in alexemilberg/orc, where orc lives now ([#177](https://github.com/alexemilberg/agent-orchestrator-forgejo/issues/177)) ([17a3458](https://github.com/alexemilberg/agent-orchestrator-forgejo/commit/17a34586fc4d8eaf797f02a2419015a722c56bf5))
+
 ## [0.39.0](https://github.com/alexemilberg/agent-orchestrator-forgejo/compare/orc-v0.38.0...orc-v0.39.0) (2026-12-26)
 
 
