@@ -158,13 +158,14 @@ jobs:
       - name: Make
         working-directory: rust/desktop
         env:
-          # The repository the app's updater looks in (vite.main.config.ts).
-          ORC_RELEASE_REPO: ${{ github.repository }}
+          # The repository the app's updater looks in (vite.main.config.ts): orc
+          # moved there, and this release takes installed apps with it.
+          ORC_RELEASE_REPO: alexemilberg/orc
         run: npm run make
 
       - name: Check the updater is built in
         shell: bash
-        run: grep -q "$GITHUB_REPOSITORY" rust/desktop/.vite/build/main.js
+        run: grep -q "alexemilberg/orc" rust/desktop/.vite/build/main.js
 
       # The size trims: no Node runtime or ACP adapter (orcd drives Claude Code
       # itself) and one Chromium locale.
@@ -273,12 +274,13 @@ jobs:
       - name: Make
         working-directory: rust/desktop
         env:
-          # The repository the app's updater looks in (vite.main.config.ts).
-          ORC_RELEASE_REPO: ${{ github.repository }}
+          # The repository the app's updater looks in (vite.main.config.ts): orc
+          # moved there, and this release takes installed apps with it.
+          ORC_RELEASE_REPO: alexemilberg/orc
         run: npm run make
 
       - name: Check the updater is built in
-        run: grep -q "$GITHUB_REPOSITORY" rust/desktop/.vite/build/main.js
+        run: grep -q "alexemilberg/orc" rust/desktop/.vite/build/main.js
 
       # The AppImage unpacked (no FUSE needed), as it runs: the daemon reports
       # this version, one Chromium locale ships, and the daemon's Claude Code
@@ -326,8 +328,9 @@ jobs:
 
   image:
     needs: prepare
-    # Pull requests build both platforms without pushing.
-    if: needs.prepare.outputs.release == 'true' || github.event_name == 'pull_request'
+    # Built in pull requests, never pushed: alexemilberg/orc publishes the image
+    # now, and a release here would move `latest` back to an older version.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
