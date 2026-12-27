@@ -895,6 +895,10 @@ to keep a fixed path for launchers. Its cache lives in `~/.orc/updater`. Only bu
 `ORC_RELEASE_REPO` baked in update (the release workflow sets it); local and
 development builds do not.
 
+orc moved to [alexemilberg/orc](https://github.com/alexemilberg/orc). The last release from this
+repository, 0.39.1, is 0.39.0 with that repository baked in instead of this one,
+so an installed orc goes on to the releases made there.
+
 ## Where state lives
 
 Everything is under `~/.orc`. Earlier builds kept it in `~/.ao/rust`, which
